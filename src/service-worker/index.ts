@@ -16,6 +16,8 @@
 // first install claims the open page, which no worker controlled, so that page's chunks are served
 // offline too. Over the old page's worker (the core's /sw.js), which has no chunks to protect, it
 // skips waiting and takes over at once, so a device that had the old page moves to the app's.
+// An open page offers the waiting worker (#lib/offline/update.ts): its Reload posts the page's
+// skip-waiting message, and the worker takes over then.
 import { self } from '$app/service-worker';
 import { assets, immutable } from '$app/manifest';
 import { version } from '$app/env';
@@ -26,6 +28,7 @@ import {
   shellPath,
   staleCache,
 } from '#lib/offline/requests.js';
+import { isSkipWaiting } from '#lib/offline/update.js';
 
 const cacheName = cachePrefix + version;
 const navigationTimeout = 4000;
@@ -58,6 +61,11 @@ self.addEventListener('activate', (event) => {
       await self.clients.claim();
     })(),
   );
+});
+
+// The page's Reload on its new-version bar: the open pages move to this build, and reload.
+self.addEventListener('message', (event) => {
+  if (isSkipWaiting(event.data)) void self.skipWaiting();
 });
 
 self.addEventListener('fetch', (event) => {

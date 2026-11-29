@@ -164,6 +164,109 @@ test.describe('the service worker', () => {
       .toEqual({ active: '/service-worker.js', waiting: null, controller: '/service-worker.js' });
   });
 
+  // A next build: this one's worker with a line more, which answers /__build with "next", so the
+  // page can tell which worker it has. It is served by a route mock once next.on is set, which only
+  // Chromium applies to a worker's script. Chromium sends registration.update()'s fetch past
+  // Playwright's routes, so the test asks with register() of the same script, which runs the same
+  // update and is routed; the app's own update() on becoming visible is unit tested.
+  async function nextBuild(context: BrowserContext) {
+    const next = { on: false };
+    await context.route('**/service-worker.js', async (route) => {
+      if (!next.on) return route.fallback();
+      const response = await route.fetch();
+      const body = [
+        await response.text(),
+        "self.addEventListener('fetch', (e) => {",
+        "  if (new URL(e.request.url).pathname === '/__build') e.respondWith(new Response('next'));",
+        '});',
+      ].join('\n');
+      await route.fulfill({ response, body });
+    });
+    return next;
+  }
+
+  // The app loaded once, its worker installed and in control: the first install.
+  async function installed(page: Page) {
+    await fakeApi(page, { state: canvas });
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    await workerReady(page);
+    await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  }
+
+  async function checkForUpdate(page: Page) {
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/service-worker.js', { scope: '/' });
+    });
+  }
+
+  const build = (page: Page) => page.evaluate(() => fetch('/__build').then((r) => r.text()));
+  const updateBar = (page: Page) => page.locator('[data-update]');
+
+  test('offers no new version on its first install', async ({ page }) => {
+    // The first install claims the page: a new controller, which is no new version.
+    await installed(page);
+    await expect(updateBar(page)).toHaveCount(0);
+  });
+
+  test('offers the next build’s worker, and Reload moves the open page to it', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    const next = await nextBuild(context);
+    await installed(page);
+    expect(await build(page)).not.toBe('next');
+    const bar = updateBar(page);
+    await expect(bar).toHaveCount(0);
+
+    next.on = true;
+    await checkForUpdate(page);
+    // The next build waits: the open page keeps this one's worker until it is asked.
+    await expect(bar).toBeVisible({ timeout: 15_000 });
+    await expect(bar).toContainText('A new version of Nearhost is ready.');
+    expect(await build(page)).not.toBe('next');
+
+    const reloaded = page.waitForEvent('load');
+    await bar.getByRole('button', { name: 'Reload' }).click();
+    await reloaded;
+    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    expect(await build(page)).toBe('next');
+    expect(
+      await page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration('/');
+        return {
+          waiting: !!registration?.waiting,
+          controlled: !!navigator.serviceWorker.controller,
+        };
+      }),
+    ).toEqual({ waiting: false, controlled: true });
+    await expect(bar).toHaveCount(0);
+  });
+
+  test('Not now hides the new version for the session', async ({ page, context, browserName }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    const next = await nextBuild(context);
+    await installed(page);
+    next.on = true;
+    await checkForUpdate(page);
+    const bar = updateBar(page);
+    await expect(bar).toBeVisible({ timeout: 15_000 });
+    await bar.getByRole('button', { name: 'Not now' }).click();
+    await expect(bar).toHaveCount(0);
+    // A reload in the same session keeps the next build waiting, and the bar away.
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    expect(
+      await page.evaluate(
+        async () => !!(await navigator.serviceWorker.getRegistration('/'))?.waiting,
+      ),
+    ).toBe(true);
+    expect(await build(page)).not.toBe('next');
+    await expect(bar).toHaveCount(0);
+  });
+
   test('keeps the shell and the build’s files, nothing of the core’s', async ({ page }) => {
     await fakeApi(page, { state: canvas });
     await page.goto('/');
