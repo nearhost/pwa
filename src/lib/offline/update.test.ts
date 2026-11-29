@@ -3,8 +3,8 @@ import {
   checkDue,
   checkEvery,
   isSkipWaiting,
+  controllerChanged,
   offerUpdate,
-  reloadOnControllerChange,
   skipWaitingMessage,
   watchUpdates,
   type ContainerLike,
@@ -14,29 +14,54 @@ import {
   type WorkerLike,
 } from './update.js';
 
+const app = 'https://leto.example/service-worker.js';
+const oldPage = 'https://leto.example/sw.js';
+
 describe('offerUpdate', () => {
-  it('offers a worker waiting while this page is controlled', () => {
-    expect(offerUpdate({ waiting: true, controlled: true, dismissed: false })).toBe(true);
+  const base = { waiting: true, controller: app, dismissed: false, updatedElsewhere: false };
+
+  it('offers a worker waiting while the app’s worker controls this page', () => {
+    expect(offerUpdate(base)).toBe('ready');
   });
 
   it('offers nothing on the first install, when no worker controls the page', () => {
-    expect(offerUpdate({ waiting: true, controlled: false, dismissed: false })).toBe(false);
+    expect(offerUpdate({ ...base, controller: undefined })).toBe('none');
+  });
+
+  it('offers nothing while the old page’s worker controls it: the app’s takes over by itself', () => {
+    expect(offerUpdate({ ...base, controller: oldPage })).toBe('none');
   });
 
   it('offers nothing with no worker waiting, or once dismissed', () => {
-    expect(offerUpdate({ waiting: false, controlled: true, dismissed: false })).toBe(false);
-    expect(offerUpdate({ waiting: true, controlled: true, dismissed: true })).toBe(false);
+    expect(offerUpdate({ ...base, waiting: false })).toBe('none');
+    expect(offerUpdate({ ...base, dismissed: true })).toBe('none');
+  });
+
+  it('says another tab updated the app, dismissed before or not', () => {
+    expect(offerUpdate({ ...base, waiting: false, updatedElsewhere: true })).toBe('updated');
+    expect(offerUpdate({ ...base, dismissed: true, updatedElsewhere: true })).toBe('updated');
   });
 });
 
-describe('reloadOnControllerChange', () => {
+describe('controllerChanged', () => {
+  const base = { asked: false, reloaded: false, previous: app, hidden: false };
+
   it('reloads once this page asked, and only once', () => {
-    expect(reloadOnControllerChange({ asked: true, reloaded: false })).toBe(true);
-    expect(reloadOnControllerChange({ asked: true, reloaded: true })).toBe(false);
+    expect(controllerChanged({ ...base, asked: true })).toBe('reload');
+    expect(controllerChanged({ ...base, asked: true, reloaded: true })).toBe('none');
   });
 
-  it('never for a change it did not ask for: the first install, the old page’s worker', () => {
-    expect(reloadOnControllerChange({ asked: false, reloaded: false })).toBe(false);
+  it('never for the first install’s claim or the takeover from the old page’s worker', () => {
+    expect(controllerChanged({ ...base, previous: undefined })).toBe('none');
+    expect(controllerChanged({ ...base, previous: oldPage })).toBe('none');
+    expect(controllerChanged({ ...base, previous: undefined, hidden: true })).toBe('none');
+    expect(controllerChanged({ ...base, previous: oldPage, hidden: true })).toBe('none');
+  });
+
+  it('another tab moved to a new version: a hidden page reloads, a visible one is told', () => {
+    expect(controllerChanged({ ...base, hidden: true })).toBe('reload');
+    expect(controllerChanged({ ...base, hidden: true, reloaded: true })).toBe('none');
+    expect(controllerChanged(base)).toBe('updated');
   });
 });
 
@@ -59,7 +84,10 @@ describe('isSkipWaiting', () => {
 
 class FakeWorker extends EventTarget implements WorkerLike {
   messages: unknown[] = [];
-  constructor(public state: string) {
+  constructor(
+    public state: string,
+    public scriptURL = app,
+  ) {
     super();
   }
   postMessage(message: unknown) {
@@ -93,14 +121,14 @@ class FakeRegistration extends EventTarget implements RegistrationLike {
 }
 
 class FakeContainer extends EventTarget implements ContainerLike {
-  controller: unknown = null;
+  controller: FakeWorker | null = null;
   ready: Promise<RegistrationLike>;
   constructor(public registration: FakeRegistration) {
     super();
     this.ready = Promise.resolve(registration);
   }
   // A worker takes control of the page.
-  control(worker: unknown) {
+  control(worker: FakeWorker | null) {
     this.controller = worker;
     this.dispatchEvent(new Event('controllerchange'));
   }
@@ -117,14 +145,14 @@ class FakeDocument extends EventTarget implements DocumentLike {
 function setup({
   controlled = true,
   storage,
-}: { controlled?: boolean; storage?: StorageLike } = {}) {
-  const registration = new FakeRegistration();
+  registration = new FakeRegistration(),
+}: { controlled?: boolean; storage?: StorageLike; registration?: FakeRegistration } = {}) {
   const container = new FakeContainer(registration);
   if (controlled) container.controller = new FakeWorker('activated');
   const document = new FakeDocument();
   let now = 1_000_000;
   let reloads = 0;
-  const offers: boolean[] = [];
+  const offers: string[] = [];
   const updates = watchUpdates(
     {
       container,
@@ -152,9 +180,9 @@ describe('watchUpdates', () => {
   it('offers a new worker once it is installed and waiting', async () => {
     const t = setup();
     await settle();
-    expect(t.offers.at(-1)).toBe(false);
+    expect(t.offers.at(-1)).toBe('none');
     t.registration.install();
-    expect(t.offers.at(-1)).toBe(true);
+    expect(t.offers.at(-1)).toBe('ready');
   });
 
   it('offers one already waiting when the page loads', async () => {
@@ -162,23 +190,23 @@ describe('watchUpdates', () => {
     registration.waiting = new FakeWorker('installed');
     const container = new FakeContainer(registration);
     container.controller = new FakeWorker('activated');
-    const offers: boolean[] = [];
+    const offers: string[] = [];
     watchUpdates({ container, document: new FakeDocument(), reload: () => {}, now: () => 0 }, (o) =>
       offers.push(o),
     );
     await settle();
-    expect(offers).toEqual([true]);
+    expect(offers).toEqual(['ready']);
   });
 
   it('offers nothing on the first install, and does not reload when it claims the page', async () => {
     const t = setup({ controlled: false });
     await settle();
     const worker = t.registration.install();
-    expect(t.offers.at(-1)).toBe(false);
+    expect(t.offers.at(-1)).toBe('none');
     t.registration.waiting = null;
     t.container.control(worker);
     expect(t.reloads()).toBe(0);
-    expect(t.offers.at(-1)).toBe(false);
+    expect(t.offers.at(-1)).toBe('none');
   });
 
   it('Reload asks the waiting worker to skip waiting, and reloads once it controls the page', async () => {
@@ -196,15 +224,66 @@ describe('watchUpdates', () => {
     expect(t.reloads()).toBe(1);
   });
 
-  it('does not reload when another page took the new version, and offers it no more', async () => {
+  it('a worker already installing when it attaches is followed too', async () => {
+    // The browser's own check after the navigation found the next build before the app mounted:
+    // updatefound has been and gone.
+    const registration = new FakeRegistration();
+    const worker = new FakeWorker('installing');
+    registration.installing = worker;
+    const t = setup({ registration });
+    await settle();
+    expect(t.offers.at(-1)).toBe('none');
+    registration.installing = null;
+    registration.waiting = worker;
+    worker.become('installed');
+    expect(t.offers.at(-1)).toBe('ready');
+  });
+
+  it('another tab took the new version: visible, says so, and Reload reloads', async () => {
     const t = setup();
     await settle();
     const worker = t.registration.install();
-    expect(t.offers.at(-1)).toBe(true);
+    expect(t.offers.at(-1)).toBe('ready');
     t.registration.waiting = null;
     t.container.control(worker);
     expect(t.reloads()).toBe(0);
-    expect(t.offers.at(-1)).toBe(false);
+    expect(t.offers.at(-1)).toBe('updated');
+    t.updates.apply();
+    expect(t.reloads()).toBe(1);
+    expect(worker.messages).toEqual([]);
+  });
+
+  it('another tab took the new version: hidden, reloads at once', async () => {
+    const t = setup();
+    await settle();
+    const worker = t.registration.install();
+    t.document.visibilityState = 'hidden';
+    t.registration.waiting = null;
+    t.container.control(worker);
+    expect(t.reloads()).toBe(1);
+  });
+
+  it('the takeover from the old page’s worker offers nothing and reloads nothing', async () => {
+    const t = setup({ controlled: false });
+    t.container.controller = new FakeWorker('activated', oldPage);
+    await settle();
+    const worker = t.registration.install();
+    expect(t.offers.at(-1)).toBe('none');
+    t.registration.waiting = null;
+    t.container.control(worker);
+    expect(t.reloads()).toBe(0);
+    expect(t.offers.at(-1)).toBe('none');
+  });
+
+  it('Not now hides that another tab updated the app, for this page', async () => {
+    const t = setup();
+    await settle();
+    const worker = t.registration.install();
+    t.registration.waiting = null;
+    t.container.control(worker);
+    expect(t.offers.at(-1)).toBe('updated');
+    t.updates.dismiss();
+    expect(t.offers.at(-1)).toBe('none');
   });
 
   it('dismissed, offers nothing for the rest of the session', async () => {
@@ -214,13 +293,13 @@ describe('watchUpdates', () => {
     await settle();
     t.registration.install();
     t.updates.dismiss();
-    expect(t.offers.at(-1)).toBe(false);
+    expect(t.offers.at(-1)).toBe('none');
     t.updates.stop();
     // The page reloaded in the same session: still dismissed.
     const again = setup({ storage });
     again.registration.waiting = new FakeWorker('installed');
     await settle();
-    expect(again.offers.at(-1)).toBe(false);
+    expect(again.offers.at(-1)).toBe('none');
   });
 
   it('dismisses all the same when storage throws', async () => {
@@ -235,9 +314,9 @@ describe('watchUpdates', () => {
     const t = setup({ storage });
     await settle();
     t.registration.install();
-    expect(t.offers.at(-1)).toBe(true);
+    expect(t.offers.at(-1)).toBe('ready');
     t.updates.dismiss();
-    expect(t.offers.at(-1)).toBe(false);
+    expect(t.offers.at(-1)).toBe('none');
   });
 
   it('checks for a release when the app becomes visible again, at most every few minutes', async () => {

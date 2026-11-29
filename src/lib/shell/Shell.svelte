@@ -135,7 +135,9 @@
     /* Below the band and the header with its border. */
     top: calc(var(--pwa-band) + 65px);
     width: 288px;
-    height: calc(100dvh - var(--pwa-band) - 65px - var(--pwa-inset-bottom));
+    /* As tall as the body, which a notice above it shortens, and at most the screen below the
+       header, so it stays in view as the page scrolls. */
+    max-height: calc(100dvh - var(--pwa-band) - 65px - var(--pwa-inset-bottom));
     overflow-y: auto;
     border-right: 1px solid var(--nh-line);
     background: var(--nh-surface);

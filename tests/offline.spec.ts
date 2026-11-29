@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { fakeApi, type FakeApi } from './fake-api.js';
 import { canvas, project } from './fixtures.js';
+import type { State } from '../src/lib/api/types.js';
 import { schemes, sizes } from './sizes.js';
 
 // Offline: the service worker keeps the app's shell, so a reload without a network shows the app
@@ -34,6 +35,16 @@ async function workerReady(page: Page) {
         }),
       );
     }
+  });
+}
+
+// Notes in the page whether the new-version bar ever showed, however briefly.
+async function watchForUpdateBar(page: Page) {
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('[data-update]'))
+        (window as { sawUpdate?: boolean }).sawUpdate = true;
+    }).observe(document, { childList: true, subtree: true });
   });
 }
 
@@ -132,6 +143,7 @@ test.describe('the service worker', () => {
       }),
     );
     await fakeApi(page, { state: canvas });
+    await watchForUpdateBar(page);
     // A device that had the old page: its worker is in charge of the whole origin, before the app
     // ever loads.
     await page.goto('/manifest.webmanifest');
@@ -162,6 +174,8 @@ test.describe('the service worker', () => {
     await expect
       .poll(scripts, { timeout: 15_000 })
       .toEqual({ active: '/service-worker.js', waiting: null, controller: '/service-worker.js' });
+    // The takeover offered no new version at any point, and reloaded nothing.
+    expect(await page.evaluate(() => (window as { sawUpdate?: boolean }).sawUpdate)).toBeFalsy();
   });
 
   // A next build: this one's worker with a line more, which answers /__build with "next", so the
@@ -186,10 +200,10 @@ test.describe('the service worker', () => {
   }
 
   // The app loaded once, its worker installed and in control: the first install.
-  async function installed(page: Page) {
-    await fakeApi(page, { state: canvas });
+  async function installed(page: Page, state: Partial<State> = canvas) {
+    await fakeApi(page, { state });
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    await expect(page.locator('[data-connection]')).toHaveText('Live');
     await workerReady(page);
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
   }
@@ -265,6 +279,81 @@ test.describe('the service worker', () => {
     ).toBe(true);
     expect(await build(page)).not.toBe('next');
     await expect(bar).toHaveCount(0);
+  });
+
+  test('on a wide screen the bar leaves a short page unscrolled', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    const next = await nextBuild(context);
+    await installed(page, { projects: {}, sites: {} });
+    next.on = true;
+    await checkForUpdate(page);
+    await expect(updateBar(page)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('nav.sidebar')).toBeVisible();
+    const sizes = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollHeight,
+      view: window.innerHeight,
+    }));
+    expect(sizes.scroll).toBeLessThanOrEqual(sizes.view);
+  });
+
+  test('another tab’s Reload: a visible tab says so, and its Reload loads the new build', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    const next = await nextBuild(context);
+    await installed(page);
+    const other = await context.newPage();
+    await installed(other);
+    next.on = true;
+    await checkForUpdate(page);
+    await expect(updateBar(page)).toBeVisible({ timeout: 15_000 });
+    await expect(updateBar(other)).toHaveAttribute('data-update', 'ready');
+
+    const reloaded = page.waitForEvent('load');
+    await updateBar(page).getByRole('button', { name: 'Reload' }).click();
+    await reloaded;
+    // The other tab, visible, may hold what someone typed: it is told, not reloaded.
+    await expect(updateBar(other)).toHaveAttribute('data-update', 'updated');
+    await expect(updateBar(other)).toContainText('Nearhost was updated in another tab.');
+    await expect(other.getByRole('status').filter({ has: updateBar(other) })).toHaveCount(1);
+    const otherReloaded = other.waitForEvent('load');
+    await updateBar(other).getByRole('button', { name: 'Reload' }).click();
+    await otherReloaded;
+    await expect(other.locator('[data-connection]')).toHaveText('Live');
+    expect(await build(other)).toBe('next');
+    await expect(updateBar(other)).toHaveCount(0);
+  });
+
+  test('another tab’s Reload: a hidden tab reloads at once', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    const next = await nextBuild(context);
+    await installed(page);
+    const other = await context.newPage();
+    await installed(other);
+    next.on = true;
+    await checkForUpdate(page);
+    await expect(updateBar(other)).toBeVisible({ timeout: 15_000 });
+    // Headless Chromium shows every page: this one says it is hidden, as a tab in the background.
+    await other.evaluate(() =>
+      Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' }),
+    );
+    const otherReloaded = other.waitForEvent('load');
+    const reloaded = page.waitForEvent('load');
+    await updateBar(page).getByRole('button', { name: 'Reload' }).click();
+    await Promise.all([reloaded, otherReloaded]);
+    await expect(other.locator('[data-connection]')).toHaveText('Live');
+    expect(await build(other)).toBe('next');
+    await expect(updateBar(other)).toHaveCount(0);
   });
 
   test('keeps the shell and the build’s files, nothing of the core’s', async ({ page }) => {

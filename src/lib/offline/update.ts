@@ -5,10 +5,14 @@
 // waiting while this page is controlled, a bar says a new version is ready. Reload asks the waiting
 // worker to skip waiting, and the page reloads once the new worker controls it. The controller
 // changes for other reasons too (the first install claims the page, and the app's worker takes
-// over from the old page's /sw.js at once), and the page reloads for none of them.
+// over from the old page's /sw.js at once), and the page reloads for neither, nor offers anything
+// under the old page's worker. Another tab's Reload changes it too: this page then runs the old
+// build under the new worker, whose old cache is gone, so a hidden page reloads at once, and a
+// visible one, which may hold what someone typed, says the app was updated in another tab.
 //
 // A long-open app checks for a release each time it becomes visible again, at most every
 // checkEvery.
+import { replacesOldPage } from './requests.js';
 
 /** What the page posts to the waiting worker to have it take over. */
 export const skipWaitingMessage = { type: 'skip-waiting' } as const;
@@ -25,32 +29,71 @@ export function isSkipWaiting(data: unknown): boolean {
 /** How long after a check the next one waits, at the least. */
 export const checkEvery = 5 * 60_000;
 
+/**
+ * - `none`: no bar.
+ * - `ready`: a new version is installed and waiting; Reload moves this page to it.
+ * - `updated`: another tab moved to a new version, so this page runs the old build under the new
+ *   worker, whose old cache is gone; Reload loads the new build.
+ */
+export type Offer = 'none' | 'ready' | 'updated';
+
 export interface OfferInput {
   /** Whether a worker is installed and waiting. */
   waiting: boolean;
-  /** Whether a worker controls this page: none on the first install, which is the new one. */
-  controlled: boolean;
+  /** The script of the worker that controls this page; none on the first install. */
+  controller: string | undefined;
   /** Whether the bar was dismissed in this session. */
   dismissed: boolean;
+  /** Whether another tab moved this page's worker to a new version. */
+  updatedElsewhere: boolean;
 }
 
-/** Whether to offer the new version. */
-export function offerUpdate({ waiting, controlled, dismissed }: OfferInput): boolean {
-  return waiting && controlled && !dismissed;
+/** What the bar offers. */
+export function offerUpdate({
+  waiting,
+  controller,
+  dismissed,
+  updatedElsewhere,
+}: OfferInput): Offer {
+  if (updatedElsewhere) return 'updated';
+  // Under the old page's worker the app's own takes over by itself (it skips waiting over it).
+  if (!appWorker(controller)) return 'none';
+  return waiting && !dismissed ? 'ready' : 'none';
+}
+
+export interface ControllerChange {
+  /** Whether this page asked for the new version (its Reload). */
+  asked: boolean;
+  /** Whether this page already reloaded for a change. */
+  reloaded: boolean;
+  /** The script of the worker that controlled this page before the change. */
+  previous: string | undefined;
+  /** Whether the page is hidden. */
+  hidden: boolean;
 }
 
 /**
- * Whether to reload on the controller changing: only when this page asked for the new version,
- * and once.
+ * What a change of controller does: `reload`, `updated` (tell the page another tab updated the
+ * app) or `none`. The page reloads once when it asked. A change it didn't ask for from the app's
+ * own worker is another tab's Reload: a hidden page reloads at once, a visible one, which may hold
+ * what someone typed, is told. The first install's claim and the takeover from the old page's
+ * /sw.js change nothing.
  */
-export function reloadOnControllerChange({
+export function controllerChanged({
   asked,
   reloaded,
-}: {
-  asked: boolean;
-  reloaded: boolean;
-}): boolean {
-  return asked && !reloaded;
+  previous,
+  hidden,
+}: ControllerChange): 'reload' | 'updated' | 'none' {
+  if (reloaded) return 'none';
+  if (asked) return 'reload';
+  if (!appWorker(previous)) return 'none';
+  return hidden ? 'reload' : 'updated';
+}
+
+// Whether a worker's script is the app's own, not none and not the old page's /sw.js.
+function appWorker(scriptURL: string | undefined): boolean {
+  return !!scriptURL && !replacesOldPage(scriptURL);
 }
 
 /** Whether to check for a release now, the page having become visible, last checked at last. */
@@ -73,7 +116,7 @@ export interface RegistrationLike {
 }
 
 export interface ContainerLike {
-  controller: unknown;
+  controller: { scriptURL: string } | null;
   ready: Promise<RegistrationLike>;
   addEventListener(type: 'controllerchange', listener: () => void): void;
   removeEventListener(type: 'controllerchange', listener: () => void): void;
@@ -99,17 +142,20 @@ export interface UpdateEnv {
 }
 
 export interface Updates {
-  /** Asks the waiting worker to take over; the page reloads once it does. */
+  /**
+   * Asks the waiting worker to take over, and the page reloads once it does; after another tab's
+   * update, reloads.
+   */
   apply(): void;
-  /** Hides the bar for the rest of this session. */
+  /** Hides the bar: for the rest of this session, or this page after another tab's update. */
   dismiss(): void;
   stop(): void;
 }
 
 const dismissedKey = 'nearhost.updateDismissed';
 
-/** Follows the app's worker, and calls offered with whether to offer a new version as it changes. */
-export function watchUpdates(env: UpdateEnv, offered: (offer: boolean) => void): Updates {
+/** Follows the app's worker, and calls offered with what the bar offers as it changes. */
+export function watchUpdates(env: UpdateEnv, offered: (offer: Offer) => void): Updates {
   const { container, document } = env;
   let registration: RegistrationLike | undefined;
   let stopped = false;
@@ -117,27 +163,47 @@ export function watchUpdates(env: UpdateEnv, offered: (offer: boolean) => void):
   let reloaded = false;
   let lastCheck = env.now();
   let dismissed = readDismissed(env.storage);
+  let updatedElsewhere = false;
+  let controller = container.controller?.scriptURL;
 
   const decide = () => {
     if (stopped) return;
     offered(
       offerUpdate({
         waiting: !!registration?.waiting,
-        controlled: !!container.controller,
+        controller: container.controller?.scriptURL,
         dismissed,
+        updatedElsewhere,
       }),
     );
   };
 
+  const reload = () => {
+    reloaded = true;
+    env.reload();
+  };
+
   const onControllerChange = () => {
-    if (reloadOnControllerChange({ asked, reloaded })) {
-      reloaded = true;
-      env.reload();
-      return;
-    }
-    // Another page took the new version, or the first install claimed this one: offer what is
-    // waiting now.
+    const previous = controller;
+    controller = container.controller?.scriptURL;
+    const change = controllerChanged({
+      asked,
+      reloaded,
+      previous,
+      hidden: document.visibilityState === 'hidden',
+    });
+    if (change === 'reload') return reload();
+    if (change === 'updated') updatedElsewhere = true;
+    // Or the first install claimed this page, or the app's worker took over from the old page's:
+    // offer what is waiting now.
     decide();
+  };
+
+  // A new worker, once it is installed and waiting.
+  const track = (worker: WorkerLike | null) => {
+    worker?.addEventListener('statechange', () => {
+      if (worker.state === 'installed') decide();
+    });
   };
 
   const onVisible = () => {
@@ -154,23 +220,27 @@ export function watchUpdates(env: UpdateEnv, offered: (offer: boolean) => void):
   void container.ready.then((r) => {
     if (stopped) return;
     registration = r;
-    r.addEventListener('updatefound', () => {
-      const worker = r.installing;
-      worker?.addEventListener('statechange', () => {
-        if (worker.state === 'installed') decide();
-      });
-    });
+    r.addEventListener('updatefound', () => track(r.installing));
+    // The browser's own check after the navigation may have found one before this attached: its
+    // updatefound has been. One already waiting is offered at once.
+    track(r.installing);
     decide();
   });
 
   return {
     apply() {
+      if (updatedElsewhere) return reload();
       const waiting = registration?.waiting;
       if (!waiting) return decide();
       asked = true;
       waiting.postMessage(skipWaitingMessage);
     },
     dismiss() {
+      if (updatedElsewhere) {
+        // For this page only: another tab's update is said again on the next.
+        updatedElsewhere = false;
+        return decide();
+      }
       dismissed = true;
       try {
         env.storage?.setItem(dismissedKey, '1');

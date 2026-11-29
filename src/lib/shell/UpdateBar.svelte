@@ -1,10 +1,16 @@
 <script lang="ts">
-  // A new version of the app is ready: a slim bar below the header, with Reload to take it now and
-  // Not now to hide the bar for this session. See #lib/offline/update.ts for when it shows.
+  // A new version of the app is ready, or another tab moved to one: a slim bar below the header,
+  // with Reload to take it now and Not now to hide it. See #lib/offline/update.ts for when it
+  // shows. The live region is always there, so a screen reader announces the bar when it comes.
   import { onMount } from 'svelte';
-  import { watchUpdates, type Updates } from '#lib/offline/update.js';
+  import { watchUpdates, type Offer, type Updates } from '#lib/offline/update.js';
 
-  let offer = $state(false);
+  let offer = $state<Offer>('none');
+  const message = $derived(
+    offer === 'updated'
+      ? 'Nearhost was updated in another tab.'
+      : 'A new version of Nearhost is ready.',
+  );
   let updates: Updates | undefined;
 
   onMount(() => {
@@ -29,17 +35,24 @@
   });
 </script>
 
-{#if offer}
-  <div class="update" role="status" data-update>
-    <p>A new version of Nearhost is ready.</p>
-    <div class="actions">
-      <button type="button" class="reload" onclick={() => updates?.apply()}>Reload</button>
-      <button type="button" class="later" onclick={() => updates?.dismiss()}>Not now</button>
+<div role="status" class="live">
+  {#if offer !== 'none'}
+    <div class="update" data-update={offer}>
+      <p>{message}</p>
+      <div class="actions">
+        <button type="button" class="reload" onclick={() => updates?.apply()}>Reload</button>
+        <button type="button" class="later" onclick={() => updates?.dismiss()}>Not now</button>
+      </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
+  /* Its own height in the shell's column, below the header. */
+  .live {
+    flex: none;
+  }
+
   .update {
     display: flex;
     flex-wrap: wrap;
@@ -77,6 +90,7 @@
     color: var(--nh-accent-ink);
   }
 
+  /* --nh-muted on --nh-raised: 7.2:1 dark, 6.3:1 light. */
   .later {
     background: transparent;
     color: var(--nh-muted);
