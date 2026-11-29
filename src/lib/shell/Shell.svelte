@@ -3,7 +3,8 @@
   // mark, the wordmark and a slot for the machine name, the page, and the app's sections: a
   // sidebar on a wide screen (1024px and up), a bar at the bottom on a narrower one. The brand is a
   // link, not a heading: each route renders its own <h1>. With fill, the page takes exactly the
-  // space below the header (a preview's frame) and has no sections beside it.
+  // space below the header (a preview's frame) and has no sections beside it. A notice, such as a
+  // new version being ready, sits between the header and the page.
   import type { Snippet } from 'svelte';
   import { resolve } from '$app/paths';
   import { appName } from '#lib';
@@ -11,12 +12,14 @@
 
   let {
     header,
+    notice,
     sidebar,
     tabs,
     fill = false,
     children,
   }: {
     header: Snippet;
+    notice?: Snippet;
     sidebar?: Snippet;
     tabs?: Snippet;
     fill?: boolean;
@@ -37,6 +40,7 @@
     </div>
     <div class="machine">{@render header()}</div>
   </header>
+  {@render notice?.()}
 
   <div class="body" class:with-sidebar={!!sidebar}>
     {#if sidebar}
@@ -131,7 +135,9 @@
     /* Below the band and the header with its border. */
     top: calc(var(--pwa-band) + 65px);
     width: 288px;
-    height: calc(100dvh - var(--pwa-band) - 65px - var(--pwa-inset-bottom));
+    /* As tall as the body, which a notice above it shortens, and at most the screen below the
+       header, so it stays in view as the page scrolls. */
+    max-height: calc(100dvh - var(--pwa-band) - 65px - var(--pwa-inset-bottom));
     overflow-y: auto;
     border-right: 1px solid var(--nh-line);
     background: var(--nh-surface);

@@ -13,6 +13,7 @@
   import SectionTabs from '#lib/overview/SectionTabs.svelte';
   import NotPaired from '#lib/shell/NotPaired.svelte';
   import Offline from '#lib/shell/Offline.svelte';
+  import UpdateBar from '#lib/shell/UpdateBar.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
   let { children }: { children: Snippet } = $props();
@@ -96,6 +97,7 @@
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>
   {/snippet}
+  {#snippet notice()}<UpdateBar />{/snippet}
   {#if signedOut}
     <NotPaired />
   {:else if offline}
