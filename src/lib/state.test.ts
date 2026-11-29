@@ -108,6 +108,9 @@ describe('startState', () => {
     await settle();
     const es = FakeEventSource.last;
     es.open();
+    // Into error and out of it the state is read again for its routes, answered as of each event.
+    let answer!: (r: Response) => void;
+    t.fake.on('GET /api/v1/state', () => new Promise<Response>((r) => (answer = r)));
     const report = { code: 'engine.port-taken', level: 'error', title: 'port 8000 is taken' };
     es.send(
       envelope(6, {
@@ -124,6 +127,17 @@ describe('startState', () => {
     expect(appState.state?.projects?.shop?.State).toBe('error');
     expect(appState.state?.projects?.shop?.Message).toBe('port 8000 is taken');
     expect(appState.state?.projects?.shop?.Problem).toEqual(report);
+    await settle();
+    answer(
+      json(
+        state(6, {
+          projects: {
+            shop: { ...shop, State: 'error', Message: 'port 8000 is taken', Problem: report },
+          } as never,
+        }),
+      ),
+    );
+    await settle();
     // A log line leaves the message and the problem alone.
     es.send(
       envelope(7, { event: { Time: '', Project: 'shop', Server: '', State: '', Message: 'hi' } }),
@@ -143,7 +157,8 @@ describe('startState', () => {
     expect(appState.state?.projects?.shop?.State).toBe('stopped');
     expect(appState.state?.projects?.shop?.Message).toBe('');
     expect(appState.state?.projects?.shop?.Problem).toBeNull();
-    expect(t.fake.count('GET /api/v1/state')).toBe(1);
+    await settle();
+    expect(t.fake.count('GET /api/v1/state')).toBe(3);
   });
 
   describe('reads the state again', () => {
@@ -256,8 +271,8 @@ describe('startState', () => {
       FakeEventSource.last.send(
         envelope(6, { event: { Time: '', Project: 'shop', Server: '', State: '', Message: 'x' } }),
       );
-      // Neither stopped nor in error does the proxy serve it: nothing it serves has changed.
-      FakeEventSource.last.send(change(7, 'error'));
+      // Stopped again: the proxy served it neither before nor after, nothing it serves changed.
+      FakeEventSource.last.send(change(7, 'stopped'));
       FakeEventSource.last.send(change(8, 'stopped'));
       await settle();
       expect(t.fake.count('GET /api/v1/state')).toBe(1);
@@ -273,6 +288,9 @@ describe('startState', () => {
       ['running', 'stopped'],
       ['running', 'error'],
       ['running', 'degraded'],
+      // A site the core keeps after a forward failed: stopping it takes its address away.
+      ['error', 'stopped'],
+      ['stopped', 'error'],
     ] as const) {
       it(`on a project going from ${from} to ${to}, applying it at once`, async () => {
         const shop = { State: from, Message: '' } as NonNullable<State['projects']>[string];

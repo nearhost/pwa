@@ -164,8 +164,8 @@ export function startState(
  * must be read again for the rest: an envelope applied in part (an approval, its end), one that
  * carries no state (a passthrough opened, a document shown, a config applied), a server's event
  * (the state of a server's connection is not in its events), a state change of a project the
- * state does not have yet, and one into or out of what the proxy serves (running, starting,
- * degraded), whose network addresses only the state has. The screens that need more of an envelope (logs, opened passthroughs,
+ * state does not have yet, and one into or out of what the proxy may serve (running, starting,
+ * degraded, error), whose network addresses only the state has. The screens that need more of an envelope (logs, opened passthroughs,
  * shown documents) take it as they come.
  */
 export function applyEnvelope(state: State, envelope: Envelope): boolean {
@@ -211,9 +211,11 @@ function applyEvent(state: State, event: EngineEvent): boolean {
   return was !== event.State && (served(was) || served(event.State));
 }
 
-// The states in which the proxy may serve a project: what it serves changes going in or out.
+// The states in which the proxy may serve a project: what it serves changes going in or out. In
+// error too: the core keeps a project's site when a forward to it failed, so it may still have a
+// network address there, which stopping takes away.
 function served(state: EngineEvent['State']): boolean {
-  return state === 'running' || state === 'starting' || state === 'degraded';
+  return state === 'running' || state === 'starting' || state === 'degraded' || state === 'error';
 }
 
 // The reason in a state change's message, "state: <state>: <reason>"; "" when it gives none.

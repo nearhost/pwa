@@ -43,8 +43,9 @@ export interface FakeApiOptions {
   /** Open the event stream as soon as the app connects (the default), or leave it to the test. */
   open?: boolean;
   /**
-   * Answer the state as the core does on a networked machine: a route's networkUrl only while its
-   * project runs (running or degraded), so a project started after a read has none until the next.
+   * Answer the state as the core does on a networked machine: a route's networkUrl only while the
+   * proxy serves its project (running, degraded, or in error with the site it keeps after a forward
+   * failed), so a project started after a read has none until the next.
    */
   networkWhileRunning?: boolean;
 }
@@ -400,12 +401,13 @@ export function serveDocument(doc: FakeDocument | undefined, query: URLSearchPar
   };
 }
 
-// The state with a route's networkUrl only where its project runs, as a networked core gives it.
+// The state with a route's networkUrl only where the proxy serves its project, as a networked core
+// gives it: running or degraded, or in error with the site it keeps after a forward failed.
 function servedState(state: State): State {
   const copy = structuredClone(state);
   for (const [name, site] of Object.entries(copy.sites ?? {})) {
-    const running = ['running', 'degraded'].includes(copy.projects?.[name]?.State ?? '');
-    if (running) continue;
+    const served = ['running', 'degraded', 'error'].includes(copy.projects?.[name]?.State ?? '');
+    if (served) continue;
     for (const route of site.routes ?? []) delete route.networkUrl;
   }
   return copy;

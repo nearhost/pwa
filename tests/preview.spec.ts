@@ -241,6 +241,44 @@ for (const size of sizes) {
         );
       });
 
+      test('a project in error on a networked core loses its network address when it stops', async ({
+        page,
+      }) => {
+        // The core keeps admin's site after a forward failed, so in error it still has its
+        // network address; once stopped it has none, and the app reads the state again for it.
+        const state = structuredClone(canvas);
+        state.projects!.admin = project('error', { Message: 'forward failed' });
+        const api = await fakeApi(page, { state, networkWhileRunning: true });
+        await serveSites(page);
+        await page.goto('/projects/admin');
+        await expect(page.locator('[data-connection]')).toHaveText('Live');
+        await expect(page.getByRole('link', { name: 'Open in browser' })).toHaveAttribute(
+          'href',
+          'https://admin.lab.example.dev',
+        );
+        api.state.projects!.admin.State = 'stopped';
+        await api.send(
+          envelope(2, {
+            event: {
+              Time: '',
+              Project: 'admin',
+              Server: '',
+              State: 'stopped',
+              Message: 'state: stopped',
+            },
+          }),
+        );
+        await expect(page.getByRole('heading', { name: 'admin is stopped' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Open in browser' })).toHaveCount(0);
+        await expect(
+          page.getByRole('button', { name: 'Open in browser' }),
+        ).toHaveAccessibleDescription('Start it to open it here');
+        await page.getByRole('link', { name: 'Back to overview' }).click();
+        const card = page.locator('main').getByRole('article', { name: 'admin' });
+        await expect(card).toContainText('Stopped');
+        await expect(card).not.toContainText('admin.lab.example.dev');
+      });
+
       test("a route the network doesn't have says why, and links nowhere", async ({ page }) => {
         // docs-site runs but has no network address yet; storefront's mail route has none.
         const state = structuredClone(canvas);
