@@ -94,3 +94,79 @@ export function tilde(path: string, home: string | undefined): string {
   if (path === home) return '~';
   return path.startsWith(home + '/') ? `~${path.slice(home.length)}` : path;
 }
+
+/** Hosts set aside from routes made other than web, by port. */
+export type Aside = Record<number, string[]>;
+
+const hostKey = (host: string) => host.trim().toLowerCase();
+
+/** The one web route a folder with no ports gets from the port typed. */
+export function webRoute(port: number): SetupRoute {
+  return { port, role: 'web', label: 'web', hosts: [] };
+}
+
+/** The port typed, or undefined when it isn't a whole number from 1 to 65535. */
+export function portOf(text: string): number | undefined {
+  const t = text.trim();
+  if (!/^\d{1,5}$/.test(t)) return undefined;
+  const port = Number(t);
+  return port >= 1 && port <= 65535 ? port : undefined;
+}
+
+/** Whether the routes have one that is served on the web. */
+export function hasWeb(routes: SetupRoute[]): boolean {
+  return routes.some((r) => r.role === 'web');
+}
+
+/**
+ * The routes with route i given role, as the terminal interface does (setRole): a route made
+ * other than web keeps its hosts aside, and gets back those still free when made web again; a
+ * route made web without hosts becomes the primary (the first web route). Hosts on no other
+ * route and not the alias are free.
+ */
+export function withRole(
+  routes: SetupRoute[],
+  aside: Aside,
+  i: number,
+  role: SetupRoute['role'],
+  alias = '',
+): { routes: SetupRoute[]; aside: Aside } {
+  const next = routes.map((r) => ({ ...r, hosts: r.hosts ? [...r.hosts] : r.hosts }));
+  const kept = { ...aside };
+  const route = next[i];
+  const port = route.port;
+  const hosts = route.hosts ?? [];
+  if (role !== 'web' && hosts.length > 0) {
+    kept[port] = hosts;
+    route.hosts = null;
+  } else if (role === 'web' && hosts.length === 0) {
+    const taken = new Set([hostKey(alias)]);
+    next.forEach((r, j) => {
+      if (j !== i) for (const h of r.hosts ?? []) taken.add(hostKey(h));
+    });
+    route.hosts = (kept[port] ?? []).filter((h) => !taken.has(hostKey(h)));
+    delete kept[port];
+  }
+  route.role = role;
+  if (role === 'web' && (route.hosts ?? []).length === 0) {
+    const first = next.findIndex((r) => r.role === 'web');
+    if (first >= 0 && first < i) next.splice(first, 0, ...next.splice(i, 1));
+  }
+  return { routes: next, aside: kept };
+}
+
+/** The routes with host added to route i; the same routes when it is empty or already served. */
+export function withHost(routes: SetupRoute[], i: number, host: string): SetupRoute[] {
+  const text = host.trim();
+  if (!text) return routes;
+  const have = new Set(routes.flatMap((r) => (r.hosts ?? []).map(hostKey)));
+  if (have.has(hostKey(text))) return routes;
+  return routes.map((r, j) => (j === i ? { ...r, hosts: [...(r.hosts ?? []), text] } : r));
+}
+
+/** The routes with host taken off route i. */
+export function withoutHost(routes: SetupRoute[], i: number, host: string): SetupRoute[] {
+  return routes.map((r, j) =>
+    j === i ? { ...r, hosts: (r.hosts ?? []).filter((h) => h !== host) } : r,
+  );
+}

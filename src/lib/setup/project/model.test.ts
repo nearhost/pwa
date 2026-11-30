@@ -5,10 +5,16 @@ import {
   aliasOf,
   approveKeys,
   fieldTextOf,
+  hasWeb,
   landed,
+  portOf,
   publicAddressSentence,
   routeRows,
   shownAddress,
+  webRoute,
+  withHost,
+  withRole,
+  withoutHost,
 } from './model.js';
 
 describe('aliasFor', () => {
@@ -120,5 +126,66 @@ describe('landed', () => {
     expect(landed(state({ shop: { server: 'build-box' } }), 'shop', 'local')).toBe(false);
     expect(landed(state({ shop: {} }), 'shop', 'build-box')).toBe(false);
     expect(landed(state({}), 'shop', 'local')).toBe(false);
+  });
+});
+
+describe('route edits', () => {
+  const routes = (): SetupRoute[] => [
+    { port: 80, role: 'web', label: 'web', hosts: [] },
+    { port: 8025, role: 'web', label: 'mail', hosts: ['mail.shop.test'] },
+    { port: 5432, role: 'loopback', label: 'db', hosts: null },
+  ];
+
+  it('keeps the hosts of a route made other than web aside, and gives them back', () => {
+    const away = withRole(routes(), {}, 1, 'loopback');
+    expect(away.routes[1]).toMatchObject({ role: 'loopback', hosts: null });
+    expect(away.aside).toEqual({ 8025: ['mail.shop.test'] });
+    const back = withRole(away.routes, away.aside, 1, 'web');
+    expect(back.routes[1]).toMatchObject({ role: 'web', hosts: ['mail.shop.test'] });
+    expect(back.aside).toEqual({});
+  });
+
+  it('does not give back a host another route has taken since', () => {
+    const away = withRole(routes(), {}, 1, 'ignore');
+    const taken = withHost(away.routes, 0, 'mail.shop.test');
+    const back = withRole(taken, away.aside, 1, 'web');
+    expect(back.routes.find((r) => r.port === 8025)?.hosts).toEqual([]);
+  });
+
+  it('makes a web route without hosts the primary', () => {
+    const made = withRole(routes(), {}, 2, 'web');
+    expect(made.routes.map((r) => r.port)).toEqual([5432, 80, 8025]);
+  });
+
+  it('does not change the routes it was given', () => {
+    const given = routes();
+    withRole(given, {}, 1, 'ignore');
+    withHost(given, 0, 'x.test');
+    expect(given).toEqual(routes());
+  });
+
+  it('adds a host once across all routes, and removes it', () => {
+    const added = withHost(routes(), 0, ' Blog.shop.test ');
+    expect(added[0].hosts).toEqual(['Blog.shop.test']);
+    expect(withHost(added, 1, 'blog.SHOP.test')).toBe(added);
+    expect(withHost(added, 1, '   ')).toBe(added);
+    expect(withoutHost(added, 0, 'Blog.shop.test')[0].hosts).toEqual([]);
+  });
+
+  it('reads a port from 1 to 65535 only', () => {
+    expect(portOf('3000')).toBe(3000);
+    expect(portOf(' 65535 ')).toBe(65535);
+    expect(portOf('0')).toBeUndefined();
+    expect(portOf('65536')).toBeUndefined();
+    expect(portOf('80a')).toBeUndefined();
+    expect(portOf('')).toBeUndefined();
+    expect(webRoute(3000)).toEqual({ port: 3000, role: 'web', label: 'web', hosts: [] });
+  });
+
+  it('needs a web route', () => {
+    expect(hasWeb(routes())).toBe(true);
+    expect(
+      hasWeb(withRole(withRole(routes(), {}, 0, 'ignore').routes, {}, 1, 'ignore').routes),
+    ).toBe(false);
   });
 });
