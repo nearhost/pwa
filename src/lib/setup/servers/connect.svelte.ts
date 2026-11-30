@@ -165,13 +165,17 @@ export class Connection {
     void this.makeAKey(row);
   }
 
-  /** Signs in once with password to install the machine's key. The password is not kept. */
-  signIn(password: string) {
+  /**
+   * Signs in once with password to install the machine's key. The password is not kept. False
+   * when nothing was sent: no password step, busy, waiting out a 429, or no trusted key.
+   */
+  signIn(password: string): boolean {
     const row = this.passwordRow;
     const fingerprint = this.trustedFingerprint;
-    if (!row || row.kind === 'installed' || row.busy || !fingerprint) return;
-    if (this.waitLeft('sign-in') > 0) return;
+    if (!row || row.kind === 'installed' || row.busy || !fingerprint) return false;
+    if (this.waitLeft('sign-in') > 0) return false;
     void this.installKey(row, fingerprint, password);
+    return true;
   }
 
   /** Signs in with a password instead: offered once the key is ready and the host is direct. */
@@ -182,10 +186,13 @@ export class Connection {
     this.passwordRow ??= { id: 'password', mark: 'waiting', kind: 'asks', busy: false };
   }
 
-  /** Signs in with the machine's key instead: checks it, once the key is ready. */
-  useKey() {
+  /**
+   * Signs in with the machine's key instead: checks it once the key is ready, unless send is false
+   * (the connection to the core isn't live; Connect checks it later).
+   */
+  useKey(send = true) {
     this.method = 'key';
-    if (this.signedIn || this.key?.mark !== 'done' || this.signInRow) return;
+    if (!send || this.signedIn || this.key?.mark !== 'done' || this.signInRow) return;
     void this.check();
   }
 

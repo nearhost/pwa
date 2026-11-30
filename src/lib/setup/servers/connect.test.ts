@@ -241,6 +241,51 @@ describe('Connection', () => {
     expect(conn.waitLeft('sign-in')).toBe(0);
   });
 
+  it('holds Connect for retryAfter seconds after a rate-limited step', async () => {
+    const { fake, conn, tick } = core();
+    fake.on('POST /api/v1/setup/ssh/host-key', () =>
+      refused(429, 'setup.rate-limited', {}, { 'Retry-After': '20' }),
+    );
+    conn.start(sshHost);
+    await idle(conn);
+    expect(step(conn, 'reach')).toMatchObject({
+      mark: 'failed',
+      problem: { code: 'setup.rate-limited' },
+    });
+    expect(conn.wait).toEqual({ until: 1_000_000 + 20_000, action: 'connect' });
+    expect(conn.waitLeft('connect')).toBe(20);
+    expect(conn.waitLeft('sign-in')).toBe(0);
+    tick(20_000);
+    expect(conn.waitLeft('connect')).toBe(0);
+  });
+
+  it('says whether signIn sent anything', async () => {
+    const { fake, conn } = core();
+    const slow = later();
+    fake.on('POST /api/v1/setup/ssh/install-key', () => slow.promise);
+    expect(conn.signIn('early')).toBe(false);
+    conn.method = 'password';
+    conn.start(sshHost);
+    await idle(conn);
+    expect(conn.signIn('first')).toBe(true);
+    // Busy with the first: the second is not sent.
+    expect(conn.signIn('second')).toBe(false);
+    slow.answer(json({ ok: true }));
+    await idle(conn);
+    expect(fake.count('POST /api/v1/setup/ssh/install-key')).toBe(1);
+  });
+
+  it('switches to the key without checking when told not to send', async () => {
+    const { fake, conn } = core();
+    conn.method = 'password';
+    conn.start(sshHost);
+    await idle(conn);
+    conn.useKey(false);
+    await idle(conn);
+    expect(conn.method).toBe('key');
+    expect(fake.count('POST /api/v1/setup/ssh/check')).toBe(0);
+  });
+
   it('drops a late answer from before reset()', async () => {
     const { fake, conn } = core();
     const slow = later();

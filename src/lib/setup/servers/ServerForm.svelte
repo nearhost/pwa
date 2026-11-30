@@ -117,7 +117,7 @@
 
   function setMethod(m: Method) {
     if (m === 'password') connection.usePassword();
-    else connection.useKey();
+    else connection.useKey(live);
   }
 
   function connect() {

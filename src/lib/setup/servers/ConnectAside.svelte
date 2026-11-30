@@ -52,15 +52,17 @@
       field?.focus();
       return;
     }
-    const typed = password;
-    password = '';
-    connection.signIn(typed);
+    // Emptied only once it is sent: a sign-in that waits or is busy keeps what was typed.
+    if (connection.signIn(password)) password = '';
   }
 
-  // After a refused password the field is ready for the next one.
+  // The field is emptied after every answer, and whenever the password step goes away (another
+  // host, a reset, the key chosen instead), so a password never comes back for another account.
   const passwordStep = $derived(connection.steps.find((s) => s.id === 'password'));
   $effect(() => {
-    if (passwordStep?.mark === 'failed' && !passwordStep.busy) {
+    if (!passwordStep || passwordStep.kind === 'installed') {
+      password = '';
+    } else if (passwordStep.mark === 'failed' && !passwordStep.busy) {
       password = '';
       void tick().then(() => field?.focus());
     }
@@ -177,6 +179,7 @@
             </button>
           {:else if step.id === 'host-key' && step.kind === 'changed' && step.problem}
             <ProblemNotice problem={step.problem} />
+            {@render wait('connect')}
           {:else if step.id === 'key' && step.mark === 'waiting'}
             {#if step.problem}<ProblemNotice problem={step.problem} />{/if}
             {@render wait('make-key')}
@@ -242,7 +245,13 @@
               {/if}
             </p>
             {#if refused}
-              <button type="button" class="link" onclick={() => connection.useKey()}>
+              <button
+                type="button"
+                class="link"
+                disabled={!live}
+                aria-describedby={describedBy}
+                onclick={() => connection.useKey()}
+              >
                 Use a key on {machine}
               </button>
             {/if}
@@ -430,8 +439,13 @@
   }
 
   .action:active:not(:disabled),
-  .link:active {
+  .link:active:not(:disabled) {
     transform: scale(0.96);
+  }
+
+  .link:disabled {
+    cursor: default;
+    opacity: 0.6;
   }
 
   .action:disabled {

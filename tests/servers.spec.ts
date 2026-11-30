@@ -251,6 +251,99 @@ test.describe('adding a server', () => {
     await expect(signIn).toBeEnabled({ timeout: 5000 });
   });
 
+  test('a password typed and not sent never comes back for another try', async ({ page }) => {
+    const api = await fakeApi(page, {
+      setup: { ...typed, hostKeys: { 'dev@build.lan': { known: 'yes' } } },
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('radio', { name: 'Password' }).click();
+    await page.getByRole('button', { name: 'Connect' }).click();
+    const password = aside(page).getByLabel('Password for dev@build.lan');
+    await password.fill('unsent secret');
+
+    // Another host starts over: the field is empty when the password step comes back.
+    await field(page, 'Host').fill('other.lan');
+    await expect(password).toBeHidden();
+    await field(page, 'Host').fill('build.lan');
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(password).toHaveValue('');
+
+    // Choosing the key instead: the same.
+    await password.fill('wrong guess');
+    await aside(page).getByRole('button', { name: 'Sign in' }).click();
+    await expect(aside(page)).toContainText('dev@build.lan refused that password');
+    await password.fill('unsent again');
+    await aside(page).getByRole('button', { name: 'Use a key on leto' }).click();
+    await expect(aside(page)).toContainText("dev@build.lan didn't take leto's key");
+    await expect(password).toBeHidden();
+    await aside(page)
+      .getByRole('button', { name: 'Sign in with a password once to install it' })
+      .click();
+    await expect(password).toBeVisible();
+    await expect(password).toHaveValue('');
+    neverShows(api, 'unsent secret');
+    neverShows(api, 'unsent again');
+  });
+
+  test('a rate-limited connect says when to try again, and Connect waits', async ({ page }) => {
+    await fakeApi(page, {
+      setup: {
+        overrides: {
+          'POST /api/v1/setup/ssh/host-key': () => ({
+            status: 429,
+            headers: { 'Retry-After': '2' },
+            body: {
+              error: 'Too many requests',
+              title: 'Too many requests from this device',
+              status: 429,
+              code: 'setup.rate-limited',
+            },
+          }),
+        },
+      },
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    const connect = page.getByRole('button', { name: 'Connect' });
+    await connect.click();
+    await expect(aside(page)).toContainText('Too many requests from this device');
+    await expect(aside(page)).toContainText(/Try again in 0:0[12]\./);
+    await expect(connect).toBeDisabled();
+    await expect(connect).toBeEnabled({ timeout: 5000 });
+    await expect(aside(page)).not.toContainText('Try again in');
+  });
+
+  test('a rate-limited add says when to try again, and Add waits', async ({ page }) => {
+    const api = await fakeApi(page, {
+      setup: { hostKeys: { 'dev@build.lan': { known: 'yes' } } },
+    });
+    api.on('POST /api/v1/servers', () => ({
+      status: 429,
+      headers: { 'Retry-After': '2' },
+      body: {
+        error: 'Too many requests',
+        title: 'Too many requests from this device',
+        status: 429,
+        code: 'setup.rate-limited',
+      },
+    }));
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText('Signed in');
+    const add = page.getByRole('button', { name: 'Add build-box' });
+    await add.click();
+    const main = page.locator('main');
+    await expect(main.locator('[data-problem="setup.rate-limited"]')).toContainText(
+      'Too many requests from this device',
+    );
+    await expect(main).toContainText(/Try again in 0:0[12]\./);
+    await expect(add).toBeDisabled();
+    await expect(add).toBeEnabled({ timeout: 5000 });
+    expect(api.requests.filter((r) => r.path === '/api/v1/servers')).toHaveLength(1);
+  });
+
   test('a host reached through another never offers a password', async ({ page }) => {
     await fakeApi(page, {
       setup: { hostKeys: { 'dev@build.lan': { direct: false } } },
