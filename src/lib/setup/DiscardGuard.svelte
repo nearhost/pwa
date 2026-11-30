@@ -11,7 +11,7 @@
   const gate = new DiscardGate(
     () => dirty,
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the path is a navigation's own
-    (to) => void goto(to),
+    (to) => goto(to),
   );
   beforeNavigate((navigation) => gate.intercept(navigation));
 </script>

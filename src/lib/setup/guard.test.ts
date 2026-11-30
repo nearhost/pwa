@@ -23,7 +23,7 @@ describe('DiscardGate', () => {
   });
 
   it('keeps editing: asks no more and goes nowhere', () => {
-    const go = vi.fn();
+    const go = vi.fn(() => Promise.resolve());
     const gate = new DiscardGate(() => true, go);
     gate.intercept(leaving());
     gate.keep();
@@ -32,7 +32,7 @@ describe('DiscardGate', () => {
   });
 
   it('discards: goes where it was going, and is not asked again on the way', () => {
-    const go = vi.fn();
+    const go = vi.fn(() => Promise.resolve());
     const gate = new DiscardGate(() => true, go);
     gate.intercept(leaving('/servers?x=1'));
     gate.discard();

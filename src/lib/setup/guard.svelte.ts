@@ -16,9 +16,9 @@ export class DiscardGate {
   private held: URL | undefined;
   private allowed = false;
   private readonly dirty: () => boolean;
-  private readonly go: (to: string) => unknown;
+  private readonly go: (to: string) => Promise<unknown>;
 
-  constructor(dirty: () => boolean, go: (to: string) => unknown) {
+  constructor(dirty: () => boolean, go: (to: string) => Promise<unknown>) {
     this.dirty = dirty;
     this.go = go;
   }
@@ -52,7 +52,7 @@ export class DiscardGate {
       this.allowed = false;
     };
     try {
-      void Promise.resolve(this.go(to.pathname + to.search + to.hash)).then(reset, reset);
+      void this.go(to.pathname + to.search + to.hash).then(reset, reset);
     } catch (error) {
       reset();
       throw error;
