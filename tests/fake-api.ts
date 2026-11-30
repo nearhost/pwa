@@ -14,7 +14,14 @@ import type {
   State,
   Status,
 } from '../src/lib/api/types.js';
+import { createSetup, type FakeSetup, type SetupOptions } from './fake-setup.js';
 
+export type {
+  FakeSetup,
+  SetupOptions,
+  SetupProjectRecord,
+  SetupServerRecord,
+} from './fake-setup.js';
 export { envelope } from '../src/lib/api/testing.js';
 
 export interface FakeRequest {
@@ -23,7 +30,7 @@ export interface FakeRequest {
   body: unknown;
 }
 
-type Answer = { status?: number; body?: unknown };
+type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
 type Handler = (request: FakeRequest) => Answer | Promise<Answer>;
 
 export interface FakeApiOptions {
@@ -48,6 +55,11 @@ export interface FakeApiOptions {
    * failed), so a project started after a read has none until the next.
    */
   networkWhileRunning?: boolean;
+  /**
+   * An in-memory core for the setup screens: every setup route in the schema answers from it, and
+   * a save updates `api.state` and sends a config envelope. See SetupOptions.
+   */
+  setup?: SetupOptions;
 }
 
 export interface FakeApi {
@@ -77,6 +89,8 @@ export interface FakeApi {
   documents: Record<string, FakeDocument>;
   /** Every request below /d/, path and query, oldest first. */
   documentRequests: string[];
+  /** The setup core's servers, projects, trusted host keys and so on; set with the `setup` option. */
+  setup: FakeSetup;
 }
 
 export type FakeDocument = { markdown: string; title: string } | { html: string };
@@ -146,7 +160,12 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
     streams: () => page.evaluate(() => window.__nearhostFakeEvents?.instances.length ?? 0),
     documents: {},
     documentRequests: [],
+    setup: undefined as unknown as FakeSetup,
   };
+  const setupCore = opts.setup ? createSetup(opts.setup, api) : undefined;
+  if (setupCore) api.setup = setupCore.fake;
+  for (const [key, handler] of Object.entries(opts.setup?.overrides ?? {}))
+    handlers.set(key, handler);
   const session = makeSession(opts.session);
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
@@ -240,9 +259,10 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
       body: parseBody(request),
     };
     requests.push(fake);
-    const json = (status: number, body: unknown) =>
+    const json = (status: number, body: unknown, headers?: Record<string, string>) =>
       route.fulfill({
         status,
+        headers,
         contentType: status >= 400 ? 'application/problem+json' : 'application/json',
         body: body === undefined ? '' : JSON.stringify(body),
       });
@@ -272,8 +292,10 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
     const handler = handlers.get(`${fake.method} ${url.pathname}`);
     if (handler) {
       const answer = await handler(fake);
-      return json(answer.status ?? 200, answer.body);
+      return json(answer.status ?? 200, answer.body, answer.headers);
     }
+    const setupAnswer = await setupCore?.handle(fake, url);
+    if (setupAnswer) return json(setupAnswer.status ?? 200, setupAnswer.body, setupAnswer.headers);
     if (fake.method === 'GET' && url.pathname === '/api/v1/session') return json(200, session);
     if (fake.method === 'GET' && url.pathname === '/api/v1/state') {
       return json(200, opts.networkWhileRunning ? servedState(api.state) : api.state);

@@ -235,3 +235,42 @@ describe('createClient', () => {
     await expect(read).rejects.toThrow('gave up');
   });
 });
+
+describe('Retry-After', () => {
+  function limited(header?: string) {
+    const { fake, client } = setup();
+    fake.on('POST /api/v1/setup/ssh/check', () =>
+      Response.json(
+        { error: 'Slow down', title: 'Slow down', status: 429, code: 'setup.rate-limited' },
+        { status: 429, headers: header === undefined ? {} : { 'Retry-After': header } },
+      ),
+    );
+    return client.send('POST', '/v1/setup/ssh/check', { sshHost: 'build' }).then(
+      () => undefined,
+      (e: unknown) => e as ApiError,
+    );
+  }
+
+  it('is the seconds the answer names', async () => {
+    expect((await limited('42'))?.retryAfter).toBe(42);
+  });
+
+  it('is undefined when the answer has none', async () => {
+    expect((await limited())?.retryAfter).toBeUndefined();
+  });
+
+  it('counts the seconds to an HTTP date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      expect((await limited('Mon, 30 Nov 2026 12:01:30 GMT'))?.retryAfter).toBe(90);
+      expect((await limited('Mon, 30 Nov 2026 11:00:00 GMT'))?.retryAfter).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a value that is neither', async () => {
+    expect((await limited('soon'))?.retryAfter).toBeUndefined();
+  });
+});

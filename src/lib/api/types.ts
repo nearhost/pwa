@@ -16,6 +16,21 @@ export type Status = Schemas['Status'];
 export type NetworkInfo = Schemas['NetworkInfo'];
 export type DeviceInfo = Schemas['DeviceInfo'];
 
+// The setup routes' bodies and answers, which the setup screens use.
+export type SSHHost = Schemas['SSHHost'];
+export type HostKey = Schemas['HostKey'];
+export type SSHKey = Schemas['SSHKey'];
+export type Folders = Schemas['Folders'];
+export type Draft = Schemas['Draft'];
+export type SetupRoute = Schemas['SetupRoute'];
+export type NamesResult = Schemas['NamesResult'];
+export type ApprovalItem = Schemas['ApprovalItem'];
+export type ProjectBody = Schemas['ProjectBody'];
+export type ProjectSetup = Schemas['ProjectSetup'];
+export type ServerBody = Schemas['ServerBody'];
+export type ServerSetup = Schemas['ServerSetup'];
+export type Step = Schemas['Step'];
+
 /** The methods that change something; the gate treats any method but GET and HEAD as a write. */
 export type WriteMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 

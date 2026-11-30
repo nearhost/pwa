@@ -1,0 +1,53 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DiscardGate } from './guard.svelte.js';
+
+function leaving(to = '/') {
+  return { cancel: vi.fn(), to: { url: new URL(to, 'http://localhost') }, willUnload: false };
+}
+
+describe('DiscardGate', () => {
+  it('lets a form without changes go', () => {
+    const gate = new DiscardGate(() => false, vi.fn());
+    const nav = leaving();
+    gate.intercept(nav);
+    expect(nav.cancel).not.toHaveBeenCalled();
+    expect(gate.asking).toBe(false);
+  });
+
+  it('holds a form with changes and asks', () => {
+    const gate = new DiscardGate(() => true, vi.fn());
+    const nav = leaving('/servers');
+    gate.intercept(nav);
+    expect(nav.cancel).toHaveBeenCalledOnce();
+    expect(gate.asking).toBe(true);
+  });
+
+  it('keeps editing: asks no more and goes nowhere', () => {
+    const go = vi.fn();
+    const gate = new DiscardGate(() => true, go);
+    gate.intercept(leaving());
+    gate.keep();
+    expect(gate.asking).toBe(false);
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it('discards: goes where it was going, and is not asked again on the way', () => {
+    const go = vi.fn();
+    const gate = new DiscardGate(() => true, go);
+    gate.intercept(leaving('/servers?x=1'));
+    gate.discard();
+    expect(gate.asking).toBe(false);
+    expect(go).toHaveBeenCalledWith('/servers?x=1');
+    const again = leaving('/servers?x=1');
+    gate.intercept(again);
+    expect(again.cancel).not.toHaveBeenCalled();
+  });
+
+  it('leaves a reload or a close to the browser, which asks in its own words', () => {
+    const gate = new DiscardGate(() => true, vi.fn());
+    const nav = { cancel: vi.fn(), to: null, willUnload: true };
+    gate.intercept(nav);
+    expect(nav.cancel).toHaveBeenCalledOnce();
+    expect(gate.asking).toBe(false);
+  });
+});

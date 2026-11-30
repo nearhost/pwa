@@ -10,6 +10,7 @@
     title,
     confirmLabel,
     busyLabel,
+    cancelLabel = 'Cancel',
     busy = false,
     error = '',
     onconfirm,
@@ -21,6 +22,8 @@
     confirmLabel: string;
     /** What the confirm button says while busy, such as "Revoking…". */
     busyLabel: string;
+    /** What the safe button says. */
+    cancelLabel?: string;
     busy?: boolean;
     /** Why the last try failed. */
     error?: string;
@@ -70,7 +73,7 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <div class="buttons">
     <button type="button" class="quiet" bind:this={cancelButton} disabled={busy} onclick={oncancel}>
-      Cancel
+      {cancelLabel}
     </button>
     <button type="button" class="danger" disabled={busy} aria-busy={busy} onclick={onconfirm}>
       {busy ? busyLabel : confirmLabel}
