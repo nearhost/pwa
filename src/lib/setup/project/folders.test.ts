@@ -222,3 +222,66 @@ describe('FolderList, home first', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('FolderList, follow-ups', () => {
+  it('clears a 429’s problem when the listing for the text then succeeds', async () => {
+    const { calls, list } = core();
+    list.type('/home/ecs/a/');
+    await vi.advanceTimersByTimeAsync(300);
+    calls[0].fail(refused(429, 'setup.rate-limited', 1));
+    await settle();
+    expect(list.problem?.code).toBe('setup.rate-limited');
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(calls).toHaveLength(2);
+    calls[1].answer(listing('/home/ecs/a', ['x']));
+    await settle();
+    expect(list.problem).toBeUndefined();
+    expect(list.suggestions).toEqual(['/home/ecs/a/x']);
+  });
+
+  it('treats an ssh failure as the whole machine failing: no listing for the next segment', async () => {
+    const { calls, list } = core();
+    list.type('/srv/a');
+    await vi.advanceTimersByTimeAsync(300);
+    calls[0].fail(refused(403, 'ssh.auth-failed'));
+    await settle();
+    expect(list.problem?.code).toBe('ssh.auth-failed');
+    expect(list.down).toBe(true);
+    list.type('/srv/app/');
+    await vi.advanceTimersByTimeAsync(300);
+    list.type('/srv/app/web/');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toHaveLength(1);
+    // Shown once: typing does not clear it or show another.
+    expect(list.problem?.code).toBe('ssh.auth-failed');
+  });
+
+  it('asks again only when told to, or after the machine changes', async () => {
+    const { calls, list, setServer } = core();
+    list.type('/srv/a');
+    await vi.advanceTimersByTimeAsync(300);
+    calls[0].fail(refused(503, 'ssh.unreachable'));
+    await settle();
+    list.retry();
+    expect(list.down).toBe(false);
+    expect(list.problem).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    calls[1].fail(refused(409, 'ssh.host-key-changed'));
+    await settle();
+    expect(list.down).toBe(true);
+    setServer('other');
+    list.reset();
+    expect(list.down).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('does not treat other refusals as the machine failing', async () => {
+    const { calls, list } = core();
+    list.type('/etc/p');
+    await vi.advanceTimersByTimeAsync(300);
+    calls[0].fail(refused(403, 'setup.folder-outside-home'));
+    await settle();
+    expect(list.down).toBe(false);
+  });
+});

@@ -59,6 +59,8 @@ export class FolderList {
   home: string | undefined = $state();
   /** Why the folder typed can't be listed, until the text changes. */
   problem: Problem | undefined = $state();
+  /** An ssh failure: the machine can't be listed, so nothing more is asked until retry or reset. */
+  down = $state(false);
   /** A 429's wait: no listing until it ends. */
   readonly wait = new Wait();
 
@@ -93,7 +95,7 @@ export class FolderList {
   type(text: string) {
     if (text === this.text) return;
     this.text = text;
-    this.problem = undefined;
+    if (!this.down) this.problem = undefined;
     if (this.target(text) !== this.failed) this.failed = undefined;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
@@ -117,6 +119,7 @@ export class FolderList {
     this.home = undefined;
     this.failed = undefined;
     this.busy = false;
+    this.down = false;
     this.problem = undefined;
     if (this.text !== '') {
       this.timer = setTimeout(() => {
@@ -124,6 +127,16 @@ export class FolderList {
         this.run();
       }, this.delay);
     }
+  }
+
+  /** Asks again after an ssh failure. */
+  retry() {
+    this.down = false;
+    this.problem = undefined;
+    this.failed = undefined;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.run();
   }
 
   /** Stops the timers, as the form closes. */
@@ -140,7 +153,7 @@ export class FolderList {
 
   // Asks for the next listing the text needs, unless one is in flight or a 429 holds them back.
   private run() {
-    if (this.busy || this.wait.active) return;
+    if (this.busy || this.wait.active || this.down) return;
     const text = this.text;
     const path = this.target(text);
     if (this.listings.has(path) || path === this.failed) return;
@@ -153,6 +166,8 @@ export class FolderList {
         (listing) => {
           if (generation !== this.generation) return;
           this.listings.set(path, listing);
+          // An answer for the text now clears what a 429 said while it waited.
+          if (text === this.text) this.problem = undefined;
           if (path === '') {
             this.home = listing.path;
             this.listings.set(listing.path, listing);
@@ -162,6 +177,12 @@ export class FolderList {
           if (generation !== this.generation) return;
           if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
             this.wait.start(error.retryAfter, () => this.run());
+            this.problem = problemOf(error);
+            return;
+          }
+          // Logging in to the machine failed: it fails for every folder on it.
+          if (error instanceof ApiError && String(error.problem.code ?? '').startsWith('ssh.')) {
+            this.down = true;
             this.problem = problemOf(error);
             return;
           }

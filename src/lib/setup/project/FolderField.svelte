@@ -135,6 +135,9 @@
     <div id="project-folder-problem">
       <ProblemNotice problem={shown} field="path" />
       {#if left > 0}<p class="wait" role="status">Try again in {countdown(left)}.</p>{/if}
+      {#if list.down && shown === list.problem}
+        <button type="button" class="again" onclick={() => list.retry()}>Try again</button>
+      {/if}
     </div>
   {/if}
 </div>
@@ -204,6 +207,24 @@
   li[aria-selected='true'],
   li:hover {
     background: var(--nh-raised);
+  }
+
+  .again {
+    min-height: 44px;
+    margin-top: 8px;
+    padding: 0 16px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .again:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .wait {
