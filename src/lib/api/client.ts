@@ -29,7 +29,10 @@ export class ApiError extends Error {
   }
 }
 
-/** A 401: the browser has neither the page's cookie nor a paired device's. */
+/**
+ * A 401: the browser has neither the page's cookie nor a paired device's. (Not the 401 of a
+ * refused SSH password, `ssh.password-refused`, which is a plain ApiError.)
+ */
 export class NotSignedIn extends ApiError {
   constructor(problem: Problem) {
     super(401, problem);
@@ -106,7 +109,8 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
       // Not a problem from the core, such as a proxy's error page.
     }
     problem ??= made(res.status, res.statusText || `The core answered ${res.status}`);
-    if (res.status === 401) {
+    // A server refusing an SSH password answers 401 too; that is about the password, not this device.
+    if (res.status === 401 && problem.code !== 'ssh.password-refused') {
       tell('signedOut');
       return new NotSignedIn(problem);
     }
@@ -131,7 +135,13 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
     });
   }
 
-  type Loose = { params?: Record<string, string>; signal?: AbortSignal } | undefined;
+  type Loose =
+    | {
+        params?: Record<string, string>;
+        query?: Record<string, string | undefined>;
+        signal?: AbortSignal;
+      }
+    | undefined;
 
   return {
     base,
@@ -139,7 +149,10 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
     session,
     async get(path, ...rest) {
       const init = rest[0] as Loose;
-      return request('GET', fill(path, init?.params), { signal: init?.signal }) as Promise<never>;
+      const query = searchOf(init?.query);
+      return request('GET', fill(path, init?.params) + query, {
+        signal: init?.signal,
+      }) as Promise<never>;
     },
     async send(method, path, ...[body, params]) {
       const filled = fill(path, params as Record<string, string> | undefined);
@@ -176,6 +189,16 @@ function retryAfterOf(header: string | null): number | undefined {
 
 function made(status: number, title: string): Problem {
   return { error: title, title, status };
+}
+
+// A read's query, `?a=1&b=2`, leaving out what is undefined; '' when nothing is left.
+function searchOf(query: Record<string, string | undefined> | undefined): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value !== undefined) search.set(key, value);
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
 }
 
 function fill(path: string, params: Record<string, string> | undefined): string {

@@ -1,0 +1,479 @@
+<script lang="ts">
+  // The server form, as the canvas's AddServer: Name, Host, User and Port (or a host from the SSH
+  // config of the core's machine, which fills them), how to sign in, and the aside that connects
+  // from that machine. The server is added once the aside has signed in, through saveOnce, so a
+  // lost answer never adds it twice. Changing where it connects starts the aside over.
+  import { onMount, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
+  import { page } from '$app/state';
+  import { ApiError } from '#lib/api/client.js';
+  import type { Problem, ServerSetup, SSHHost } from '#lib/api/types.js';
+  import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
+  import { apiClient, appState } from '#lib/state.svelte.js';
+  import Segmented from '#lib/ui/Segmented.svelte';
+  import ProblemNotice from '../ProblemNotice.svelte';
+  import SetupPage from '../SetupPage.svelte';
+  import { fieldOf } from '../problems.js';
+  import { saveOnce } from '../save.js';
+  import { sshHostOf } from '../ssh-host.js';
+  import ConnectAside from './ConnectAside.svelte';
+  import { Connection, problemOf, type Method } from './connect.svelte.js';
+  import { afterAdd, countdown, deviceOf, portOf } from './model.js';
+
+  let { mode, initial }: { mode: 'add' | 'edit'; initial?: ServerSetup } = $props();
+
+  const machine = $derived(appState.session?.machine || 'this machine');
+  const live = $derived(appState.connection === 'live');
+  const device = deviceOf(navigator.userAgent, navigator.maxTouchPoints);
+
+  // The fields as they start, for whether anything changed: the server as the form opened on it.
+  const start = untrack(() => ({
+    name: initial?.name ?? '',
+    host: initial?.host ?? '',
+    user: initial?.user ?? '',
+    port: initial?.port ? String(initial.port) : '22',
+  }));
+  let name = $state(start.name);
+  let host = $state(start.host);
+  let user = $state(start.user);
+  let portText = $state(start.port);
+  // The SSH config's host the fields came from, which is then the whole SSH host.
+  let alias: string | undefined = $state();
+
+  const connection = new Connection();
+
+  const port = $derived(portOf(portText));
+  const sshHost = $derived(
+    host.trim() && port !== undefined
+      ? sshHostOf({ alias, user: user.trim(), host: host.trim(), port })
+      : '',
+  );
+
+  // The hosts in the SSH config of the core's machine: read once the core has answered (its
+  // session), and again when the connection is live if that failed.
+  let hosts: SSHHost[] = $state([]);
+  let hostsRead = false;
+  function readHosts() {
+    if (hostsRead) return;
+    hostsRead = true;
+    apiClient()
+      .get('/v1/setup/ssh-hosts')
+      .then((list) => (hosts = list.hosts ?? []))
+      .catch(() => (hostsRead = false));
+  }
+  $effect(() => {
+    if (live || appState.session) readHosts();
+  });
+
+  let saving = $state(false);
+  let saved = $state(false);
+  let problem: Problem | undefined = $state();
+  let waitUntil = $state(0);
+  let now = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => {
+      if (waitUntil > now || connection.wait) now = Date.now();
+    }, 250);
+    return () => clearInterval(timer);
+  });
+  const waitLeft = $derived(Math.max(0, (waitUntil - now) / 1000));
+  // Connect waits out a 429 of the steps it runs.
+  const connectWait = $derived.by(() => {
+    void now;
+    return connection.waitLeft('connect');
+  });
+
+  const dirty = $derived(
+    !saved &&
+      (name !== start.name ||
+        host !== start.host ||
+        user !== start.user ||
+        portText !== start.port ||
+        connection.started),
+  );
+  const problemField = $derived(problem ? fieldOf(problem) : undefined);
+  const describedBy = $derived(live ? undefined : 'connection-reason');
+  const trimmedName = $derived(name.trim());
+
+  /** Where the server is reached changed: what the aside found is about another place. */
+  function moved() {
+    connection.reset();
+  }
+
+  function typed() {
+    alias = undefined;
+    moved();
+  }
+
+  function choose(h: SSHHost) {
+    name = h.alias;
+    host = h.host;
+    user = h.user;
+    portText = String(h.port || 22);
+    alias = h.alias;
+    moved();
+  }
+
+  function setMethod(m: Method) {
+    if (m === 'password') connection.usePassword();
+    else connection.useKey();
+  }
+
+  function connect() {
+    if (!live || !sshHost || connection.busy || connectWait > 0) return;
+    connection.start(sshHost);
+  }
+
+  async function save() {
+    if (saving || !live || !connection.signedIn || !trimmedName || waitLeft > 0) return;
+    saving = true;
+    problem = undefined;
+    const body = { name: trimmedName, sshHost };
+    try {
+      if (mode === 'edit' && initial) {
+        await apiClient().send('PUT', '/v1/servers/{name}', body, { name: initial.name });
+      } else {
+        await saveOnce(
+          () => apiClient().send('POST', '/v1/servers', body),
+          (state) => !!state.servers?.[body.name],
+        );
+      }
+      saved = true;
+      const to = afterAdd(body.name, page.url.searchParams.get('then'));
+      // The project form's route comes in a later change, so its path is built on resolve's.
+      const href =
+        to.path === '/' ? resolve('/') + to.hash : resolve('/') + 'add/project' + to.search;
+      // eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment or the project form's path
+      await goto(href);
+    } catch (error) {
+      problem = problemOf(error);
+      if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+        now = Date.now();
+        waitUntil = now + error.retryAfter * 1000;
+      }
+    } finally {
+      saving = false;
+    }
+  }
+
+  const primary = $derived({
+    label: mode === 'edit' ? 'Save' : trimmedName ? `Add ${trimmedName}` : 'Add a server',
+    disabled: !live || !connection.signedIn || !trimmedName || waitLeft > 0,
+    busy: saving,
+    onclick: save,
+  });
+</script>
+
+{#snippet aside()}
+  <ConnectAside {connection} {machine} {host} {user} {live} />
+{/snippet}
+
+{#snippet wait()}
+  {#if waitLeft > 0}<p class="wait" role="status">Try again in {countdown(waitLeft)}.</p>{/if}
+{/snippet}
+
+<SetupPage
+  title={mode === 'edit' && initial ? `Edit ${initial.name}` : 'Add a server'}
+  cancelHref={resolve('/')}
+  {primary}
+  {dirty}
+  {aside}
+>
+  <form class="fields" onsubmit={(e) => e.preventDefault()} novalidate>
+    <p class="intro">
+      {machine} connects to the server over SSH and serves its projects here. Nothing is installed on
+      this {device}.
+    </p>
+
+    <ConnectionNotice waits="connecting and adding" />
+
+    {#if problem && problemField !== 'name'}
+      <ProblemNotice {problem} />
+      {@render wait()}
+    {/if}
+
+    {#if hosts.length > 0}
+      <div class="config" role="group" aria-labelledby="config-label">
+        <p id="config-label" class="label">From the SSH config on {machine}</p>
+        <div class="hosts">
+          {#each hosts as h (h.alias)}
+            <button
+              type="button"
+              class="host"
+              aria-pressed={alias === h.alias}
+              onclick={() => choose(h)}
+            >
+              <span class="alias">{h.alias}</span>
+              <span class="where">
+                {h.user ? `${h.user}@` : ''}{h.host}{h.port && h.port !== 22 ? `:${h.port}` : ''}
+              </span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <div class="grid">
+      <div class="field">
+        <label for="server-name">Name</label>
+        <input
+          id="server-name"
+          bind:value={name}
+          oninput={() => {
+            if (problemField === 'name') problem = undefined;
+          }}
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-invalid={problemField === 'name' || undefined}
+          aria-describedby={problemField === 'name' ? 'server-name-problem' : undefined}
+        />
+        {#if problem && problemField === 'name'}
+          <div id="server-name-problem">
+            <ProblemNotice {problem} field="name" />
+            {@render wait()}
+          </div>
+        {/if}
+      </div>
+      <div class="field">
+        <label for="server-host">Host</label>
+        <input
+          id="server-host"
+          class="mono"
+          bind:value={host}
+          oninput={typed}
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+        />
+      </div>
+      <div class="field">
+        <label for="server-user">User</label>
+        <input
+          id="server-user"
+          class="mono"
+          bind:value={user}
+          oninput={typed}
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+        />
+      </div>
+      <div class="field">
+        <label for="server-port">Port</label>
+        <input
+          id="server-port"
+          class="mono"
+          inputmode="numeric"
+          bind:value={portText}
+          oninput={typed}
+          autocomplete="off"
+          aria-invalid={port === undefined || undefined}
+          aria-describedby={port === undefined ? 'server-port-problem' : undefined}
+        />
+        {#if port === undefined}
+          <p class="hint bad" id="server-port-problem">A port is a number from 1 to 65535.</p>
+        {/if}
+      </div>
+    </div>
+
+    <div class="method">
+      <p class="label" id="method-label">Sign in with</p>
+      <Segmented
+        labelledby="method-label"
+        fill
+        options={[
+          { id: 'key', label: `A key on ${machine}` },
+          { id: 'password', label: 'Password', disabled: !connection.passwordAllowed },
+        ]}
+        value={connection.method}
+        onchange={setMethod}
+      />
+      {#if !connection.passwordAllowed}
+        <p class="hint">Password needs a direct connection</p>
+      {/if}
+    </div>
+
+    <div class="connect">
+      <button
+        type="button"
+        class="secondary"
+        disabled={!live || !sshHost || connection.busy || connectWait > 0}
+        aria-describedby={describedBy}
+        onclick={connect}
+      >
+        Connect
+      </button>
+    </div>
+
+    {#if trimmedName}
+      <p class="hint">
+        Once it's added, agents working on {trimmedName} can ask to add projects with
+        <code>/nearhost add</code>.
+      </p>
+    {/if}
+  </form>
+</SetupPage>
+
+<style>
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .intro {
+    margin: 0;
+    color: var(--nh-muted);
+    line-height: 1.5;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  label,
+  .label {
+    margin: 0;
+    font-weight: 600;
+  }
+
+  input {
+    height: 48px;
+    padding: 0 14px;
+    border-radius: var(--nh-radius-m);
+    border: 1px solid var(--nh-line);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    min-width: 0;
+  }
+
+  input.mono {
+    font-family: var(--nh-font-mono);
+    font-size: 14px;
+  }
+
+  input:focus-visible {
+    outline: none;
+    border-color: var(--nh-accent);
+  }
+
+  input[aria-invalid='true'] {
+    border: 1.5px solid var(--pwa-failed);
+  }
+
+  .config,
+  .method {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .hosts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .host {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    min-height: 44px;
+    padding: 6px 14px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      transform 150ms ease-out,
+      border-color 150ms ease-out;
+  }
+
+  .host[aria-pressed='true'] {
+    border-color: var(--nh-accent);
+  }
+
+  .alias {
+    font-weight: 600;
+  }
+
+  .where {
+    color: var(--nh-muted);
+    font-family: var(--nh-font-mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .secondary {
+    min-height: 44px;
+    padding: 0 18px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 150ms ease-out;
+  }
+
+  .host:active,
+  .secondary:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .secondary:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .host:focus-visible,
+  .secondary:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
+  }
+
+  .hint,
+  .wait {
+    margin: 0;
+    color: var(--nh-muted);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .wait {
+    margin-top: 6px;
+    color: var(--pwa-warn-body);
+  }
+
+  .bad {
+    color: var(--pwa-failed);
+  }
+
+  code {
+    font-family: var(--nh-font-mono);
+    color: var(--nh-text);
+  }
+
+  @media (max-width: 599px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

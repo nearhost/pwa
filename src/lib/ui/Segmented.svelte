@@ -2,7 +2,7 @@
   // A segmented control: a radio group of a few options, one tab stop (the checked option), whose
   // arrow keys pick the next option and move the focus to it, wrapping round. With fill, the
   // options share the width it is given; on a phone they always do. --segment-height sets the
-  // options' height (40px unless set).
+  // options' height (40px unless set). An option can be off (disabled): the arrow keys pass over it.
 
   let {
     label,
@@ -16,7 +16,7 @@
     label?: string;
     /** The id of the visible label that names the group. */
     labelledby?: string;
-    options: readonly { id: T; label: string }[];
+    options: readonly { id: T; label: string; disabled?: boolean }[];
     value: T;
     onchange: (value: T) => void;
     fill?: boolean;
@@ -28,7 +28,10 @@
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
     if (!step) return;
     event.preventDefault();
-    const next = (index + step + options.length) % options.length;
+    let next = index;
+    do next = (next + step + options.length) % options.length;
+    while (options[next].disabled && next !== index);
+    if (next === index) return;
     onchange(options[next].id);
     buttons[next]?.focus();
   }
@@ -47,6 +50,7 @@
       role="radio"
       aria-checked={value === option.id}
       tabindex={value === option.id ? 0 : -1}
+      disabled={option.disabled}
       bind:this={buttons[i]}
       onclick={() => onchange(option.id)}
       onkeydown={(event) => arrows(event, i)}
@@ -88,8 +92,13 @@
     font-weight: 600;
   }
 
-  button:active {
+  button:active:not(:disabled) {
     transform: scale(0.96);
+  }
+
+  button:disabled {
+    cursor: default;
+    opacity: 0.5;
   }
 
   button:focus-visible {

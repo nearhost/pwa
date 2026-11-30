@@ -1,0 +1,346 @@
+// Adding a server from the app: the form, the aside that connects from the core's machine step by
+// step (host key, the machine's key, signing in with it or with a password once), and the save.
+import { expect, test, type Page } from './test.js';
+import { fakeApi, type FakeApi, type SetupOptions } from './fake-api.js';
+import { schemes, sizes } from './sizes.js';
+
+const buildBox = { alias: 'build-box', host: 'build.lan', user: 'dev', port: 22 };
+
+const aside = (page: Page) => page.getByRole('region', { name: 'Connecting from leto' });
+const field = (page: Page, name: string) => page.getByLabel(name, { exact: true });
+
+/** The primary action where it is at this width: in the header from 768px, else the bottom bar. */
+function primary(page: Page, width: number) {
+  const where = width >= 768 ? '[data-setup-header]' : '[data-setup-bottom]';
+  return page.locator(where).getByRole('button');
+}
+
+/** Delays the core's answer to POST /v1/servers until the returned function is called. */
+async function holdAdd(page: Page) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/servers', async (route) => {
+    if (route.request().method() === 'POST') await held;
+    return route.fallback();
+  });
+  return release;
+}
+
+/** Every request the app made, as recorded, with no install-key password but the mask. */
+function neverShows(api: FakeApi, secret: string) {
+  for (const r of api.requests) {
+    expect(r.path).not.toContain(encodeURIComponent(secret));
+    expect(JSON.stringify(r.body ?? null)).not.toContain(secret);
+  }
+}
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+      const width = size.viewport.width;
+
+      test('adds a server from the SSH config with a key on leto', async ({ page }) => {
+        const api = await fakeApi(page, {
+          // ssh -G resolves the alias to the host it names.
+          setup: {
+            sshHosts: [buildBox],
+            hostKeys: { 'build-box': { known: 'yes', host: 'build.lan' } },
+          },
+        });
+        await page.goto('/add/server');
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Add a server');
+        await expect(page.locator('main')).toContainText(
+          'leto connects to the server over SSH and serves its projects here. Nothing is installed on this device.',
+        );
+
+        // The primary action is in the header on an iPad and in the bottom bar on a phone, and off
+        // until there is a name and the aside has signed in.
+        const add = primary(page, width);
+        await expect(add).toBeVisible();
+        await expect(add).toBeDisabled();
+        const other = page.locator(width >= 768 ? '[data-setup-bottom]' : '[data-setup-header]');
+        await expect(other.getByRole('button')).toBeHidden();
+        if (width < 768) {
+          const bar = (await page.locator('[data-setup-bottom]').boundingBox())!;
+          expect(bar.y + bar.height).toBeGreaterThan(size.viewport.height - 2);
+        }
+        await expect(page.getByRole('button', { name: 'Connect' })).toBeDisabled();
+
+        // Tapping a host of the SSH config fills the fields with it.
+        const config = page.getByRole('group', { name: 'From the SSH config on leto' });
+        await config.getByRole('button', { name: /^build-box/ }).click();
+        await expect(field(page, 'Name')).toHaveValue('build-box');
+        await expect(field(page, 'Host')).toHaveValue('build.lan');
+        await expect(field(page, 'User')).toHaveValue('dev');
+        await expect(field(page, 'Port')).toHaveValue('22');
+        await expect(page.getByRole('radio', { name: 'A key on leto' })).toBeChecked();
+        await expect(page.locator('main')).toContainText(
+          "Once it's added, agents working on build-box can ask to add projects with /nearhost add.",
+        );
+        await expect(add).toHaveText('Add build-box');
+        await expect(add).toBeDisabled();
+
+        await page.getByRole('button', { name: 'Connect' }).click();
+        const steps = aside(page).getByRole('listitem');
+        await expect(steps).toHaveText([
+          'Reached build.lan on port 22',
+          /Trusted its host key\s*SHA256:fakehostkeyfingerprint ED25519/,
+          'Signing in with /home/ecs/.ssh/id_ed25519',
+          'Signed in',
+        ]);
+        await expect(add).toBeEnabled();
+
+        // Adding shows it is busy until the core answers, and then goes to the server.
+        const release = await holdAdd(page);
+        await add.click();
+        await expect(add).toHaveAttribute('aria-busy', 'true');
+        await expect(add).toBeDisabled();
+        release();
+        await expect(page).toHaveURL(/\/#machine-build-box$/);
+        expect(api.setup.servers).toEqual([{ name: 'build-box', sshHost: 'build-box' }]);
+        const adds = api.requests.filter(
+          (r) => r.method === 'POST' && r.path === '/api/v1/servers',
+        );
+        expect(adds).toHaveLength(1);
+        if (width >= 1024) {
+          await expect(page.getByRole('navigation', { name: 'Nearhost' })).toContainText(
+            'build-box',
+          );
+        }
+      });
+    });
+  }
+}
+
+test.describe('adding a server', () => {
+  test.use({ viewport: sizes[0].viewport, colorScheme: 'dark' });
+
+  const typed: SetupOptions = {
+    hostKeys: { 'dev@build.lan': { known: 'no' } },
+    needsPassword: ['dev@build.lan'],
+  };
+
+  async function fill(page: Page) {
+    await field(page, 'Name').fill('build-box');
+    await field(page, 'Host').fill('build.lan');
+    await field(page, 'User').fill('dev');
+  }
+
+  test('signs in with a password, refused once, and adds it', async ({ page }) => {
+    const api = await fakeApi(page, { setup: typed });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('radio', { name: 'Password' }).click();
+    await page.getByRole('button', { name: 'Connect' }).click();
+
+    // The key it shows is trusted only on the user's tap.
+    await expect(aside(page)).toContainText('build.lan shows this key');
+    await expect(aside(page)).toContainText('SHA256:fakehostkeyfingerprint ED25519');
+    await expect(aside(page)).toContainText('Trust it only if this is the server you expect.');
+    expect(api.setup.trusted.size).toBe(0);
+    await aside(page).getByRole('button', { name: 'Trust this key' }).click();
+    await expect(aside(page)).toContainText('Trusted its host key');
+
+    await expect(aside(page)).toContainText('dev@build.lan asks for a password');
+    await expect(aside(page)).toContainText(
+      "It goes to leto, which uses it once to install its key. Nearhost doesn't keep it.",
+    );
+    const password = aside(page).getByLabel('Password for dev@build.lan');
+    await expect(password).toHaveAttribute('type', 'password');
+    await expect(password).toHaveAttribute('autocomplete', 'current-password');
+    await password.fill('wrong guess');
+    await aside(page).getByRole('button', { name: 'Sign in' }).click();
+
+    await expect(aside(page)).toContainText('dev@build.lan refused that password');
+    await expect(aside(page)).toContainText('2 tries left');
+    await expect(password).toHaveValue('');
+    await expect(password).toHaveAttribute('aria-invalid', 'true');
+    await expect(aside(page)).toContainText(
+      'Check the user on the left too. Some servers only take keys: if so, sign in with a key on leto instead.',
+    );
+    await expect(aside(page).getByRole('button', { name: 'Use a key on leto' })).toBeVisible();
+
+    await password.fill('correct horse');
+    await aside(page).getByRole('button', { name: 'Try again' }).click();
+    await expect(aside(page)).toContainText("Installed leto's key and signed in");
+    await expect(password).toBeHidden();
+
+    const installs = api.requests.filter((r) => r.path === '/api/v1/setup/ssh/install-key');
+    expect(installs.map((r) => r.body)).toEqual([
+      { sshHost: 'dev@build.lan', fingerprint: 'SHA256:fakehostkeyfingerprint', password: '•' },
+      { sshHost: 'dev@build.lan', fingerprint: 'SHA256:fakehostkeyfingerprint', password: '•' },
+    ]);
+    neverShows(api, 'wrong guess');
+    neverShows(api, 'correct horse');
+    expect(page.url()).not.toContain('horse');
+    const stored = await page.evaluate(() =>
+      JSON.stringify({ ...localStorage, ...sessionStorage }),
+    );
+    expect(stored).not.toContain('horse');
+
+    await page.getByRole('button', { name: 'Add build-box' }).click();
+    await expect(page).toHaveURL(/\/#machine-build-box$/);
+    expect(api.setup.servers).toEqual([{ name: 'build-box', sshHost: 'dev@build.lan' }]);
+  });
+
+  test('stops at a host key that changed, with its fix and no trust', async ({ page }) => {
+    await fakeApi(page, {
+      setup: {
+        hostKeys: { 'dev@build.lan': { known: 'changed' } },
+        overrides: {
+          'POST /api/v1/setup/ssh/check': () => ({
+            status: 409,
+            body: {
+              error: 'The host key has changed',
+              title: 'The host key has changed',
+              status: 409,
+              code: 'ssh.host-key-changed',
+              fix: [
+                { text: 'If the server was rebuilt, remove its old key on leto:' },
+                { command: 'ssh-keygen -R build.lan' },
+              ],
+            },
+          }),
+        },
+      },
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText(
+      'build.lan shows a different key from the one leto knows',
+    );
+    await expect(aside(page)).toContainText('ssh-keygen -R build.lan');
+    await expect(aside(page).getByRole('button', { name: /Trust/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add build-box' })).toBeDisabled();
+  });
+
+  test('counts down a 429 before the password can be tried again', async ({ page }) => {
+    await fakeApi(page, {
+      setup: {
+        ...typed,
+        hostKeys: { 'dev@build.lan': { known: 'yes' } },
+        overrides: {
+          'POST /api/v1/setup/ssh/install-key': () => ({
+            status: 429,
+            headers: { 'Retry-After': '2' },
+            body: {
+              error: 'Too many passwords were refused',
+              title: 'Too many passwords were refused',
+              status: 429,
+              code: 'ssh.password-attempts',
+            },
+          }),
+        },
+      },
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('radio', { name: 'Password' }).click();
+    await page.getByRole('button', { name: 'Connect' }).click();
+    const password = aside(page).getByLabel('Password for dev@build.lan');
+    await password.fill('guess');
+    await aside(page).getByRole('button', { name: 'Sign in' }).click();
+    await expect(aside(page)).toContainText(
+      /Too many refused passwords for dev@build\.lan\. Try again in 0:0[12]\./,
+    );
+    await expect(password).toHaveValue('');
+    const signIn = aside(page).getByRole('button', { name: /Sign in|Try again/ });
+    await expect(signIn).toBeDisabled();
+    await expect(signIn).toBeEnabled({ timeout: 5000 });
+  });
+
+  test('a host reached through another never offers a password', async ({ page }) => {
+    await fakeApi(page, {
+      setup: { hostKeys: { 'dev@build.lan': { direct: false } } },
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText(
+      "build.lan is reached through another host, so leto's ssh checks its key",
+    );
+    await expect(aside(page)).toContainText('Signed in');
+    await expect(page.getByRole('radio', { name: 'Password' })).toBeDisabled();
+    await expect(page.locator('main')).toContainText('Password needs a direct connection');
+  });
+
+  test('changing the host starts the aside over', async ({ page }) => {
+    await fakeApi(page, { setup: { hostKeys: { 'dev@build.lan': { known: 'yes' } } } });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText('Signed in');
+    await field(page, 'Port').fill('2222');
+    await expect(aside(page)).not.toContainText('Signed in');
+    await expect(page.getByRole('button', { name: 'Add build-box' })).toBeDisabled();
+  });
+
+  test('a name that is taken shows at Name', async ({ page }) => {
+    await fakeApi(page, {
+      setup: {
+        servers: [{ name: 'build-box', sshHost: 'other.lan' }],
+        hostKeys: { 'dev@build.lan': { known: 'yes' } },
+      },
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText('Signed in');
+    await page.getByRole('button', { name: 'Add build-box' }).click();
+    const problem = page.locator('[data-problem="setup.name-taken"]');
+    await expect(problem).toContainText('A server called build-box already exists');
+    await expect(problem).toHaveAttribute('data-field', 'name');
+    await expect(page).toHaveURL(/\/add\/server$/);
+  });
+
+  test('every write waits for the connection, and says why', async ({ page }) => {
+    await fakeApi(page, { open: false, setup: { sshHosts: [buildBox] } });
+    await page.goto('/add/server');
+    await page
+      .getByRole('group', { name: 'From the SSH config on leto' })
+      .getByRole('button', { name: /^build-box/ })
+      .click();
+    const connect = page.getByRole('button', { name: 'Connect' });
+    await expect(connect).toBeDisabled();
+    await expect(connect).toHaveAttribute('aria-describedby', 'connection-reason');
+    await expect(page.locator('#connection-reason')).toContainText('Connecting to leto.');
+  });
+
+  test('Cancel asks first on a form with changes: keep editing stays, discard leaves', async ({
+    page,
+  }) => {
+    await fakeApi(page);
+    await page.goto('/add/server');
+    await field(page, 'Name').fill('build-box');
+    const dialog = page.getByRole('dialog');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(dialog).toContainText('Discard this?');
+    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(/\/add\/server$/);
+    await expect(field(page, 'Name')).toHaveValue('build-box');
+
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await dialog.getByRole('button', { name: 'Discard' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
+    await expect(dialog).toBeHidden();
+  });
+
+  test('the empty overview and the sidebar open the form', async ({ page }) => {
+    await fakeApi(page, { state: { projects: {}, sites: {} } });
+    await page.goto('/');
+    await page.locator('main').getByRole('link', { name: 'Add a server' }).click();
+    await expect(page).toHaveURL(/\/add\/server$/);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Add a server');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await page
+      .getByRole('navigation', { name: 'Nearhost' })
+      .getByRole('link', { name: 'Add a server' })
+      .click();
+    await expect(page).toHaveURL(/\/add\/server$/);
+  });
+});

@@ -142,7 +142,10 @@ for (const size of sizes) {
         );
         await expect(main).toContainText('/nearhost add');
         await expect(main.getByRole('button', { name: /Add project/ })).toBeDisabled();
-        await expect(main.getByRole('button', { name: /Add a server/ })).toBeDisabled();
+        await expect(main.getByRole('link', { name: 'Add a server' })).toHaveAttribute(
+          'href',
+          '/add/server',
+        );
         await expect(main.getByText('Coming soon').first()).toBeVisible();
       });
 
