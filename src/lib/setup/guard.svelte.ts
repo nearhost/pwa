@@ -45,8 +45,7 @@ export class DiscardGate {
     this.asking = false;
     this.held = undefined;
     if (!to) return;
-    // Going there is a navigation this guard must let by.
-    // and only that one: a navigation that completes or fails ends the leave.
+    // Going there is the one navigation this guard lets by, until it completes or fails.
     this.allowed = true;
     const reset = () => {
       this.allowed = false;
