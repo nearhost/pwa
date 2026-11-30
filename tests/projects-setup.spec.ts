@@ -2,9 +2,11 @@
 // there (the draft), the name and address checked as they are typed, what the folder's
 // .nearhostrc asks for, and the save, through to the project's page.
 import { expect, test, type Page } from './test.js';
-import { fakeApi, type FakeApi, type SetupOptions } from './fake-api.js';
+import { envelope, fakeApi, type FakeApi, type SetupOptions } from './fake-api.js';
+import { requests } from './fixtures.js';
 import { schemes, sizes } from './sizes.js';
 import type { Draft } from '../src/lib/api/types.js';
+import type { Proposal } from '../src/lib/approvals/model.js';
 
 const storefront: Partial<Draft> = {
   name: 'storefront',
@@ -572,7 +574,8 @@ test.describe('routes, presets and the registry', () => {
     await expect(found(page)).toContainText('The registry was slow to answer.');
     await expect(card).toBeHidden();
     expect(posts(api, '/v1/setup/registry').map((r) => r.body)).toEqual([{ answer: 'trust' }]);
-    expect(posts(api, '/v1/setup/detect')).toHaveLength(2);
+    // The first look was refused before the fake core saw it: this is the second.
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(1);
   });
 
   test('enables a suggested preset, shows its notes, and looks again', async ({ page }) => {
@@ -1192,5 +1195,250 @@ test.describe('edit a project', () => {
     await editor(page).getByRole('button', { name: 'Remove mail.shop.test' }).click();
     await expect(editor(page).getByLabel('Add a host, port 8025')).toHaveValue('typed.shop.test');
     await expect(editor(page).getByLabel('Add a host, port 80', { exact: true })).toHaveValue('');
+  });
+});
+
+/** The state of a leto that has an agent's proposal for the storefront folder waiting. */
+function proposed(extra: Partial<Proposal> = {}, setupExtra: Partial<SetupOptions> = {}) {
+  return {
+    state: {
+      projects: {},
+      sites: {},
+      approvals: [
+        requests.proposal('a1', {
+          Path: '/home/ecs/Code/storefront',
+          Name: 'shop',
+          Web: 80,
+          ...extra,
+        }),
+      ],
+      ...withServer,
+    },
+    setup: setup(setupExtra),
+  };
+}
+
+const bannerOpen = 'An agent asked to add this. Nothing runs until you add it.';
+const bannerEnded = 'The agent stopped waiting. You can still add the project.';
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`an agent's proposal, ${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+      const width = size.viewport.width;
+
+      test('opens pre-filled from the request, takes a changed name, and adds with the proposal', async ({
+        page,
+      }) => {
+        const api = await fakeApi(page, proposed());
+        await page.goto('/approve/a1');
+        await page.locator('main').getByRole('link', { name: 'Review and add' }).click();
+        await expect(page).toHaveURL(/\/add\/project\?proposal=a1$/);
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Add a project');
+        await expect(page.locator('main')).toContainText(bannerOpen);
+        // The machine is the proposal's, shown as text and not a choice.
+        await expect(page.getByRole('radiogroup', { name: 'Machine' })).toHaveCount(0);
+        await expect(page.locator('.where')).toHaveText('leto');
+        await expect(field(page, 'Folder')).toHaveValue('/home/ecs/Code/storefront');
+        // Detect ran at once; its name gave way to the proposal's, and the address follows.
+        await expect(found(page)).toContainText(/Found in .*\/Code\/storefront/);
+        await expect(field(page, 'Name')).toHaveValue('shop');
+        await expect(field(page, 'Address')).toHaveValue('shop');
+        expect(posts(api, '/v1/setup/detect').map((r) => r.body)).toEqual([
+          { server: 'local', path: '/home/ecs/Code/storefront' },
+        ]);
+        // Nothing is changed yet, so Cancel leaves without asking, and does not decline.
+        await expect(primary(page, width)).toHaveText('Add shop');
+        await field(page, 'Name').fill('shop2');
+        await expect(field(page, 'Address')).toHaveValue('shop2');
+        await primary(page, width).click();
+        await expect(page).toHaveURL(/\/projects\/shop2$/);
+        const body = posts(api, '/v1/projects')[0].body as Record<string, unknown>;
+        expect(body).toMatchObject({
+          name: 'shop2',
+          server: 'local',
+          path: '/home/ecs/Code/storefront',
+          alias: 'shop2.test',
+          proposal: 'a1',
+        });
+        expect(api.state.approvals ?? []).toEqual([]);
+        expect(posts(api, '/v1/proposals/a1/decline')).toEqual([]);
+      });
+
+      test('Cancel goes back to the request without declining it', async ({ page }) => {
+        const api = await fakeApi(page, proposed());
+        await page.goto('/add/project?proposal=a1');
+        await expect(field(page, 'Name')).toHaveValue('shop');
+        await page.getByRole('link', { name: 'Cancel' }).click();
+        await expect(page).toHaveURL(/\/approve\/a1$/);
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Add shop to Nearhost?');
+        expect(posts(api, '/v1/proposals/a1/decline')).toEqual([]);
+        // Once something is changed it asks first.
+        await page.goto('/add/project?proposal=a1');
+        await expect(field(page, 'Name')).toHaveValue('shop');
+        await field(page, 'Name').fill('other');
+        await page.getByRole('link', { name: 'Cancel' }).click();
+        await expect(page.getByRole('dialog')).toContainText('Discard this?');
+      });
+
+      test('a proposed port becomes the web route of a folder with none', async ({ page }) => {
+        const api = await fakeApi(
+          page,
+          proposed(
+            { Path: '/home/ecs/Code/billing', Name: '', Web: 8000 },
+            { draft: () => ({ name: 'billing', alias: 'billing.test', routes: [] }) },
+          ),
+        );
+        await page.goto('/add/project?proposal=a1');
+        await expect(field(page, 'Name')).toHaveValue('billing');
+        await expect(
+          found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
+        ).toHaveText(['billing.test:8000']);
+        await primary(page, width).click();
+        await expect(page).toHaveURL(/\/projects\/billing$/);
+        const body = posts(api, '/v1/projects')[0].body as { routes: unknown; proposal: string };
+        expect(body.routes).toEqual([{ port: 8000, role: 'web', label: 'web', hosts: [] }]);
+        expect(body.proposal).toBe('a1');
+      });
+
+      test('a proposal on a server is a project on that server, fixed to it', async ({ page }) => {
+        const api = await fakeApi(
+          page,
+          proposed({ Origin: 'build-box', Path: '/home/dev/api', Name: 'api', Web: 0 }),
+        );
+        await page.goto('/add/project?proposal=a1');
+        await expect(page.locator('.where')).toHaveText('build-box');
+        await expect(found(page)).toContainText('api.test:3000');
+        expect(posts(api, '/v1/setup/detect').map((r) => r.body)).toEqual([
+          { server: 'build-box', path: '/home/dev/api' },
+        ]);
+      });
+
+      test('a proposal that ends while the form is open still adds, without it', async ({
+        page,
+      }) => {
+        const api = await fakeApi(page, proposed());
+        await page.goto('/add/project?proposal=a1');
+        await expect(page.locator('main')).toContainText(bannerOpen);
+        await expect(primary(page, width)).toBeEnabled();
+        api.state.approvals = [];
+        await api.send(envelope(5, { kind: 'ended', id: 'a1' }));
+        await expect(page.locator('main')).toContainText(bannerEnded);
+        await expect(page.locator('main')).not.toContainText(bannerOpen);
+        await expect(field(page, 'Name')).toHaveValue('shop');
+        await primary(page, width).click();
+        await expect(page).toHaveURL(/\/projects\/shop$/);
+        const body = posts(api, '/v1/projects')[0].body as Record<string, unknown>;
+        expect(body.name).toBe('shop');
+        expect('proposal' in body).toBe(false);
+      });
+
+      test('a save answered with the proposal-ended warning is a success, shown on the page', async ({
+        page,
+      }) => {
+        const api = await fakeApi(page, proposed());
+        await page.route('**/api/v1/projects', async (route) => {
+          if (route.request().method() !== 'POST') return route.fallback();
+          api.state.projects = { shop: projectStatus() };
+          api.state.sites = { shop: { routes: [] } };
+          api.state.approvals = [];
+          return route.fulfill({
+            status: 201,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              name: 'shop',
+              server: 'local',
+              path: '/home/ecs/Code/storefront',
+              alias: 'shop.test',
+              enabled: true,
+              routes: [],
+              warnings: [
+                {
+                  level: 'warning',
+                  code: 'setup.proposal-ended',
+                  title: "shop was saved, but the agent's proposal was no longer waiting.",
+                },
+              ],
+            }),
+          });
+        });
+        await page.goto('/add/project?proposal=a1');
+        await expect(primary(page, width)).toBeEnabled();
+        await primary(page, width).click();
+        await expect(page).toHaveURL(/\/projects\/shop$/);
+        await expect(page.locator('[data-warning="setup.proposal-ended"]')).toContainText(
+          "shop was saved, but the agent's proposal was no longer waiting.",
+        );
+      });
+
+      test('a proposal that is not waiting when the form opens says so', async ({ page }) => {
+        const api = await fakeApi(page, proposed());
+        await page.goto('/add/project?proposal=nope');
+        const main = page.locator('main');
+        await expect(main).toContainText('This request is no longer waiting.');
+        await expect(main.getByRole('textbox')).toHaveCount(0);
+        await expect(main.getByRole('link', { name: 'Back to the overview' })).toHaveAttribute(
+          'href',
+          '/',
+        );
+        await main.getByRole('link', { name: 'Add a project' }).click();
+        await expect(page).toHaveURL(/\/add\/project$/);
+        await expect(field(page, 'Folder')).toBeVisible();
+        expect(posts(api, '/v1/setup/detect')).toEqual([]);
+      });
+
+      test('Add waits for the connection, and says why', async ({ page }) => {
+        const api = await fakeApi(page, { ...proposed(), open: false });
+        await page.goto('/add/project?proposal=a1');
+        await expect(page.locator('#connection-reason')).toContainText('Connecting to leto.');
+        await expect(primary(page, width)).toBeDisabled();
+        expect(posts(api, '/v1/setup/detect')).toHaveLength(0);
+      });
+    });
+  }
+}
+
+test.describe('fixes to the project form', () => {
+  test('a routes-only edit makes Cancel ask first', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/projects/storefront/edit');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    const add = editor(page).getByLabel('Add a host, port 8025');
+    await add.fill('blog.storefront.test');
+    await add.press('Enter');
+    await expect(editor(page).getByText('blog.storefront.test')).toBeVisible();
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Discard this?');
+  });
+
+  test('a folder whose first look failed is looked at again on leaving the field', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, {
+      state: { projects: {}, sites: {}, ...withServer },
+      setup: setup(),
+    });
+    let first = true;
+    await page.route('**/api/v1/setup/detect', (route) => {
+      if (!first) return route.fallback();
+      first = false;
+      return route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'x', title: 'the folder could not be read', status: 500 }),
+      });
+    });
+    await page.goto('/add/project');
+    await field(page, 'Folder').fill('/home/ecs/Code/storefront');
+    await field(page, 'Folder').press('Tab');
+    await expect(page.locator('#project-folder-problem')).toContainText(
+      'the folder could not be read',
+    );
+    await field(page, 'Folder').focus();
+    await field(page, 'Name').focus();
+    await expect(found(page)).toContainText(/Found in .*\/Code\/storefront/);
+    // The first look was refused before the fake core saw it: this is the second.
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(1);
   });
 });

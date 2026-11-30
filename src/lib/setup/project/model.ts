@@ -205,7 +205,22 @@ export function editLanded(state: State, name: string, from: string, server: str
   return name !== from && !state.sites?.[from] && landed(state, name, server);
 }
 
-/** Whether a removal whose answer was lost is in the state: the project is gone from the sites. */
-export function removedFrom(state: State, name: string): boolean {
-  return !state.sites?.[name];
+/**
+ * Whether a removal whose answer was lost is in the state: the project is gone from the sites. It
+ * needs the sites to read and the project seen in them before (`knew`), else a state without it
+ * would count a removal that never happened.
+ */
+export function removedFrom(state: State, name: string, knew: boolean): boolean {
+  return knew && !!state.sites && !state.sites[name];
+}
+
+/**
+ * The routes of a folder the agent proposed web port for: when none is web, the route found on
+ * that port is made web, or a web route on it is added (as the terminal interface takes it).
+ */
+export function withProposedWeb(routes: SetupRoute[], port: number): SetupRoute[] {
+  if (port <= 0 || hasWeb(routes)) return routes;
+  const at = routes.findIndex((r) => r.port === port);
+  if (at < 0) return [webRoute(port), ...routes];
+  return routes.map((r, i) => (i === at ? { ...r, role: 'web', hosts: [] } : r));
 }

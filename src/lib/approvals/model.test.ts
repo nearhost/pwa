@@ -101,17 +101,9 @@ describe('a proposal', () => {
       ['Serves', 'port 8000'],
       ['Runs on', 'leto, this machine'],
     ]);
-    expect(v.notes.map(plain)).toEqual([
-      'Adding projects from the app comes next. To add it now, use Nearhost on leto, or decline it here.',
-    ]);
+    expect(v.canAdd).toBe(true);
+    expect(v.notes).toEqual([]);
     expect(v.waits).toBe('Waits 4 more minutes.');
-  });
-
-  it('says where to add it when the core gives no machine name', () => {
-    const v = proposalView(proposal(), { ...ctx, machine: 'this machine' });
-    expect(plain(v.notes[0])).toBe(
-      'Adding projects from the app comes next. To add it now, use Nearhost on this machine, or decline it here.',
-    );
   });
 
   it('left to discovery is named after its folder, its port found when it starts', () => {
@@ -123,12 +115,14 @@ describe('a proposal', () => {
   it('on a server Nearhost has is a project there', () => {
     const v = proposalView(proposal({ Origin: 'build-box', Name: 'api' }), ctx);
     expect(v.removed).toBe(false);
+    expect(v.canAdd).toBe(true);
     expect(plain(v.intro)).toBe('An agent, working in /home/ecs/Code/billing on build-box, asked.');
   });
 
   it('from a server no longer in Nearhost says so, and can only be declined', () => {
     const v = proposalView(proposal({ Origin: 'mini', Name: 'api' }), ctx);
     expect(v.removed).toBe(true);
+    expect(v.canAdd).toBe(false);
     expect(plain(v.intro)).toBe(
       'An agent, working in /home/ecs/Code/billing on mini, which is no longer in Nearhost, asked.',
     );

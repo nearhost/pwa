@@ -207,7 +207,14 @@
     gap: 10px;
   }
 
-  .card :global(.answers button) {
+  .card :global(.answers button),
+  .card :global(.answers a.primary) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    text-align: center;
+    text-decoration: none;
     flex: 1;
     min-width: 0;
     min-height: 52px;
@@ -226,7 +233,8 @@
       background-color 150ms ease-out;
   }
 
-  .card :global(.answers button.primary) {
+  .card :global(.answers button.primary),
+  .card :global(.answers a.primary) {
     border: 0;
     background: var(--nh-accent);
     color: var(--nh-accent-ink);
@@ -241,6 +249,7 @@
     text-decoration-color: var(--nh-muted);
   }
 
+  .card :global(.answers a.primary:active),
   .card :global(.answers button:active:not(:disabled)) {
     scale: 0.96;
   }
@@ -254,6 +263,7 @@
     opacity: 0.75;
   }
 
+  .card :global(.answers a.primary:focus-visible),
   .card :global(.answers button:focus-visible) {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;

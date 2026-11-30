@@ -20,6 +20,7 @@
     verb = 'Adding',
     problem,
     routes,
+    seeded = false,
     aside,
     editing = false,
     redone,
@@ -48,6 +49,8 @@
     problem?: Problem;
     /** The routes the project is added with: the draft's, as edited. */
     routes: SetupRoute[];
+    /** A folder with no ports was given its web port (an agent's proposal): list it, don't ask. */
+    seeded?: boolean;
     /** Hosts set aside from routes made other than web. */
     aside: Aside;
     /** The routes are being edited, in place of the list. */
@@ -62,7 +65,7 @@
   } = $props();
 
   const rows = $derived(draft ? routeRows(routes, alias, domain, machine) : []);
-  const empty = $derived(!!draft && (draft.routes?.length ?? 0) === 0);
+  const empty = $derived(!!draft && !seeded && (draft.routes?.length ?? 0) === 0);
   const asProblem = (m: Message): Problem => ({
     ...m,
     error: m.code ?? 'problem',

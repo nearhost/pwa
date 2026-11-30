@@ -10,6 +10,7 @@ import {
   hasWeb,
   landed,
   removedFrom,
+  withProposedWeb,
   portOf,
   publicAddressSentence,
   routeRows,
@@ -239,8 +240,34 @@ describe('landed saves of an edit', () => {
     expect(editLanded(state({ shop: {} }), 'shop', 'shop', 'local')).toBe(false);
   });
 
-  it('counts a removal gone from the sites', () => {
-    expect(removedFrom(state({ other: {} }), 'shop')).toBe(true);
-    expect(removedFrom(state({ shop: {} }), 'shop')).toBe(false);
+  it('counts a removal gone from the sites, when the project was seen there before', () => {
+    expect(removedFrom(state({ other: {} }), 'shop', true)).toBe(true);
+    expect(removedFrom(state({ shop: {} }), 'shop', true)).toBe(false);
+  });
+
+  it('does not count a removal for a project never seen, or without sites to read', () => {
+    expect(removedFrom(state({ other: {} }), 'shop', false)).toBe(false);
+    expect(removedFrom({} as never, 'shop', true)).toBe(false);
+  });
+});
+
+describe('the web port an agent proposed', () => {
+  const web = (port: number, extra = {}) => ({ port, role: 'web' as const, hosts: [], ...extra });
+
+  it('becomes one web route when the folder has none', () => {
+    expect(withProposedWeb([], 8000)).toEqual([web(8000, { label: 'web' })]);
+    const loop = { port: 5432, role: 'loopback' as const, hosts: null };
+    expect(withProposedWeb([loop], 8000)).toEqual([web(8000, { label: 'web' }), loop]);
+  });
+
+  it('makes a route found on that port web, keeping its label', () => {
+    const ignored = { port: 8000, role: 'ignore' as const, label: 'app', hosts: null };
+    expect(withProposedWeb([ignored], 8000)).toEqual([web(8000, { label: 'app' })]);
+  });
+
+  it('leaves routes alone when there is a web route, or no port was proposed', () => {
+    const routes = [web(80)];
+    expect(withProposedWeb(routes, 8000)).toBe(routes);
+    expect(withProposedWeb([], 0)).toEqual([]);
   });
 });

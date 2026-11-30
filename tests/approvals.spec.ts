@@ -14,11 +14,7 @@ const kinds = [
     item: /An agent wants to add billing on leto/,
     path: '/approve/a1',
     heading: 'Add billing to Nearhost?',
-    shows: [
-      '/home/ecs/Code/billing',
-      'port 8000',
-      'Adding projects from the app comes next. To add it now, use Nearhost on leto, or decline it here.',
-    ],
+    shows: ['/home/ecs/Code/billing', 'port 8000'],
     route: 'POST /api/v1/proposals/a1/decline',
     button: 'Decline',
     body: { reason: '' },
@@ -148,7 +144,9 @@ for (const size of sizes) {
         });
       }
 
-      test('a proposal is only declined here, with a reason, never accepted', async ({ page }) => {
+      test('a proposal is reviewed in the form or declined here with a reason, never accepted', async ({
+        page,
+      }) => {
         const api = await fakeApi(page, {
           state: {
             ...canvas,
@@ -159,6 +157,10 @@ for (const size of sizes) {
         await page.goto('/approve/a1');
         const main = page.locator('main');
         await expect(main.locator('[data-answers] button')).toHaveText(['Decline']);
+        await expect(main).not.toContainText('comes next');
+        const review = main.getByRole('link', { name: 'Review and add' });
+        await expect(review).toHaveAttribute('href', '/add/project?proposal=a1');
+        expect((await review.boundingBox())!.height).toBeGreaterThanOrEqual(44);
         await expect(main.getByRole('textbox', { name: 'Project name' })).toHaveCount(0);
         await main.getByRole('textbox', { name: /Reason/ }).fill('not now');
         await main.getByRole('button', { name: 'Decline' }).click();
@@ -171,6 +173,7 @@ for (const size of sizes) {
           'mini is no longer in Nearhost, so this project can’t be added.',
         );
         await expect(main.locator('[data-answers] button')).toHaveText(['Decline']);
+        await expect(main.getByRole('link', { name: 'Review and add' })).toHaveCount(0);
 
         const posts = api.requests.filter((r) => r.method === 'POST');
         expect(posts.map((r) => [r.path, r.body])).toEqual([

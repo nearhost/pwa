@@ -91,14 +91,15 @@ export interface ProposalView {
   notes: Segment[][];
   /** Its origin is a server Nearhost no longer has, so it can only be declined. */
   removed: boolean;
+  /** The app can add it from the project form: its origin is this machine or a server Nearhost has. */
+  canAdd: boolean;
   waits: string;
 }
 
 /**
  * An agent's proposal to add a project, on this machine (origin "local") or on a server Nearhost
- * has. An origin that is neither is a server removed while its proposal waited. The app can't add
- * projects yet (the core's accept only tells the agent it was saved), so it can only be declined
- * here; the note says where to add it.
+ * has. An origin that is neither is a server removed while its proposal waited: that can only be
+ * declined, and the note says so. Any other is reviewed in the project form, which adds it.
  */
 export function proposalView(p: Proposal, ctx: Context): ProposalView {
   const where = originName(p.Origin, ctx);
@@ -127,11 +128,7 @@ export function proposalView(p: Proposal, ctx: Context): ProposalView {
           ' is no longer in Nearhost, so this project can’t be added. Decline it to tell the agent.',
         ],
       ]
-    : [
-        [
-          `Adding projects from the app comes next. To add it now, use Nearhost on ${ctx.machine}, or decline it here.`,
-        ],
-      ];
+    : [];
   return {
     title: ['Add ', q(name), ' to Nearhost?'],
     intro: removed
@@ -146,6 +143,7 @@ export function proposalView(p: Proposal, ctx: Context): ProposalView {
     fields,
     notes,
     removed,
+    canAdd: !removed,
     waits: waitsText(p.Expires, ctx.now),
   };
 }

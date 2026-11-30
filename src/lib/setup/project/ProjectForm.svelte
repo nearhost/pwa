@@ -4,7 +4,7 @@
   // Adding goes through saveOnce, so a lost answer never adds it twice; a .nearhostrc that asks
   // for something new since the folder was looked at is shown for approval, and added only on the
   // user's next tap. Tasks after this one add route editing, edit mode and proposals.
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
@@ -13,7 +13,7 @@
   import type { Proposal } from '#lib/approvals/model.js';
   import { addressDomain } from '#lib/overview/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
-  import { apiClient, appState } from '#lib/state.svelte.js';
+  import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
   import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
   import Segmented from '#lib/ui/Segmented.svelte';
   import ProblemNotice from '../ProblemNotice.svelte';
@@ -38,17 +38,19 @@
     hasWeb,
     landed,
     removedFrom,
+    withProposedWeb,
   } from './model.js';
 
   let {
     mode,
     initial,
+    proposal,
     server: chosen,
   }: {
     mode: 'add' | 'edit';
     /** The project being edited. */
     initial?: ProjectSetup;
-    /** An agent's proposal the form starts from. */
+    /** An agent's proposal the form starts from, as it was when the form opened. */
     proposal?: Proposal;
     /** The machine chosen to start with: `local` or a server's name. */
     server?: string;
@@ -61,7 +63,17 @@
     Object.entries(appState.state?.servers ?? {}).sort(([a], [b]) => a.localeCompare(b)),
   );
 
-  let server = $state(untrack(() => initial?.server ?? chosen ?? 'local'));
+  // A proposal's machine is its origin, fixed.
+  const startServer = untrack(() =>
+    initial
+      ? initial.server
+      : proposal
+        ? !proposal.Origin || proposal.Origin === 'local'
+          ? 'local'
+          : proposal.Origin
+        : (chosen ?? 'local'),
+  );
+  let server = $state(startServer);
   const folders = new FolderList(() => server);
   const detector = new DraftState();
   const names = new NamesCheck();
@@ -80,7 +92,25 @@
   let aliasFollows = $state(untrack(() => !initial || initial.alias === aliasFor(initial.name)));
   untrack(() => {
     if (initial) folders.text = initial.path;
+    else if (proposal) folders.text = proposal.Path;
   });
+
+  // Whether the proposal still waits: it ends when answered elsewhere, expired, or the agent is
+  // gone. The form then still adds the project, without it.
+  let endedHere = $state(false);
+  onMount(() =>
+    followEnvelopes((e) => {
+      if (e.kind === 'ended' && proposal && e.id === proposal.ID) endedHere = true;
+    }),
+  );
+  const proposalWaits = $derived(
+    !!proposal &&
+      !endedHere &&
+      (!appState.state || !!appState.state.approvals?.some((a) => a.id === proposal.ID)),
+  );
+  // What the proposal filled in, which is not a change of the user's.
+  let seededName = $state('');
+  let seededAlias = $state('');
 
   // What the .nearhostrc asks for that the save approves; the keys sent before, after a 409.
   let approvals: ApprovalItem[] = $state([]);
@@ -102,7 +132,7 @@
   );
   let aside: Aside = $state({});
   let editing = $state(false);
-  let edited = false;
+  let edited = $state(false);
   let redone: string | undefined = $state();
 
   // The answers to the registry question and to enabling presets, and what they said.
@@ -125,10 +155,12 @@
 
   const dirty = $derived(
     !saved &&
-      (folders.text !== (initial?.path ?? '') ||
-        name !== (initial?.name ?? '') ||
-        (mode === 'edit' && (aliasText !== fieldTextOf(initial?.alias ?? '') || edited)) ||
-        (mode === 'add' && server !== (chosen ?? 'local'))),
+      (folders.text !== (initial?.path ?? proposal?.Path ?? '') ||
+        name !== (initial ? initial.name : proposal ? seededName : '') ||
+        edited ||
+        (mode === 'edit' && aliasText !== fieldTextOf(initial?.alias ?? '')) ||
+        (!!proposal && aliasText !== seededAlias) ||
+        (mode === 'add' && server !== startServer)),
   );
 
   function machineLabel(key: string) {
@@ -178,20 +210,33 @@
       folders.expanded(t),
       mode === 'edit' ? initial?.name : undefined,
     );
-    if (!found) return;
+    if (!found) {
+      // It didn't come to an answer: the same folder is looked at again, on leaving the field too.
+      if (detected === key) detected = '';
+      return;
+    }
     approvals = found.needsApproval ?? [];
     approved = [];
     rcChanged = false;
     // Editing keeps the project's own name and address; the first look keeps its saved routes too.
     if (mode === 'add') {
-      name = found.name;
-      const given = found.alias || aliasFor(found.name);
+      name = proposal?.Name || found.name;
+      let given = found.alias || aliasFor(found.name);
+      // The proposal's name replaces the folder's, and the address follows it, unless the
+      // .nearhostrc gave an address of its own.
+      if (proposal?.Name && given === aliasFor(found.name)) given = aliasFor(name);
       aliasText = fieldTextOf(given);
-      aliasFollows = given === aliasFor(found.name);
+      aliasFollows = given === aliasFor(name);
+      if (proposal) {
+        seededName = name;
+        seededAlias = aliasText;
+        if (name !== found.name) names.change(name.trim(), aliasOf(aliasText));
+      }
     }
     if (loading) return;
     redone = edited ? found.path : undefined;
     routes = structuredClone(found.routes ?? []);
+    if (proposal && proposal.Web > 0) routes = withProposedWeb(routes, proposal.Web);
     aside = {};
     editing = false;
     edited = false;
@@ -242,12 +287,18 @@
       return result?.notes ?? [];
     });
 
-  // Editing looks at the saved folder once, for what it asks for and advises, once the core answers.
+  // Editing looks at the saved folder once, for what it asks for and advises, and a proposal at
+  // its folder at once, as soon as the core answers (and any wait is over).
   let looked = false;
   $effect(() => {
-    if (mode !== 'edit' || !initial || looked || !live) return;
-    looked = true;
-    untrack(() => detect(initial.path, true, false, true));
+    if (looked || !live || detector.wait.active) return;
+    if (mode === 'edit' && initial) {
+      looked = true;
+      untrack(() => detect(initial.path, true, false, true));
+    } else if (mode === 'add' && proposal) {
+      looked = true;
+      untrack(() => detect(proposal.Path, true));
+    }
   });
 
   function folderTyped() {
@@ -293,6 +344,8 @@
       enabled: initial?.enabled ?? true,
       routes,
       approve: keys,
+      // The proposal ends the same save when it still waits, else it is left out.
+      ...(proposal && proposalWaits ? { proposal: proposal.ID } : {}),
     };
     try {
       const from = initial?.name;
@@ -348,10 +401,11 @@
     removeBusy = true;
     removeError = '';
     const target = initial.name;
+    const knew = !!appState.state?.sites?.[target];
     try {
       await saveOnce(
         () => apiClient().send('DELETE', '/v1/projects/{name}', undefined, { name: target }),
-        (state) => removedFrom(state, target),
+        (state) => removedFrom(state, target, knew),
       );
       saved = true;
       removing = false;
@@ -398,6 +452,7 @@
     changed={rcChanged}
     problem={problemField === 'routes' ? problem : undefined}
     {routes}
+    seeded={!!proposal && proposal.Web > 0}
     {aside}
     {editing}
     {redone}
@@ -434,12 +489,20 @@
 
 <SetupPage
   title={mode === 'edit' && initial ? `Edit ${initial.name}` : 'Add a project'}
-  cancelHref={resolve('/')}
+  cancelHref={proposal ? resolve('/approve/[id]', { id: proposal.ID }) : resolve('/')}
   {primary}
   {dirty}
   aside={foundAside}
 >
   <form class="fields" onsubmit={(e) => e.preventDefault()} novalidate>
+    {#if proposal}
+      <p class="banner" role="status" data-proposal-banner>
+        {proposalWaits
+          ? 'An agent asked to add this. Nothing runs until you add it.'
+          : 'The agent stopped waiting. You can still add the project.'}
+      </p>
+    {/if}
+
     <ConnectionNotice waits="looking at folders and adding" />
 
     {#if problem && !problemField}
@@ -447,7 +510,7 @@
       {@render wait(saveWait.left)}
     {/if}
 
-    {#if mode === 'edit'}
+    {#if mode === 'edit' || proposal}
       <div class="machine">
         <p class="label">Machine</p>
         <p class="where">{server === 'local' ? machine : server}</p>
@@ -599,6 +662,15 @@
   .machines :global(.segmented) {
     flex: 1;
     flex-wrap: wrap;
+  }
+
+  .banner {
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    line-height: 1.5;
   }
 
   .where {

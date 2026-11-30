@@ -1,6 +1,6 @@
 <script lang="ts">
-  // One agent's request, by its id: a proposal to add a project (which the app can only decline
-  // until it can add projects), a passthrough or a document, with its answers. It follows the state: once the request is gone (answered elsewhere,
+  // One agent's request, by its id: a proposal to add a project (reviewed in the project form, or
+  // declined here), a passthrough or a document, with its answers. It follows the state: once the request is gone (answered elsewhere,
   // expired, given up on) it says it is no longer waiting, in place; what the user answered here
   // stays on the page after the core ends the request it took.
   import { onMount, tick, untrack } from 'svelte';
@@ -84,8 +84,7 @@
     result?.focus();
   }
 
-  // A proposal is only declined here: the core's accept tells the agent the project was saved,
-  // which the app can't do yet.
+  // A proposal is declined here; adding it is the project form's save, which accepts it.
   function decline() {
     const r = reason.trim();
     void send('decline', () =>
@@ -100,6 +99,10 @@
         : apiClient().send('POST', '/v1/documents/requests/{id}/answer', { answer: a }, { id }),
     );
   }
+
+  // The project form, opened from the proposal.
+  const reviewHref = (proposal: string) =>
+    `${resolve('/add/project')}?proposal=${encodeURIComponent(proposal)}`;
 
   const q = (text: string) => ({ text });
 
@@ -187,6 +190,10 @@
         {@render problem()}
         <div class="answers" data-answers>
           <div class="row">
+            {#if v.canAdd}
+              <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a query -->
+              <a class="primary" href={reviewHref(shown.id)}>Review and add</a>
+            {/if}
             <button
               type="button"
               disabled={off}
