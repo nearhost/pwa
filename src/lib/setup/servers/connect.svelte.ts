@@ -7,6 +7,8 @@ import { ApiError, type Client } from '#lib/api/client.js';
 import type { HostKey, Problem } from '#lib/api/types.js';
 import { apiClient } from '#lib/state.svelte.js';
 import { problemOf } from '../problems.js';
+import { Wait } from '../wait.svelte.js';
+import { makesKeyAt } from './model.js';
 
 export type Method = 'key' | 'password';
 
@@ -45,6 +47,8 @@ export type ConnectStep =
       mark: 'waiting';
       kind: 'none' | 'passphrase';
       path: string;
+      /** Making a key can help: false when the key with a passphrase is where it would be made. */
+      canMake: boolean;
       busy: boolean;
       problem?: Problem;
     }
@@ -63,16 +67,15 @@ type Row<I extends ConnectStep['id']> = Extract<ConnectStep, { id: I }>;
 type SetupClient = Pick<Client, 'get' | 'send'>;
 type Result<T> = { ok: true; value: T } | { ok: false; error: unknown; problem: Problem };
 
-export { problemOf };
-
 const codeOf = (error: unknown) =>
   error instanceof ApiError ? (error.problem.code as string | undefined) : undefined;
 
 export class Connection {
   /** How to sign in: with the machine's key, or with a password once to install it. */
   method: Method = $state('key');
-  /** Until when an action waits after a 429, in the clock's milliseconds. */
-  wait: { until: number; action: Action } | undefined = $state();
+  // The 429 being waited out, and the action it holds back.
+  private readonly waiting: Wait;
+  private waitAction: Action | undefined = $state();
 
   private reach: Row<'reach'> | undefined = $state();
   private hostKey: Row<'host-key'> | undefined = $state();
@@ -83,13 +86,20 @@ export class Connection {
   private signedInWith: Method | undefined = $state();
   private inflight = $state(0);
   private sshHost = '';
+  // Where POST /v1/setup/key makes a key, once GET /v1/setup/key has said.
+  private makesAt: string | undefined;
   private generation = 0;
   private readonly client: () => SetupClient;
-  private readonly now: () => number;
 
   constructor(client: () => SetupClient = apiClient, now: () => number = Date.now) {
     this.client = client;
-    this.now = now;
+    this.waiting = new Wait(now);
+  }
+
+  /** Until when an action waits after a 429, in the clock's milliseconds. */
+  get wait(): { until: number; action: Action } | undefined {
+    const action = this.waitAction;
+    return action && this.waiting.until > 0 ? { until: this.waiting.until, action } : undefined;
   }
 
   /** The rows of the aside, in order. */
@@ -120,8 +130,7 @@ export class Connection {
 
   /** Seconds left before action may be sent again; 0 when it may. */
   waitLeft(action: Action): number {
-    if (!this.wait || this.wait.action !== action) return 0;
-    return Math.max(0, (this.wait.until - this.now()) / 1000);
+    return this.waitAction === action ? this.waiting.left : 0;
   }
 
   /** Forgets everything, and drops any answer still to come. */
@@ -133,7 +142,8 @@ export class Connection {
     this.signInRow = this.passwordRow = undefined;
     this.shown = undefined;
     this.signedInWith = undefined;
-    this.wait = undefined;
+    this.waiting.stop();
+    this.waitAction = undefined;
   }
 
   /** Starts over for sshHost: reaches it and goes on as far as it can without the user. */
@@ -154,7 +164,9 @@ export class Connection {
   /** Makes a key on the core's machine, when it has none it can use and the user said so. */
   makeKey() {
     const row = this.key;
-    if (row?.mark !== 'waiting' || row.busy || this.waitLeft('make-key') > 0) return;
+    if (row?.mark !== 'waiting' || !row.canMake || row.busy || this.waitLeft('make-key') > 0) {
+      return;
+    }
     void this.makeAKey(row);
   }
 
@@ -205,7 +217,8 @@ export class Connection {
     } catch (error) {
       if (generation !== this.generation) return undefined;
       if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
-        this.wait = { until: this.now() + error.retryAfter * 1000, action };
+        this.waitAction = action;
+        this.waiting.start(error.retryAfter);
       }
       return { ok: false, error, problem: problemOf(error) } as Result<T>;
     } finally {
@@ -297,16 +310,27 @@ export class Connection {
     if (!answer) return;
     if (answer.ok && answer.value.exists) return this.keyReady(answer.value.path);
     if (answer.ok) {
-      this.key = { id: 'key', mark: 'waiting', kind: 'none', path: answer.value.path, busy: false };
+      this.makesAt = answer.value.path;
+      this.key = {
+        id: 'key',
+        mark: 'waiting',
+        kind: 'none',
+        path: answer.value.path,
+        canMake: true,
+        busy: false,
+      };
       return;
     }
     if (codeOf(answer.error) === 'setup.key-has-passphrase') {
-      const path = answer.problem.data?.path;
+      const given = answer.problem.data?.path;
+      const path = typeof given === 'string' ? given : '';
       this.key = {
         id: 'key',
         mark: 'waiting',
         kind: 'passphrase',
-        path: typeof path === 'string' ? path : '',
+        path,
+        // A key made would be the one with the passphrase: the agent is the only way then.
+        canMake: !makesKeyAt(path, this.makesAt),
         busy: false,
       };
       return;

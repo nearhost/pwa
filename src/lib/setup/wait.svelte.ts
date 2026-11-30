@@ -8,17 +8,29 @@ export function countdown(seconds: number): string {
 
 /**
  * A wait after a 429 with Retry-After: `left` counts the seconds down while it runs (ticking four
- * times a second), and `onend` is called once it is over.
+ * times a second), and `onend` is called once it is over. The clock can be given, for tests.
  */
 export class Wait {
-  private until = $state(0);
+  private end = $state(0);
   private now = $state(0);
   private timer: ReturnType<typeof setInterval> | undefined;
   private onend: (() => void) | undefined;
+  private readonly clock: () => number;
+
+  constructor(clock: () => number = Date.now) {
+    this.clock = clock;
+  }
+
+  /** When the wait ends, in the clock's milliseconds; 0 when there is no wait. */
+  get until(): number {
+    return this.end;
+  }
 
   /** The seconds left, 0 when there is no wait. */
   get left(): number {
-    return Math.max(0, (this.until - this.now) / 1000);
+    // The tick makes this reactive; the clock makes it exact between ticks.
+    void this.now;
+    return this.end === 0 ? 0 : Math.max(0, (this.end - this.clock()) / 1000);
   }
 
   get active(): boolean {
@@ -28,12 +40,12 @@ export class Wait {
   /** Waits seconds, then calls onend. A wait already running is replaced. */
   start(seconds: number, onend?: () => void) {
     this.stop();
-    this.now = Date.now();
-    this.until = this.now + seconds * 1000;
+    this.now = this.clock();
+    this.end = this.now + seconds * 1000;
     this.onend = onend;
     this.timer = setInterval(() => {
-      this.now = Date.now();
-      if (this.now < this.until) return;
+      this.now = this.clock();
+      if (this.now < this.end) return;
       const end = this.onend;
       this.stop();
       end?.();
@@ -45,6 +57,6 @@ export class Wait {
     clearInterval(this.timer);
     this.timer = undefined;
     this.onend = undefined;
-    this.until = 0;
+    this.end = 0;
   }
 }

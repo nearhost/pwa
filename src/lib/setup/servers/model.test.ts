@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { account, afterAdd, countdown, deviceOf, keyTypeOf, portOf } from './model.js';
+import { countdown } from '../wait.svelte.js';
+import { account, afterAdd, deviceOf, keyTypeOf, makesKeyAt, portOf } from './model.js';
 
 describe('deviceOf', () => {
   const ipad = 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15';
@@ -73,5 +74,16 @@ describe('afterAdd', () => {
       path: '/add/project',
       search: '?server=build-box',
     });
+  });
+});
+
+describe('makesKeyAt', () => {
+  it('compares with the path the core gave, else with ~/.ssh/id_ed25519 in any home', () => {
+    expect(makesKeyAt('/home/ecs/.ssh/id_ed25519')).toBe(true);
+    expect(makesKeyAt('~/.ssh/id_ed25519')).toBe(true);
+    expect(makesKeyAt('/home/ecs/.ssh/id_rsa')).toBe(false);
+    expect(makesKeyAt('')).toBe(false);
+    expect(makesKeyAt('/home/ecs/.ssh/id_ed25519', '/Users/ecs/.ssh/id_ed25519')).toBe(false);
+    expect(makesKeyAt('/Users/ecs/.ssh/id_ed25519', '/Users/ecs/.ssh/id_ed25519')).toBe(true);
   });
 });

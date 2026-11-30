@@ -167,7 +167,27 @@ describe('Connection', () => {
       mark: 'waiting',
       kind: 'passphrase',
       path: '/home/ecs/.ssh/id_rsa',
+      canMake: true,
     });
+  });
+
+  it('only points at the ssh agent when the key with a passphrase is where one would be made', async () => {
+    const { fake, conn } = core({
+      key: refused(409, 'setup.key-has-passphrase', {
+        data: { path: '/home/ecs/.ssh/id_ed25519' },
+      }),
+    });
+    conn.start(sshHost);
+    await idle(conn);
+    expect(step(conn, 'key')).toMatchObject({
+      mark: 'waiting',
+      kind: 'passphrase',
+      path: '/home/ecs/.ssh/id_ed25519',
+      canMake: false,
+    });
+    conn.makeKey();
+    await idle(conn);
+    expect(fake.count('POST /api/v1/setup/key')).toBe(0);
   });
 
   it('offers a password once the key is refused, and switches to it', async () => {

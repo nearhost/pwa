@@ -1,5 +1,6 @@
-// The server form's small rules: what this device is called in the intro, how a wait and a host
-// key are written, the port field, and where the form goes once the server is added.
+// The server form's small rules: what this device is called in the intro, how a host key is
+// written, where a key would be made, the port field, and where the form goes once the server is
+// added.
 
 /**
  * What this device is, as the core's pairing guesses it (internal/proxy/pair.go): an iPad, also
@@ -13,7 +14,15 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): 'iPad' | 'p
   return 'device';
 }
 
-export { countdown } from '../wait.svelte.js';
+/**
+ * Whether path is where POST /v1/setup/key makes a key (~/.ssh/id_ed25519): the path
+ * GET /v1/setup/key gave when one is known, else that file in any home folder.
+ */
+export function makesKeyAt(path: string, known?: string): boolean {
+  if (!path) return false;
+  if (known) return path === known;
+  return path === '~/.ssh/id_ed25519' || path.endsWith('/.ssh/id_ed25519');
+}
 
 /** A host key's type as ssh shows it beside a fingerprint: ssh-ed25519 is ED25519. */
 export function keyTypeOf(keyType: string): string {

@@ -7,7 +7,7 @@
   import type { Problem, ServerSetup } from '#lib/api/types.js';
   import ProblemNotice from '#lib/setup/ProblemNotice.svelte';
   import ServerForm from '#lib/setup/servers/ServerForm.svelte';
-  import { problemOf } from '#lib/setup/servers/connect.svelte.js';
+  import { problemOf } from '#lib/setup/problems.js';
   import NotFound from '#lib/shell/NotFound.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
 
