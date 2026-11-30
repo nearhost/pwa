@@ -43,6 +43,8 @@
   const crossSite = $derived(address ? isCrossSite(address, page.url.hostname, networked) : false);
   const framed = $derived(status?.State === 'running' || status?.State === 'degraded');
   const error = $derived(status ? actionError(name, status.State) : undefined);
+  // What went wrong besides when the project was just added (the form passes it on).
+  const warnings = $derived(page.state.warnings ?? []);
 </script>
 
 <div class="preview">
@@ -90,6 +92,12 @@
 
   <div class="stage" id="preview-stage">
     <ConnectionNotice />
+    {#each warnings as warning, i (i)}
+      <div class="warning" role="status" data-warning={warning.code}>
+        <p class="warning-title">{warning.title}</p>
+        {#if warning.detail}<p>{warning.detail}</p>{/if}
+      </div>
+    {/each}
     {#if !appState.state}
       <p class="quiet" role="status">
         {appState.connection === 'signed-out' ? '' : `Connecting to ${machine}…`}
@@ -288,6 +296,24 @@
     padding: 0 12px calc(var(--pwa-inset-bottom) + 12px);
   }
 
+  .warning {
+    padding: 12px 16px;
+    border-radius: var(--nh-radius-l);
+    background: var(--pwa-warn-bg);
+    border: 1px solid var(--pwa-warn-line);
+    color: var(--pwa-warn-body);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .warning p {
+    margin: 0;
+  }
+
+  .warning-title {
+    font-weight: 600;
+  }
+
   .panel {
     flex: 1;
     display: flex;
@@ -457,6 +483,7 @@
     }
 
     .stage > :global(.notice),
+    .stage > .warning,
     .stage > .quiet {
       margin: 12px 12px 0;
     }

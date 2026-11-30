@@ -1,0 +1,501 @@
+<script lang="ts">
+  // The project form, as the canvas's AddProject: the machine, the folder (with suggestions), and
+  // the name and address the core worked out from the folder, beside what Nearhost found there.
+  // Adding goes through saveOnce, so a lost answer never adds it twice; a .nearhostrc that asks
+  // for something new since the folder was looked at is shown for approval, and added only on the
+  // user's next tap. Tasks after this one add route editing, edit mode and proposals.
+  import { onDestroy, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
+  import { page } from '$app/state';
+  import { ApiError } from '#lib/api/client.js';
+  import type { ApprovalItem, Problem, ProjectSetup } from '#lib/api/types.js';
+  import type { Proposal } from '#lib/approvals/model.js';
+  import { addressDomain } from '#lib/overview/model.js';
+  import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
+  import { apiClient, appState } from '#lib/state.svelte.js';
+  import Segmented from '#lib/ui/Segmented.svelte';
+  import ProblemNotice from '../ProblemNotice.svelte';
+  import SetupPage from '../SetupPage.svelte';
+  import { fieldOf, problemOf } from '../problems.js';
+  import { saveOnce } from '../save.js';
+  import { Wait, countdown } from '../wait.svelte.js';
+  import { DraftState, NamesCheck } from './draft.svelte.js';
+  import { FolderList } from './folders.svelte.js';
+  import FolderField from './FolderField.svelte';
+  import Found from './Found.svelte';
+  import { aliasFor, aliasOf, approveKeys, fieldTextOf, landed } from './model.js';
+
+  let {
+    mode,
+    initial,
+    server: chosen,
+  }: {
+    mode: 'add' | 'edit';
+    /** The project being edited. */
+    initial?: ProjectSetup;
+    /** An agent's proposal the form starts from. */
+    proposal?: Proposal;
+    /** The machine chosen to start with: `local` or a server's name. */
+    server?: string;
+  } = $props();
+
+  const machine = $derived(appState.session?.machine || 'this machine');
+  const live = $derived(appState.connection === 'live');
+  const domain = $derived(addressDomain(page.url.hostname));
+  const servers = $derived(
+    Object.entries(appState.state?.servers ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+  );
+
+  let server = $state(untrack(() => initial?.server ?? chosen ?? 'local'));
+  const folders = new FolderList(() => server);
+  const detector = new DraftState();
+  const names = new NamesCheck();
+  onDestroy(() => {
+    folders.close();
+    detector.wait.stop();
+    names.clear();
+    saveWait.stop();
+  });
+
+  let name = $state(untrack(() => initial?.name ?? ''));
+  let aliasText = $state(untrack(() => (initial ? fieldTextOf(initial.alias) : '')));
+  // The address follows the name until it is typed in (or the core gave one of its own).
+  let aliasFollows = $state(untrack(() => !initial || initial.alias === aliasFor(initial.name)));
+  untrack(() => {
+    if (initial) folders.text = initial.path;
+  });
+
+  // What the .nearhostrc asks for that the save approves; the keys sent before, after a 409.
+  let approvals: ApprovalItem[] = $state([]);
+  let approved: string[] = [];
+  let rcChanged = $state(false);
+
+  // The folder last looked at, on which machine. Why it couldn't be is shown at the Folder field,
+  // whatever it was (an SSH login that failed too).
+  let detected = $state('');
+  let saving = $state(false);
+  let saved = $state(false);
+  let problem: Problem | undefined = $state();
+  const saveWait = new Wait();
+
+  const draft = $derived(detector.draft);
+  const trimmedName = $derived(name.trim());
+  const alias = $derived(aliasOf(aliasText));
+  const nameMessage = $derived(names.result.name);
+  const aliasMessage = $derived(names.result.alias);
+  const problemField = $derived(problem ? fieldOf(problem, 'folder') : undefined);
+  const stale = $derived(!!draft && detected !== `${server}\n${folders.text.trim()}`);
+
+  const dirty = $derived(
+    !saved &&
+      (folders.text !== (initial?.path ?? '') ||
+        name !== (initial?.name ?? '') ||
+        (mode === 'add' && server !== (chosen ?? 'local'))),
+  );
+
+  function machineLabel(key: string) {
+    if (key === 'local') return machine;
+    const status = appState.state?.servers?.[key]?.status;
+    return status && status !== 'connected' ? `${key}, ${status}` : key;
+  }
+
+  const machines = $derived([
+    { id: 'local', label: machine },
+    ...servers.map(([key]) => ({ id: key, label: machineLabel(key) })),
+  ]);
+
+  function chooseMachine(next: string) {
+    if (next === server) return;
+    server = next;
+    folders.reset();
+    detector.clear();
+    names.clear();
+    approvals = [];
+    rcChanged = false;
+    detected = '';
+    problem = undefined;
+  }
+
+  async function detect(text: string, force: boolean) {
+    const t = text.trim();
+    const key = `${server}\n${t}`;
+    if (!t || !live || detector.wait.active || (!force && key === detected)) return;
+    detected = key;
+    problem = undefined;
+    names.clear();
+    const found = await detector.detect(
+      server,
+      folders.expanded(t),
+      mode === 'edit' ? initial?.name : undefined,
+    );
+    if (!found) return;
+    name = found.name;
+    const given = found.alias || aliasFor(found.name);
+    aliasText = fieldTextOf(given);
+    aliasFollows = given === aliasFor(found.name);
+    approvals = found.needsApproval ?? [];
+    approved = [];
+    rcChanged = false;
+  }
+
+  function folderTyped() {
+    if (!detector.busy && !detector.wait.active) detector.problem = undefined;
+    if (problemField === 'path') problem = undefined;
+  }
+
+  function nameTyped() {
+    if (aliasFollows) aliasText = fieldTextOf(aliasFor(name));
+    if (problemField === 'name' || problemField === 'alias') problem = undefined;
+    names.change(trimmedName, aliasOf(aliasText), mode === 'edit' ? initial?.name : undefined);
+  }
+
+  function aliasTyped() {
+    aliasFollows = false;
+    if (problemField === 'alias' || problemField === 'name') problem = undefined;
+    names.change(trimmedName, aliasOf(aliasText), mode === 'edit' ? initial?.name : undefined);
+  }
+
+  const blocked = $derived(
+    !live ||
+      !draft ||
+      stale ||
+      detector.busy ||
+      !trimmedName ||
+      !!nameMessage ||
+      !!aliasMessage ||
+      saveWait.active,
+  );
+
+  async function save() {
+    if (saving || blocked || !draft) return;
+    saving = true;
+    problem = undefined;
+    const target = server;
+    const keys = [...new Set([...approved, ...approveKeys(approvals)])];
+    const body = {
+      name: trimmedName,
+      server: target,
+      path: draft.path,
+      alias,
+      enabled: true,
+      routes: draft.routes,
+      approve: keys,
+    };
+    try {
+      const { saved: answer } = await saveOnce(
+        () => apiClient().send('POST', '/v1/projects', body),
+        (state) => landed(state, body.name, target),
+      );
+      saved = true;
+      const warnings = answer === 'landed' ? [] : (answer.warnings ?? []);
+      await goto(
+        resolve('/projects/[name]', { name: body.name }),
+        warnings.length > 0 ? { state: { warnings } } : {},
+      );
+    } catch (error) {
+      const p = problemOf(error);
+      if (p.code === 'setup.needs-approval' && p.data?.approvals) {
+        // The .nearhostrc changed since it was read: show what it asks for now; add only on a tap.
+        approved = keys;
+        approvals = p.data.approvals;
+        rcChanged = true;
+      } else {
+        problem = p;
+        if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+          saveWait.start(error.retryAfter);
+        }
+      }
+    } finally {
+      saving = false;
+    }
+  }
+
+  const primary = $derived({
+    label: mode === 'edit' ? 'Save' : trimmedName && draft ? `Add ${trimmedName}` : 'Add a project',
+    disabled: blocked,
+    busy: saving,
+    onclick: save,
+  });
+</script>
+
+{#snippet aside()}
+  <Found
+    {draft}
+    looking={detector.busy ? detector.folder : undefined}
+    name={trimmedName}
+    {alias}
+    {domain}
+    {machine}
+    home={folders.home}
+    {approvals}
+    changed={rcChanged}
+    problem={problemField === 'routes' ? problem : undefined}
+  />
+{/snippet}
+
+{#snippet wait(left: number)}
+  {#if left > 0}<p class="wait" role="status">Try again in {countdown(left)}.</p>{/if}
+{/snippet}
+
+{#snippet message(id: string, m: { title?: string; detail?: string })}
+  <div class="message" {id} role="alert">
+    <p class="bad">{m.title}</p>
+    {#if m.detail}<p class="hint">{m.detail}</p>{/if}
+  </div>
+{/snippet}
+
+<SetupPage
+  title={mode === 'edit' && initial ? `Edit ${initial.name}` : 'Add a project'}
+  cancelHref={resolve('/')}
+  {primary}
+  {dirty}
+  {aside}
+>
+  <form class="fields" onsubmit={(e) => e.preventDefault()} novalidate>
+    <ConnectionNotice waits="looking at folders and adding" />
+
+    {#if problem && !problemField}
+      <ProblemNotice {problem} />
+      {@render wait(saveWait.left)}
+    {/if}
+
+    {#if mode === 'add'}
+      <div class="machine">
+        <p class="label" id="machine-label">Machine</p>
+        <div class="machines">
+          <Segmented
+            labelledby="machine-label"
+            fill
+            options={machines}
+            value={server}
+            onchange={chooseMachine}
+          />
+        </div>
+        <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a query -->
+        <a class="link" href={`${resolve('/add/server')}?then=project`}>Add a server</a>
+      </div>
+    {/if}
+
+    <FolderField
+      list={folders}
+      machine={server === 'local' ? machine : server}
+      problem={problemField === 'path' ? problem : detector.problem}
+      waitLeft={problemField === 'path' ? saveWait.left : detector.wait.left}
+      disabled={mode === 'edit'}
+      describedby={live ? undefined : 'connection-reason'}
+      ontype={folderTyped}
+      ondetect={detect}
+    />
+
+    <div class="grid">
+      <div class="field">
+        <label for="project-name">Name</label>
+        <input
+          id="project-name"
+          bind:value={name}
+          oninput={nameTyped}
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-invalid={nameMessage || problemField === 'name' ? true : undefined}
+          aria-describedby={nameMessage || problemField === 'name'
+            ? 'project-name-problem'
+            : undefined}
+        />
+        {#if nameMessage}
+          {@render message('project-name-problem', nameMessage)}
+        {:else if problem && problemField === 'name'}
+          <div id="project-name-problem">
+            <ProblemNotice {problem} field="name" />
+            {@render wait(saveWait.left)}
+          </div>
+        {/if}
+      </div>
+      <div class="field">
+        <label for="project-address">Address</label>
+        <div class="address" class:invalid={aliasMessage || problemField === 'alias'}>
+          <input
+            id="project-address"
+            class="mono"
+            bind:value={aliasText}
+            oninput={aliasTyped}
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-invalid={aliasMessage || problemField === 'alias' ? true : undefined}
+            aria-describedby={[
+              aliasText.includes('.') ? undefined : 'project-address-domain',
+              aliasMessage || problemField === 'alias' ? 'project-address-problem' : undefined,
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined}
+          />
+          {#if !aliasText.includes('.')}
+            <span class="domain" id="project-address-domain">.{domain}</span>
+          {/if}
+        </div>
+        {#if aliasMessage}
+          {@render message('project-address-problem', aliasMessage)}
+        {:else if problem && problemField === 'alias'}
+          <div id="project-address-problem">
+            <ProblemNotice {problem} field="alias" />
+          </div>
+        {/if}
+      </div>
+    </div>
+  </form>
+</SetupPage>
+
+<style>
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .machine {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .machines {
+    align-self: stretch;
+    display: flex;
+    --segment-height: 44px;
+  }
+
+  .machines :global(.segmented) {
+    flex: 1;
+    flex-wrap: wrap;
+  }
+
+  .label,
+  label {
+    margin: 0;
+    font-weight: 600;
+  }
+
+  .link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--nh-accent);
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .link:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  input {
+    height: 48px;
+    padding: 0 14px;
+    border-radius: var(--nh-radius-m);
+    border: 1px solid var(--nh-line);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    min-width: 0;
+  }
+
+  input.mono {
+    font-family: var(--nh-font-mono);
+    font-size: 14px;
+  }
+
+  input:focus-visible {
+    outline: none;
+    border-color: var(--nh-accent);
+  }
+
+  input[aria-invalid='true'] {
+    border: 1.5px solid var(--pwa-failed);
+  }
+
+  .address {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    border-radius: var(--nh-radius-m);
+    border: 1px solid var(--nh-line);
+    background: var(--nh-surface);
+  }
+
+  .address:focus-within {
+    border-color: var(--nh-accent);
+  }
+
+  .address.invalid {
+    border: 1.5px solid var(--pwa-failed);
+  }
+
+  .address input {
+    flex: 1;
+    border: 0;
+    background: none;
+    padding-right: 2px;
+  }
+
+  .address input[aria-invalid='true'] {
+    border: 0;
+  }
+
+  .domain {
+    flex: none;
+    max-width: 60%;
+    padding-right: 14px;
+    color: var(--nh-muted);
+    font-family: var(--nh-font-mono);
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .message p {
+    margin: 0;
+  }
+
+  .hint,
+  .wait {
+    margin: 0;
+    color: var(--nh-muted);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .wait {
+    margin-top: 6px;
+    color: var(--pwa-warn-body);
+  }
+
+  .bad {
+    color: var(--pwa-failed);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  @media (max-width: 599px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

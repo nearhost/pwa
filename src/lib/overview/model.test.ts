@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { state } from '#lib/api/testing.js';
 import type { State } from '#lib/api/types.js';
 import {
+  addressDomain,
   addressOf,
   unservedReason,
   documentCount,
@@ -230,5 +231,13 @@ describe('labels and counts', () => {
       ] as State['documents'],
     });
     expect(documentCount(s)).toBe(3);
+  });
+});
+
+describe('addressDomain', () => {
+  it('is the network domain on the network page, else test', () => {
+    expect(addressDomain('nearhost.lab.example.dev')).toBe('lab.example.dev');
+    expect(addressDomain('localhost')).toBe('test');
+    expect(addressDomain('nearhost.localhost')).toBe('localhost');
   });
 });

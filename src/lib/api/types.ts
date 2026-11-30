@@ -11,6 +11,7 @@ export type Session = Schemas['Session'];
 export type State = Schemas['State'];
 export type Envelope = Schemas['Envelope'];
 export type Problem = Schemas['Problem'];
+export type Message = Schemas['Message'];
 export type Info = Schemas['Info'];
 export type Status = Schemas['Status'];
 export type NetworkInfo = Schemas['NetworkInfo'];

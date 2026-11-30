@@ -13,11 +13,7 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): 'iPad' | 'p
   return 'device';
 }
 
-/** Seconds as m:ss, rounded up, so a wait never shows 0:00 before it ends. */
-export function countdown(seconds: number): string {
-  const whole = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
-}
+export { countdown } from '../wait.svelte.js';
 
 /** A host key's type as ssh shows it beside a fingerprint: ssh-ed25519 is ED25519. */
 export function keyTypeOf(keyType: string): string {
