@@ -1,5 +1,6 @@
 <script lang="ts">
   // The projects of one machine: this machine first, then each server it reaches over SSH.
+  import { resolve } from '$app/paths';
   import ProjectCard from './ProjectCard.svelte';
   import type { MachineGroup } from './model.js';
 
@@ -29,6 +30,11 @@
   <div class="head">
     <h2 id={headingId}>{group.name}</h2>
     <span class="about">{about}</span>
+    {#if !group.local}
+      <a class="edit" href={resolve('/servers/[name]/edit', { name: group.key })}>
+        Edit<span class="visually-hidden"> {group.name}</span>
+      </a>
+    {/if}
   </div>
   <div class="projects">
     {#each group.projects as project (project.name)}
@@ -65,6 +71,22 @@
   .about {
     color: var(--nh-muted);
     font-size: 14px;
+  }
+
+  .edit {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin-block: -12px;
+    padding: 0 6px;
+    color: var(--nh-accent);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .edit:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .item {
