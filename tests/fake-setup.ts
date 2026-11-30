@@ -59,6 +59,11 @@ export interface SetupOptions {
   password?: string;
   /** SSH hosts that refuse the core's key until a password installs it. */
   needsPassword?: string[];
+  /**
+   * How long after a save its config envelope is sent, in milliseconds (default at once, before
+   * the save is answered): the app's state then has the save only that much later.
+   */
+  configDelay?: number;
   /** Answers `METHOD /api/v1/...` over the above, as `api.on` does. */
   overrides?: Record<string, Handler>;
 }
@@ -225,9 +230,12 @@ export function createSetup(opts: SetupOptions, api: Api) {
       ]),
     );
     // With no stream open yet nobody is listening: the next read of the state has the change.
-    await api.send(envelope(api.state.seq + 1, { kind: 'config' })).catch(() => {
-      api.state.seq++;
-    });
+    const tell = () =>
+      api.send(envelope(api.state.seq + 1, { kind: 'config' })).catch(() => {
+        api.state.seq++;
+      });
+    if (opts.configDelay) setTimeout(() => void tell(), opts.configDelay);
+    else await tell();
   }
 
   const serverSetup = (s: SetupServerRecord): ServerSetup => {
@@ -416,11 +424,7 @@ export function createSetup(opts: SetupOptions, api: Api) {
         }
         const tree = opts.folders?.[server] ?? {};
         const at = folderOf(server, path);
-        // The folder a project being edited already has stays editable, wherever it is.
-        const saved = body.project
-          ? fake.projects.find((p) => p.name === String(body.project))?.path
-          : undefined;
-        if (outsideHome(server, at) && at !== saved) {
+        if (outsideHome(server, at)) {
           return problem(
             403,
             'setup.folder-outside-home',
