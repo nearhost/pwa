@@ -12,6 +12,7 @@
     busyLabel,
     cancelLabel = 'Cancel',
     busy = false,
+    confirmDisabled = false,
     error = '',
     onconfirm,
     oncancel,
@@ -25,6 +26,8 @@
     /** What the safe button says. */
     cancelLabel?: string;
     busy?: boolean;
+    /** The confirm button can't be used now (the reason is in `error`). */
+    confirmDisabled?: boolean;
     /** Why the last try failed. */
     error?: string;
     onconfirm: () => void;
@@ -75,7 +78,13 @@
     <button type="button" class="quiet" bind:this={cancelButton} disabled={busy} onclick={oncancel}>
       {cancelLabel}
     </button>
-    <button type="button" class="danger" disabled={busy} aria-busy={busy} onclick={onconfirm}>
+    <button
+      type="button"
+      class="danger"
+      disabled={busy || confirmDisabled}
+      aria-busy={busy}
+      onclick={onconfirm}
+    >
       {busy ? busyLabel : confirmLabel}
     </button>
   </div>

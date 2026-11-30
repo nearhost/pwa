@@ -19,10 +19,7 @@
     $state();
   let asked = '';
 
-  // Read once the core has answered, and again for another server's name.
-  $effect(() => {
-    const target = name;
-    if (!ready || asked === target || target === 'local') return;
+  function read(target: string) {
     asked = target;
     apiClient()
       .get('/v1/setup/servers/{name}', { params: { name: target } })
@@ -33,11 +30,15 @@
         if (target !== name) return;
         if (error instanceof ApiError && error.status === 404)
           loaded = { name: target, missing: true };
-        else {
-          asked = '';
-          loaded = { name: target, problem: problemOf(error) };
-        }
+        else loaded = { name: target, problem: problemOf(error) };
       });
+  }
+
+  // Read once the core has answered, and again for another server's name.
+  $effect(() => {
+    const target = name;
+    if (!ready || asked === target || target === 'local') return;
+    read(target);
   });
 
   const current = $derived(loaded?.name === name ? loaded : undefined);
@@ -51,6 +52,17 @@
   {/key}
 {:else if current?.problem}
   <ProblemNotice problem={current.problem} />
+  <p>
+    <button
+      type="button"
+      onclick={() => {
+        loaded = undefined;
+        read(name);
+      }}
+    >
+      Try again
+    </button>
+  </p>
   <p><a href={resolve('/')}>Go to the overview</a></p>
 {:else}
   <p class="quiet" role="status">Reading {name}…</p>

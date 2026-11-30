@@ -94,7 +94,7 @@
   let now = $state(Date.now());
   onMount(() => {
     const timer = setInterval(() => {
-      if (waitUntil > now || connection.wait) now = Date.now();
+      if (waitUntil > now || removeUntil > now || connection.wait) now = Date.now();
     }, 250);
     return () => clearInterval(timer);
   });
@@ -154,7 +154,12 @@
     const body = { name: trimmedName, sshHost };
     try {
       if (mode === 'edit' && initial) {
-        await apiClient().send('PUT', '/v1/servers/{name}', body, { name: initial.name });
+        const from = initial.name;
+        await saveOnce(
+          () => apiClient().send('PUT', '/v1/servers/{name}', body, { name: from }),
+          // Only a rename shows in the state: the new name there and the old one gone.
+          (state) => body.name !== from && !!state.servers?.[body.name] && !state.servers?.[from],
+        );
       } else {
         await saveOnce(
           () => apiClient().send('POST', '/v1/servers', body),
@@ -187,8 +192,18 @@
   const projects = $derived(initial?.projects ?? []);
   const renamed = $derived(mode === 'edit' && !!initial && trimmedName !== initial.name);
 
+  let removeUntil = $state(0);
+  const removeLeft = $derived(Math.max(0, (removeUntil - now) / 1000));
+  const removeReason = $derived(
+    !live
+      ? `Can't reach ${machine} right now, so nothing can be removed.`
+      : removeLeft > 0
+        ? `Try again in ${countdown(removeLeft)}.`
+        : '',
+  );
+
   async function remove() {
-    if (!initial || removeBusy || !live) return;
+    if (!initial || removeBusy || !live || removeLeft > 0) return;
     removeBusy = true;
     removeError = '';
     const target = initial.name;
@@ -204,7 +219,8 @@
       const p = problemOf(error);
       removeError = [p.title, p.detail].filter(Boolean).join(': ');
       if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
-        removeError += ` Try again in ${countdown(error.retryAfter)}.`;
+        now = Date.now();
+        removeUntil = now + error.retryAfter * 1000;
       }
     } finally {
       removeBusy = false;
@@ -289,8 +305,8 @@
         />
         {#if renamed && projects.length > 0}
           <p class="hint">
-            Its {projects.length}
-            {projects.length === 1 ? 'project moves' : 'projects move'} with it.
+            {#if projects.length === 1}Its project moves with it.{:else}Its {projects.length} projects
+              move with it.{/if}
           </p>
         {/if}
         {#if problem && problemField === 'name'}
@@ -406,7 +422,8 @@
     busyLabel="Removing…"
     cancelLabel="Keep it"
     busy={removeBusy}
-    error={removeError}
+    error={[removeError, removeReason].filter(Boolean).join(' ')}
+    confirmDisabled={!live || removeLeft > 0}
     onconfirm={remove}
     oncancel={() => {
       removing = false;

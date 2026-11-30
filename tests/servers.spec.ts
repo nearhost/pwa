@@ -608,6 +608,99 @@ test.describe('edit a server', () => {
     await expect(page).toHaveURL(/\/$/);
   });
 
+  test('a PUT whose answer is lost but landed counts as saved', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.route('**/api/v1/servers/build-box', async (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      // The core saved the rename, then the connection dropped before the answer.
+      api.setup.servers[0].name = 'ci-box';
+      for (const p of api.setup.projects) p.server = 'ci-box';
+      api.state.servers = { 'ci-box': api.state.servers!['build-box'] };
+      for (const site of Object.values(api.state.sites ?? {})) site.server = 'ci-box';
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/servers/build-box/edit');
+    await field(page, 'Name').fill('ci-box');
+    await primary(page, 1194).click();
+    await expect(page).toHaveURL(/\/#machine-ci-box$/);
+    await expect(page.getByRole('alert')).toBeHidden();
+  });
+
+  test('a DELETE whose answer is lost but landed counts as removed', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.route('**/api/v1/servers/build-box', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback();
+      api.setup.servers.length = 0;
+      api.setup.projects.length = 0;
+      api.state.servers = {};
+      api.state.projects = {};
+      api.state.sites = {};
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/servers/build-box/edit');
+    await page.getByRole('button', { name: 'Remove build-box' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('dialog')).toBeHidden();
+  });
+
+  test('a rate-limited remove says when to try again, and Remove waits', async ({ page }) => {
+    const setup = editing().setup;
+    await fakeApi(page, {
+      ...editing(),
+      setup: {
+        ...setup,
+        overrides: {
+          'DELETE /api/v1/servers/build-box': () => ({
+            status: 429,
+            headers: { 'Retry-After': '2' },
+            body: {
+              error: 'Too many requests',
+              title: 'Too many requests from this device',
+              status: 429,
+              code: 'setup.rate-limited',
+            },
+          }),
+        },
+      },
+    });
+    await page.goto('/servers/build-box/edit');
+    await page.getByRole('button', { name: 'Remove build-box' }).click();
+    const dialog = page.getByRole('dialog');
+    const confirm = dialog.getByRole('button', { name: 'Remove', exact: true });
+    await confirm.click();
+    await expect(dialog).toContainText(/Try again in 0:0\d\./);
+    await expect(confirm).toBeDisabled();
+    await expect(dialog).not.toContainText('Try again in');
+    await expect(confirm).toBeEnabled();
+  });
+
+  test('a failed read of the server can be tried again', async ({ page }) => {
+    let fail = true;
+    await fakeApi(page, editing());
+    await page.route('**/api/v1/setup/servers/build-box', (route) =>
+      fail
+        ? route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              error: 'broke',
+              title: 'The core broke',
+              status: 500,
+              code: 'x.broke',
+            }),
+          })
+        : route.fallback(),
+    );
+    await page.goto('/servers/build-box/edit');
+    await expect(page.getByText('The core broke')).toBeVisible();
+    fail = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit build-box');
+  });
+
   test('the overview links each server to its form', async ({ page }) => {
     await fakeApi(page, editing());
     await page.goto('/');
