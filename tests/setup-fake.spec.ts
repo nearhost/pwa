@@ -228,5 +228,8 @@ test('an override for install-key gets the real password and the record holds th
   });
   expect(seen).toBe('secret-pw');
   expect(JSON.stringify(api.requests)).not.toContain('secret-pw');
-  expect(api.requests.at(-1)?.body).toMatchObject({ password: '•' });
+  const install = api.requests.find(
+    (r) => r.method === 'POST' && r.path === '/api/v1/setup/ssh/install-key',
+  );
+  expect(install?.body).toMatchObject({ password: '•' });
 });
