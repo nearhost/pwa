@@ -620,8 +620,19 @@ test.describe('routes, presets and the registry', () => {
     ]);
   });
 
-  test('advice and notes are shown, and a snippet can be copied', async ({ page, context }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  test('advice and notes are shown, and a snippet can be copied', async ({ page }) => {
+    // WebKit has no clipboard permissions to grant: record what is copied instead.
+    await page.addInitScript(() => {
+      (window as unknown as { copied: string[] }).copied = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            (window as unknown as { copied: string[] }).copied.push(text);
+          },
+        },
+      });
+    });
     await fakeApi(page, {
       setup: setup({
         draft: (_s, path) =>
@@ -649,7 +660,9 @@ test.describe('routes, presets and the registry', () => {
     await expect(advice.getByRole('button', { name: 'Copy' })).toHaveCount(1);
     await advice.getByRole('button', { name: 'Copy' }).click();
     await expect(advice.getByRole('button', { name: 'Copied' })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('HOST=0.0.0.0');
+    expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([
+      'HOST=0.0.0.0',
+    ]);
     // Nothing was applied: Add is still how the project is saved.
     await expect(primary(page)).toBeEnabled();
   });
