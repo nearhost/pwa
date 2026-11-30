@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError } from '#lib/api/client.js';
+import { ApiError, createClient } from '#lib/api/client.js';
 import { fakeFetch, json, session, state } from '#lib/api/testing.js';
-import { createClient } from '#lib/api/client.js';
 import type { State } from '#lib/api/types.js';
 import { saveOnce } from './save.js';
 

@@ -50,4 +50,33 @@ describe('DiscardGate', () => {
     expect(nav.cancel).toHaveBeenCalledOnce();
     expect(gate.asking).toBe(false);
   });
+
+  it('asks again on a later navigation once the discarded one has completed', async () => {
+    const gate = new DiscardGate(
+      () => true,
+      () => Promise.resolve(),
+    );
+    gate.intercept(leaving('/a'));
+    gate.discard();
+    await Promise.resolve();
+    await Promise.resolve();
+    const later = leaving('/b');
+    gate.intercept(later);
+    expect(later.cancel).toHaveBeenCalledOnce();
+    expect(gate.asking).toBe(true);
+  });
+
+  it('asks again after the discarded navigation failed', async () => {
+    const gate = new DiscardGate(
+      () => true,
+      () => Promise.reject(new Error('offline')),
+    );
+    gate.intercept(leaving('/a'));
+    gate.discard();
+    await Promise.resolve();
+    await Promise.resolve();
+    const later = leaving('/b');
+    gate.intercept(later);
+    expect(later.cancel).toHaveBeenCalledOnce();
+  });
 });

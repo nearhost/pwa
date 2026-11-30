@@ -204,3 +204,29 @@ test('a per-route override answers over the setup core', async ({ page }) => {
   expect(limited.status).toBe(429);
   expect(limited.retryAfter).toBe('5');
 });
+
+test('an override for install-key gets the real password and the record holds the bullet', async ({
+  page,
+}) => {
+  let seen: unknown;
+  const api = await fakeApi(page, {
+    setup: {
+      ...hosts,
+      overrides: {
+        'POST /api/v1/setup/ssh/install-key': (request) => {
+          seen = (request.body as { password?: string }).password;
+          return { status: 429, body: { error: 'x', title: 'x', status: 429 } };
+        },
+      },
+    },
+  });
+  await page.goto('/');
+  await call(page, 'POST', '/v1/setup/ssh/install-key', {
+    sshHost: 'nas',
+    fingerprint: 'f',
+    password: 'secret-pw',
+  });
+  expect(seen).toBe('secret-pw');
+  expect(JSON.stringify(api.requests)).not.toContain('secret-pw');
+  expect(api.requests.at(-1)?.body).toMatchObject({ password: '•' });
+});

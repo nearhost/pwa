@@ -258,7 +258,18 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
       path: url.pathname + url.search,
       body: parseBody(request),
     };
-    requests.push(fake);
+    // What tests and their output may show never holds a password: the handlers get the real
+    // request, the record gets a copy with the install-key password replaced.
+    const recorded: FakeRequest = { ...fake };
+    if (
+      url.pathname.endsWith('/setup/ssh/install-key') &&
+      recorded.body &&
+      typeof recorded.body === 'object' &&
+      'password' in recorded.body
+    ) {
+      recorded.body = { ...recorded.body, password: '•' };
+    }
+    requests.push(recorded);
     const json = (status: number, body: unknown, headers?: Record<string, string>) =>
       route.fulfill({
         status,

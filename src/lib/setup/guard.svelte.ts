@@ -16,9 +16,9 @@ export class DiscardGate {
   private held: URL | undefined;
   private allowed = false;
   private readonly dirty: () => boolean;
-  private readonly go: (to: string) => void;
+  private readonly go: (to: string) => unknown;
 
-  constructor(dirty: () => boolean, go: (to: string) => void) {
+  constructor(dirty: () => boolean, go: (to: string) => unknown) {
     this.dirty = dirty;
     this.go = go;
   }
@@ -46,7 +46,16 @@ export class DiscardGate {
     this.held = undefined;
     if (!to) return;
     // Going there is a navigation this guard must let by.
+    // and only that one: a navigation that completes or fails ends the leave.
     this.allowed = true;
-    this.go(to.pathname + to.search + to.hash);
+    const reset = () => {
+      this.allowed = false;
+    };
+    try {
+      void Promise.resolve(this.go(to.pathname + to.search + to.hash)).then(reset, reset);
+    } catch (error) {
+      reset();
+      throw error;
+    }
   }
 }

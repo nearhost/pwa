@@ -325,11 +325,8 @@ export function createSetup(opts: SetupOptions, api: Api) {
         return login(String(body.sshHost)) ?? { body: { ok: true } };
       case route === 'POST /v1/setup/ssh/install-key': {
         const sshHost = String(body.sshHost);
-        // What the test output may show never holds the password.
+        // The recorded copy of this request is redacted in fake-api.ts; this one is the real one.
         const given = body.password;
-        if (request.body && typeof request.body === 'object') {
-          (request.body as Body).password = '•';
-        }
         const shown = hostKey(sshHost);
         if (!shown.direct) {
           return problem(409, 'setup.needs-direct', 'This host cannot be reached directly');
