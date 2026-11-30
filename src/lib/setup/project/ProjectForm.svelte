@@ -9,7 +9,14 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { ApiError } from '#lib/api/client.js';
-  import type { ApprovalItem, Problem, ProjectSetup, SetupRoute } from '#lib/api/types.js';
+  import type {
+    ApprovalItem,
+    Message,
+    Problem,
+    ProjectSetup,
+    SetupRoute,
+    State,
+  } from '#lib/api/types.js';
   import type { Proposal } from '#lib/approvals/model.js';
   import { addressDomain } from '#lib/overview/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
@@ -19,7 +26,8 @@
   import ProblemNotice from '../ProblemNotice.svelte';
   import SetupPage from '../SetupPage.svelte';
   import { fieldOf, problemOf } from '../problems.js';
-  import { saveOnce } from '../save.js';
+  import { reveal } from '../reveal.js';
+  import { isLost, landedAfterLoss, saveOnce, until } from '../save.js';
   import { Wait, countdown } from '../wait.svelte.js';
   import { DraftState, NamesCheck } from './draft.svelte.js';
   import { FolderList } from './folders.svelte.js';
@@ -123,16 +131,27 @@
   // The folder last looked at, on which machine. Why it couldn't be is shown at the Folder field,
   // whatever it was (an SSH login that failed too).
   let detected = $state('');
+  // A look skipped while the connection wasn't live, done once it is.
+  let skipped = $state(false);
+  // Whether the name or address was typed since the last look started: its answer keeps them.
+  let typedName = false;
+  let typedAlias = false;
+  // The last save's answer was lost: a refusal of the next that finds it in place is the save.
+  let lost = false;
   let saving = $state(false);
   let saved = $state(false);
   let problem: Problem | undefined = $state();
   const saveWait = new Wait();
 
   // The routes the project is added with: each detect's, until they are edited. A new detect
-  // replaces them, and says so when they had been edited.
+  // replaces them, and says so when they had been edited (or were the project's saved ones). In
+  // edit mode the saved folder looked at again keeps its routes, unless the look follows an answer
+  // to the registry question or presets enabled, which can work out others.
   let routes: SetupRoute[] = $state(
     untrack(() => structuredClone($state.snapshot(initial?.routes ?? []))),
   );
+  // The folder the routes are of: in edit mode, at first the saved folder (its saved routes).
+  let routesOf = untrack(() => initial?.path);
   let aside: Aside = $state({});
   let editing = $state(false);
   let edited = $state(false);
@@ -188,6 +207,7 @@
     detected = '';
     problem = undefined;
     routes = [];
+    routesOf = undefined;
     aside = {};
     editing = false;
     edited = false;
@@ -199,14 +219,21 @@
     setupWait.stop();
   }
 
-  async function detect(text: string, force: boolean, keepNotes = false, loading = false) {
+  async function detect(text: string, force: boolean, answered = false) {
     const t = text.trim();
     const key = `${server}\n${t}`;
-    if (!t || !live || detector.wait.active || (!force && key === detected)) return;
+    if (!t) return;
+    if (!live) {
+      skipped = true;
+      return;
+    }
+    if (detector.wait.active || (!force && key === detected)) return;
+    skipped = false;
     detected = key;
     problem = undefined;
     names.clear();
-    if (!keepNotes) answerNotes = [];
+    typedName = typedAlias = false;
+    if (!answered) answerNotes = [];
     answerProblem = undefined;
     // The proposal's name and web port belong to its own folder, not to another one typed since.
     const seed = proposal && folders.expanded(t) === proposal.Path ? proposal : undefined;
@@ -224,30 +251,53 @@
     approvals = found.needsApproval ?? [];
     approved = [];
     rcChanged = false;
-    // Editing keeps the project's own name and address; the first look keeps its saved routes too.
+    // Editing keeps the project's own name and address; adding keeps what was typed meanwhile.
     if (mode === 'add') {
-      name = seed?.Name || found.name;
-      let given = found.alias || aliasFor(found.name);
-      // The proposal's name replaces the folder's, and the address follows it, unless the
-      // .nearhostrc gave an address of its own.
-      if (seed?.Name && given === aliasFor(found.name)) given = aliasFor(name);
-      aliasText = fieldTextOf(given);
-      aliasFollows = given === aliasFor(name);
-      if (seed) {
-        seededName = name;
-        seededAlias = aliasText;
-        if (name !== found.name) names.change(name.trim(), aliasOf(aliasText));
+      const foundName = seed?.Name || found.name;
+      if (!typedName) name = foundName;
+      // The address follows the name (the proposal's, or one typed, over the folder's), unless the
+      // .nearhostrc gave one of its own.
+      const own = found.alias && found.alias !== aliasFor(found.name) ? found.alias : undefined;
+      if (!typedAlias) {
+        const given = own ?? aliasFor(name);
+        aliasText = fieldTextOf(given);
+        aliasFollows = given === aliasFor(name);
       }
+      if (seed) {
+        seededName = foundName;
+        seededAlias = fieldTextOf(own ?? aliasFor(foundName));
+      }
+      if (name !== found.name || typedAlias) names.change(name.trim(), aliasOf(aliasText));
     }
-    if (loading) return;
-    redone = edited ? found.path : undefined;
+    const savedFolder =
+      mode === 'edit' &&
+      !!initial &&
+      (found.path === initial.path || folders.expanded(t) === initial.path);
+    if (savedFolder && !answered) {
+      // The saved folder again: its routes stay as they are, or come back from another folder's.
+      if (routesOf === initial.path) return;
+      routes = structuredClone($state.snapshot(initial.routes ?? []));
+      routesOf = initial.path;
+      aside = {};
+      editing = false;
+      edited = false;
+      redone = undefined;
+      return;
+    }
+    redone = edited || (mode === 'edit' && routesOf === initial?.path) ? found.path : undefined;
     routes = structuredClone(found.routes ?? []);
+    routesOf = found.path;
     seededWeb = !!seed && seed.Web > 0;
     if (seed && seed.Web > 0) routes = withProposedWeb(routes, seed.Web);
     aside = {};
     editing = false;
     edited = false;
   }
+
+  // A look skipped while the connection was down is done once it is back.
+  $effect(() => {
+    if (live && skipped) untrack(() => detect(folders.text, false));
+  });
 
   function routesEdited(next: SetupRoute[], kept: Aside) {
     routes = next;
@@ -301,7 +351,7 @@
     if (looked || !live || detector.wait.active) return;
     if (mode === 'edit' && initial) {
       looked = true;
-      untrack(() => detect(initial.path, true, false, true));
+      untrack(() => detect(initial.path, true));
     } else if (mode === 'add' && proposal) {
       looked = true;
       untrack(() => detect(proposal.Path, true));
@@ -314,12 +364,14 @@
   }
 
   function nameTyped() {
+    typedName = true;
     if (aliasFollows) aliasText = fieldTextOf(aliasFor(name));
     if (problemField === 'name' || problemField === 'alias') problem = undefined;
     names.change(trimmedName, aliasOf(aliasText), mode === 'edit' ? initial?.name : undefined);
   }
 
   function aliasTyped() {
+    typedAlias = true;
     aliasFollows = false;
     if (problemField === 'alias' || problemField === 'name') problem = undefined;
     names.change(trimmedName, aliasOf(aliasText), mode === 'edit' ? initial?.name : undefined);
@@ -332,6 +384,7 @@
       detector.busy ||
       !trimmedName ||
       !hasWeb(routes) ||
+      names.pending ||
       !!nameMessage ||
       !!aliasMessage ||
       saveWait.active,
@@ -355,41 +408,70 @@
       // The proposal ends the same save when it still waits, else it is left out.
       ...(proposal && proposalWaits ? { proposal: proposal.ID } : {}),
     };
+    const from = initial?.name;
+    const inPlace = (state: State) =>
+      from !== undefined
+        ? editLanded(state, body.name, from, target)
+        : landed(state, body.name, target);
+    let warnings: Message[] = [];
     try {
-      const from = initial?.name;
       const { saved: answer } = await saveOnce(
         () =>
           from !== undefined
             ? apiClient().send('PUT', '/v1/projects/{name}', body, { name: from })
             : apiClient().send('POST', '/v1/projects', body),
-        (state) =>
-          from !== undefined
-            ? editLanded(state, body.name, from, target)
-            : landed(state, body.name, target),
+        inPlace,
       );
-      saved = true;
-      const warnings = answer === 'landed' ? [] : (answer.warnings ?? []);
-      await goto(
-        resolve('/projects/[name]', { name: body.name }),
-        warnings.length > 0 ? { state: { warnings } } : {},
-      );
+      if (answer !== 'landed') warnings = answer.warnings ?? [];
     } catch (error) {
-      const p = problemOf(error);
-      if (p.code === 'setup.needs-approval' && p.data?.approvals) {
-        // The .nearhostrc changed since it was read: show what it asks for now; add only on a tap.
-        approved = keys;
-        approvals = p.data.approvals;
-        rcChanged = true;
-      } else {
-        problem = p;
-        if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
-          saveWait.start(error.retryAfter);
-        }
+      if (!landedAfterLoss(error, lost, inPlace)) {
+        lost = isLost(error);
+        failed(error, keys);
+        saving = false;
+        sentWaiting = undefined;
+        return;
       }
-    } finally {
-      saving = false;
-      if (!saved) sentWaiting = undefined;
     }
+    saved = true;
+    // The project's page reads the state the save changed: wait a little for it, and else the
+    // page says the project is starting rather than that there is none.
+    const there = await until(() => !!appState.state?.sites?.[body.name], 3000);
+    saving = false;
+    await goto(resolve('/projects/[name]', { name: body.name }), {
+      replaceState: true,
+      state: {
+        ...(warnings.length > 0 ? { warnings } : {}),
+        ...(there ? {} : { saved: true }),
+      },
+    });
+  }
+
+  function failed(error: unknown, keys: string[]) {
+    const p = problemOf(error);
+    if (p.code === 'setup.needs-approval' && p.data?.approvals) {
+      // The .nearhostrc changed since it was read: show what it asks for now; add only on a tap.
+      approved = keys;
+      approvals = p.data.approvals;
+      rcChanged = true;
+      void reveal('[data-approvals]');
+      return;
+    }
+    problem = p;
+    if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+      saveWait.start(error.retryAfter);
+    }
+    const field = fieldOf(p, 'folder');
+    void reveal(
+      field === 'name'
+        ? '#project-name-problem'
+        : field === 'alias'
+          ? '#project-address-problem'
+          : field === 'path'
+            ? '#project-folder-problem'
+            : field === 'routes'
+              ? '[data-problem][data-field="routes"]'
+              : '#project-problem',
+    );
   }
 
   // Removing the project, in edit mode.
@@ -418,7 +500,7 @@
       );
       saved = true;
       removing = false;
-      await goto(resolve('/'));
+      await goto(resolve('/'), { replaceState: true });
     } catch (error) {
       const p = problemOf(error);
       removeError = [p.title, p.detail].filter(Boolean).join(': ');
@@ -515,8 +597,10 @@
     <ConnectionNotice waits="looking at folders and adding" />
 
     {#if problem && !problemField}
-      <ProblemNotice {problem} />
-      {@render wait(saveWait.left)}
+      <div id="project-problem" class="shown" tabindex="-1">
+        <ProblemNotice {problem} />
+        {@render wait(saveWait.left)}
+      </div>
     {/if}
 
     {#if mode === 'edit' || proposal}
@@ -546,6 +630,7 @@
       machine={server === 'local' ? machine : server}
       problem={problemField === 'path' ? problem : detector.problem}
       waitLeft={problemField === 'path' ? saveWait.left : detector.wait.left}
+      disabled={!live}
       describedby={live ? undefined : 'connection-reason'}
       ontype={folderTyped}
       ondetect={detect}
@@ -569,7 +654,7 @@
         {#if nameMessage}
           {@render message('project-name-problem', nameMessage)}
         {:else if problem && problemField === 'name'}
-          <div id="project-name-problem">
+          <div id="project-name-problem" class="shown" tabindex="-1">
             <ProblemNotice {problem} field="name" />
             {@render wait(saveWait.left)}
           </div>
@@ -601,7 +686,7 @@
         {#if aliasMessage}
           {@render message('project-address-problem', aliasMessage)}
         {:else if problem && problemField === 'alias'}
-          <div id="project-address-problem">
+          <div id="project-address-problem" class="shown" tabindex="-1">
             <ProblemNotice {problem} field="alias" />
           </div>
         {/if}
@@ -822,6 +907,10 @@
 
   .message p {
     margin: 0;
+  }
+
+  .shown:focus {
+    outline: none;
   }
 
   .hint,

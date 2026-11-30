@@ -6,6 +6,7 @@
   // Cancel is a link, and the discard guard asks before it or any other navigation leaves a form
   // with changes.
   import type { Snippet } from 'svelte';
+  import { appState } from '#lib/state.svelte.js';
   import DiscardGuard from './DiscardGuard.svelte';
 
   let {
@@ -32,6 +33,10 @@
   } = $props();
 
   const off = $derived(!!primary.disabled || !!primary.busy);
+  // Off while the connection isn't live: the form's connection notice says why.
+  const describedBy = $derived(
+    primary.disabled && appState.connection !== 'live' ? 'connection-reason' : undefined,
+  );
 </script>
 
 <DiscardGuard {dirty} />
@@ -46,6 +51,7 @@
       class="primary in-header"
       disabled={off}
       aria-busy={primary.busy ? true : undefined}
+      aria-describedby={describedBy}
       onclick={primary.onclick}
     >
       {primary.label}
@@ -63,6 +69,7 @@
       class="primary"
       disabled={off}
       aria-busy={primary.busy ? true : undefined}
+      aria-describedby={describedBy}
       onclick={primary.onclick}
     >
       {primary.label}
