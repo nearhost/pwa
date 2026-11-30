@@ -574,8 +574,7 @@ test.describe('routes, presets and the registry', () => {
     await expect(found(page)).toContainText('The registry was slow to answer.');
     await expect(card).toBeHidden();
     expect(posts(api, '/v1/setup/registry').map((r) => r.body)).toEqual([{ answer: 'trust' }]);
-    // The first look was refused before the fake core saw it: this is the second.
-    expect(posts(api, '/v1/setup/detect')).toHaveLength(1);
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(2);
   });
 
   test('enables a suggested preset, shows its notes, and looks again', async ({ page }) => {
@@ -1369,6 +1368,30 @@ for (const size of sizes) {
         await expect(page.locator('[data-warning="setup.proposal-ended"]')).toContainText(
           "shop was saved, but the agent's proposal was no longer waiting.",
         );
+      });
+
+      test('a proposal from a removed server cannot be added, even by its link', async ({
+        page,
+      }) => {
+        const api = await fakeApi(page, proposed({ Origin: 'mini', Path: '/home/dev/api' }));
+        await page.goto('/add/project?proposal=a1');
+        const main = page.locator('main');
+        await expect(main).toContainText(
+          'mini is no longer in Nearhost, so this project can’t be added. Decline it to tell the agent.',
+        );
+        await expect(main.getByRole('textbox')).toHaveCount(0);
+        await main.getByRole('link', { name: 'Back to the request' }).click();
+        await expect(page).toHaveURL(/\/approve\/a1$/);
+        expect(posts(api, '/v1/setup/detect')).toEqual([]);
+      });
+
+      test('another folder typed after the proposal gets what detect found', async ({ page }) => {
+        await fakeApi(page, proposed());
+        await page.goto('/add/project?proposal=a1');
+        await expect(field(page, 'Name')).toHaveValue('shop');
+        await field(page, 'Folder').fill('~/Code/blog');
+        await field(page, 'Folder').press('Enter');
+        await expect(field(page, 'Name')).toHaveValue('blog');
       });
 
       test('a proposal that is not waiting when the form opens says so', async ({ page }) => {

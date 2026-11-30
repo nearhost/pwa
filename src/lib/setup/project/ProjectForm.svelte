@@ -109,6 +109,9 @@
       (!appState.state || !!appState.state.approvals?.some((a) => a.id === proposal.ID)),
   );
   // What the proposal filled in, which is not a change of the user's.
+  // Whether the proposal waited when the save was sent, so the banner doesn't change on the way out.
+  let sentWaiting: boolean | undefined = $state();
+  let seededWeb = $state(false);
   let seededName = $state('');
   let seededAlias = $state('');
 
@@ -205,6 +208,9 @@
     names.clear();
     if (!keepNotes) answerNotes = [];
     answerProblem = undefined;
+    // The proposal's name and web port belong to its own folder, not to another one typed since.
+    const seed = proposal && folders.expanded(t) === proposal.Path ? proposal : undefined;
+    const mine = detector.latest + 1;
     const found = await detector.detect(
       server,
       folders.expanded(t),
@@ -212,7 +218,7 @@
     );
     if (!found) {
       // It didn't come to an answer: the same folder is looked at again, on leaving the field too.
-      if (detected === key) detected = '';
+      if (detected === key && detector.latest === mine) detected = '';
       return;
     }
     approvals = found.needsApproval ?? [];
@@ -220,14 +226,14 @@
     rcChanged = false;
     // Editing keeps the project's own name and address; the first look keeps its saved routes too.
     if (mode === 'add') {
-      name = proposal?.Name || found.name;
+      name = seed?.Name || found.name;
       let given = found.alias || aliasFor(found.name);
       // The proposal's name replaces the folder's, and the address follows it, unless the
       // .nearhostrc gave an address of its own.
-      if (proposal?.Name && given === aliasFor(found.name)) given = aliasFor(name);
+      if (seed?.Name && given === aliasFor(found.name)) given = aliasFor(name);
       aliasText = fieldTextOf(given);
       aliasFollows = given === aliasFor(name);
-      if (proposal) {
+      if (seed) {
         seededName = name;
         seededAlias = aliasText;
         if (name !== found.name) names.change(name.trim(), aliasOf(aliasText));
@@ -236,7 +242,8 @@
     if (loading) return;
     redone = edited ? found.path : undefined;
     routes = structuredClone(found.routes ?? []);
-    if (proposal && proposal.Web > 0) routes = withProposedWeb(routes, proposal.Web);
+    seededWeb = !!seed && seed.Web > 0;
+    if (seed && seed.Web > 0) routes = withProposedWeb(routes, seed.Web);
     aside = {};
     editing = false;
     edited = false;
@@ -334,6 +341,7 @@
     if (saving || blocked || !draft) return;
     saving = true;
     problem = undefined;
+    sentWaiting = proposalWaits;
     const target = server;
     const keys = [...new Set([...approved, ...approveKeys(approvals)])];
     const body = {
@@ -380,6 +388,7 @@
       }
     } finally {
       saving = false;
+      if (!saved) sentWaiting = undefined;
     }
   }
 
@@ -452,7 +461,7 @@
     changed={rcChanged}
     problem={problemField === 'routes' ? problem : undefined}
     {routes}
-    seeded={!!proposal && proposal.Web > 0}
+    seeded={seededWeb}
     {aside}
     {editing}
     {redone}
@@ -497,7 +506,7 @@
   <form class="fields" onsubmit={(e) => e.preventDefault()} novalidate>
     {#if proposal}
       <p class="banner" role="status" data-proposal-banner>
-        {proposalWaits
+        {(sentWaiting ?? proposalWaits)
           ? 'An agent asked to add this. Nothing runs until you add it.'
           : 'The agent stopped waiting. You can still add the project.'}
       </p>
