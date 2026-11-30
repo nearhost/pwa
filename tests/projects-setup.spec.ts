@@ -206,10 +206,12 @@ test.describe('adding a project', () => {
     await expect(problem).toContainText('A project called shop already exists');
     await expect(field(page, 'Name')).toHaveAttribute('aria-invalid', 'true');
     await expect(primary(page)).toBeDisabled();
-    expect(posts(api, '/v1/setup/names').at(-1)?.body).toEqual({
-      name: 'shop',
-      alias: 'shop.test',
-    });
+    await expect
+      .poll(() => posts(api, '/v1/setup/names').at(-1)?.body)
+      .toEqual({
+        name: 'shop',
+        alias: 'shop.test',
+      });
     // An address typed in stays as it is.
     await field(page, 'Address').fill('my-shop');
     await field(page, 'Name').fill('shop2');
@@ -497,17 +499,17 @@ for (const size of sizes) {
         await expect(
           found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
         ).toHaveText([
-          'storefront.test:80',
+          // Port 80 has a host now, so the route left without one is the primary.
+          'storefront.test:8025',
           'blog.storefront.test:80',
-          'mail:8025',
           '5432, on leto only',
         ]);
 
         await primary(page, size.viewport.width).click();
         await expect(page).toHaveURL(/\/projects\/storefront$/);
         expect(routesOf(api)).toEqual([
-          { port: 80, role: 'web', label: 'web', hosts: ['blog.storefront.test'] },
           { port: 8025, role: 'web', label: 'mail', hosts: [] },
+          { port: 80, role: 'web', label: 'web', hosts: ['blog.storefront.test'] },
           { port: 5432, role: 'loopback', label: 'db', hosts: null },
           { port: 9000, role: 'ignore', hosts: null },
         ]);
@@ -817,5 +819,378 @@ test.describe('routes, presets and the registry', () => {
     await expect(page).toHaveURL(/\/projects\/storefront$/);
     expect(posts(api, '/v1/projects')).toHaveLength(2);
     expect((routesOf(api) as { hosts: string[] }[])[0].hosts).toEqual(['x.storefront.test']);
+  });
+});
+
+// Editing and removing a project: storefront (the routes of the preset, saved) and blog, on leto.
+const saved = (path = '/home/ecs/Code/storefront') => ({
+  name: 'storefront',
+  server: 'local',
+  path,
+  alias: 'storefront.test',
+  enabled: true,
+  routes: storefront.routes ?? [],
+});
+
+function editing(extra: Partial<SetupOptions> = {}, path?: string) {
+  return {
+    state: {
+      projects: { storefront: projectStatus(), blog: projectStatus() },
+      sites: {
+        storefront: {
+          routes: [{ host: 'storefront.test', port: 80, url: 'https://storefront.test' }],
+        },
+        blog: { routes: [{ host: 'blog.test', port: 3000, url: 'https://blog.test' }] },
+      },
+    },
+    setup: setup({
+      projects: [
+        saved(path),
+        {
+          name: 'blog',
+          server: 'local',
+          path: '/home/ecs/Code/blog',
+          alias: 'blog.test',
+          enabled: true,
+          routes: [{ port: 3000, role: 'web', label: 'web', hosts: [] }],
+        },
+      ],
+      ...extra,
+    }),
+  };
+}
+
+const puts = (api: FakeApi) => api.requests.filter((r) => r.method === 'PUT');
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`edit a project, ${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+      const width = size.viewport.width;
+
+      test('renames a project with a new address, and opens it under the new name', async ({
+        page,
+      }) => {
+        const api = await fakeApi(page, editing());
+        await page.goto('/projects/storefront/edit');
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit storefront');
+        // The machine is shown, not chosen.
+        await expect(page.getByRole('radiogroup', { name: 'Machine' })).toHaveCount(0);
+        await expect(page.locator('main')).toContainText('leto');
+        await expect(field(page, 'Folder')).toHaveValue('/home/ecs/Code/storefront');
+        await expect(field(page, 'Name')).toHaveValue('storefront');
+        await expect(field(page, 'Address')).toHaveValue('storefront');
+        await expect(
+          found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
+        ).toHaveText(['storefront.test:80', 'mail.storefront.test:8025', '5432, on leto only']);
+        // The folder is looked at once, for what it asks for and advises, with the project's name.
+        await expect(found(page)).toContainText('laravel/sail, from the preset');
+        expect(posts(api, '/v1/setup/detect').map((r) => r.body)).toEqual([
+          { server: 'local', path: '/home/ecs/Code/storefront', project: 'storefront' },
+        ]);
+        await expect(found(page)).not.toContainText('The routes were worked out again');
+
+        const save = primary(page, width);
+        await expect(save).toHaveText('Save');
+        await expect(save).toBeEnabled();
+        await field(page, 'Name').fill('shop');
+        await field(page, 'Address').fill('store');
+        await expect(save).toBeEnabled();
+        await expect
+          .poll(() => posts(api, '/v1/setup/names').at(-1)?.body)
+          .toEqual({
+            name: 'shop',
+            alias: 'store.test',
+            project: 'storefront',
+          });
+        await save.click();
+        await expect(page).toHaveURL(/\/projects\/shop$/);
+        expect(puts(api).map((r) => [r.path, r.body])).toEqual([
+          [
+            '/api/v1/projects/storefront',
+            {
+              name: 'shop',
+              server: 'local',
+              path: '/home/ecs/Code/storefront',
+              alias: 'store.test',
+              enabled: true,
+              routes: storefront.routes,
+              approve: [],
+            },
+          ],
+        ]);
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('shop');
+      });
+
+      test('removes a project after the dialog, and goes to the overview', async ({ page }) => {
+        const api = await fakeApi(page, editing());
+        await page.goto('/projects/storefront/edit');
+        const remove = page.getByRole('button', { name: 'Remove storefront' });
+        await expect(remove).toBeEnabled();
+        await remove.click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog).toContainText('Remove storefront?');
+        await expect(dialog).toContainText(
+          'Nearhost stops serving it and forgets its routes. The folder is left as it is.',
+        );
+        await dialog.getByRole('button', { name: 'Keep it' }).click();
+        await expect(dialog).toBeHidden();
+        expect(api.requests.some((r) => r.method === 'DELETE')).toBe(false);
+        await remove.click();
+        await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+        await expect(page).toHaveURL(/\/$/);
+        expect(api.requests.filter((r) => r.method === 'DELETE').map((r) => r.path)).toEqual([
+          '/api/v1/projects/storefront',
+        ]);
+        expect(api.setup.projects.map((p) => p.name)).toEqual(['blog']);
+      });
+    });
+  }
+}
+
+test.describe('edit a project', () => {
+  test.use({ viewport: sizes[0].viewport });
+
+  test('changing the folder looks at the new one and takes its routes', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.goto('/projects/storefront/edit');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await field(page, 'Folder').fill('~/Code/blog');
+    await field(page, 'Folder').press('Enter');
+    await expect(found(page)).toContainText('No preset matched');
+    await expect(
+      found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
+    ).toHaveText(['storefront.test:3000']);
+    expect(posts(api, '/v1/setup/detect').map((r) => r.body)).toEqual([
+      { server: 'local', path: '/home/ecs/Code/storefront', project: 'storefront' },
+      { server: 'local', path: '~/Code/blog', project: 'storefront' },
+    ]);
+    // The name and address stay the project's own.
+    await expect(field(page, 'Name')).toHaveValue('storefront');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    expect(puts(api)[0].body).toMatchObject({
+      name: 'storefront',
+      path: '/home/ecs/Code/blog',
+      alias: 'storefront.test',
+      routes: [{ port: 3000, role: 'web', hosts: [] }],
+    });
+  });
+
+  test('a saved folder outside the home folder stays editable', async ({ page }) => {
+    const api = await fakeApi(page, editing({}, '/srv/storefront'));
+    await page.goto('/projects/storefront/edit');
+    await expect(field(page, 'Folder')).toHaveValue('/srv/storefront');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await expect(page.locator('#project-folder-problem')).toHaveCount(0);
+    expect(posts(api, '/v1/setup/detect').map((r) => r.body)).toEqual([
+      { server: 'local', path: '/srv/storefront', project: 'storefront' },
+    ]);
+    await field(page, 'Name').fill('shop');
+    await expect(primary(page)).toBeEnabled();
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/shop$/);
+    expect(puts(api)[0].body).toMatchObject({ path: '/srv/storefront' });
+  });
+
+  test('a second approval on save is shown, and saved on the next tap', async ({ page }) => {
+    let reads = 0;
+    const item = (n: number) => ({
+      key: `loopback:${n}`,
+      kind: 'loopback' as const,
+      port: n,
+      text: `Forward port ${n} to this machine.`,
+    });
+    const api = await fakeApi(
+      page,
+      editing({
+        draft: () => ({
+          ...storefront,
+          needsApproval: reads++ === 0 ? [item(5432)] : [item(5432), item(6379)],
+        }),
+      }),
+    );
+    await page.goto('/projects/storefront/edit');
+    const asks = found(page).locator('[data-approvals]');
+    await expect(asks).toContainText('Forward port 5432 to this machine.');
+    await expect(asks).toContainText('Saving storefront approves these.');
+    await primary(page).click();
+    await expect(asks).toContainText('The .nearhostrc changed. Check what it asks for now.');
+    await expect(asks).toContainText('Forward port 6379 to this machine.');
+    await page.waitForTimeout(300);
+    expect(puts(api)).toHaveLength(1);
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    expect(puts(api)[1].body).toMatchObject({ approve: ['loopback:5432', 'loopback:6379'] });
+  });
+
+  test('an unknown project is not found', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/projects/nosuch/edit');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Page not found');
+    await expect(page.getByRole('link', { name: 'Go to the overview' })).toBeVisible();
+  });
+
+  test('a failed read can be tried again', async ({ page }) => {
+    await fakeApi(page, editing());
+    let calls = 0;
+    await page.route('**/api/v1/setup/projects/storefront', async (route) => {
+      if (calls++ > 0) return route.fallback();
+      return route.fulfill({
+        status: 500,
+        contentType: 'application/problem+json',
+        body: JSON.stringify({ error: 'Broke', title: 'Broke', status: 500, code: 'x' }),
+      });
+    });
+    await page.goto('/projects/storefront/edit');
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit storefront');
+  });
+
+  test('a rename whose answer is lost but landed opens the project', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.route('**/api/v1/projects/storefront', async (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      api.setup.projects[0].name = 'shop';
+      api.state.projects = { shop: projectStatus(), blog: projectStatus() };
+      api.state.sites = { shop: { routes: [] }, blog: { routes: [] } };
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/projects/storefront/edit');
+    await field(page, 'Name').fill('shop');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/shop$/);
+  });
+
+  test('a removal whose answer is lost but landed goes to the overview', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.route('**/api/v1/projects/storefront', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback();
+      api.setup.projects.shift();
+      api.state.sites = { blog: { routes: [] } };
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/projects/storefront/edit');
+    await page.getByRole('button', { name: 'Remove storefront' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page).toHaveURL(/\/$/);
+  });
+
+  test('a rate-limited removal says when to try again, and waits', async ({ page }) => {
+    await fakeApi(
+      page,
+      editing({
+        overrides: {
+          'DELETE /api/v1/projects/storefront': () => ({
+            status: 429,
+            headers: { 'Retry-After': '2' },
+            body: {
+              error: 'Too many',
+              title: 'Too many requests from this device',
+              status: 429,
+              code: 'setup.rate-limited',
+            },
+          }),
+        },
+      }),
+    );
+    await page.goto('/projects/storefront/edit');
+    await page.getByRole('button', { name: 'Remove storefront' }).click();
+    const dialog = page.getByRole('dialog');
+    const confirm = dialog.getByRole('button', { name: 'Remove', exact: true });
+    await confirm.click();
+    await expect(dialog).toContainText(/Try again in 0:0[12]\./);
+    await expect(confirm).toBeDisabled();
+    await expect(confirm).toBeEnabled({ timeout: 5000 });
+  });
+
+  test('saving and removing wait for the connection, and say why', async ({ page }) => {
+    const api = await fakeApi(page, { ...editing(), open: false });
+    await page.goto('/projects/storefront/edit');
+    await expect(page.locator('#connection-reason')).toContainText('Connecting to leto.');
+    await expect(primary(page)).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Remove storefront' })).toBeDisabled();
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(0);
+  });
+
+  test('Cancel asks first once something is changed', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/projects/storefront/edit');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await page.goto('/projects/storefront/edit');
+    await field(page, 'Name').fill('shop');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Discard this?');
+  });
+
+  test('the preview page has an Edit action', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/projects/storefront');
+    const edit = page.getByRole('link', { name: 'Edit', exact: true });
+    await expect(edit).toHaveAttribute('href', '/projects/storefront/edit');
+    const box = (await edit.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await edit.click();
+    await expect(page).toHaveURL(/\/projects\/storefront\/edit$/);
+  });
+
+  test('the last host of a web route is kept while another web route has none', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, editing());
+    await page.goto('/projects/storefront/edit');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    await editor(page).getByRole('button', { name: 'Remove mail.storefront.test' }).click();
+    await expect(editor(page)).toContainText('Only one web route can go without names.');
+    await expect(editor(page).getByText('mail.storefront.test')).toBeVisible();
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    expect(JSON.stringify(puts(api)[0].body)).toContain('mail.storefront.test');
+  });
+
+  test('a host that is already used is refused with its text kept', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/projects/storefront/edit');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    const add = editor(page).getByLabel('Add a host, port 8025');
+    await add.fill('MAIL.storefront.test');
+    await add.press('Enter');
+    await expect(editor(page)).toContainText('Already used.');
+    await expect(add).toHaveValue('MAIL.storefront.test');
+    await add.fill('storefront.test');
+    await expect(editor(page)).not.toContainText('Already used.');
+    await add.press('Enter');
+    await expect(editor(page)).toContainText('Already used.');
+    await expect(add).toHaveValue('storefront.test');
+    await add.fill('blog.storefront.test');
+    await add.press('Enter');
+    await expect(add).toHaveValue('');
+    await expect(editor(page).getByText('blog.storefront.test')).toBeVisible();
+  });
+
+  test('what is typed to add a host stays with its route when routes reorder', async ({ page }) => {
+    const two = [
+      { port: 80, role: 'web' as const, label: 'web', hosts: ['shop.test'] },
+      { port: 8025, role: 'web' as const, label: 'mail', hosts: ['mail.shop.test'] },
+    ];
+    await fakeApi(page, {
+      ...editing(),
+      setup: setup({
+        projects: [{ ...saved(), alias: 'main.test', routes: two }],
+        draft: () => ({ alias: 'main.test', routes: two }),
+      }),
+    });
+    await page.goto('/projects/storefront/edit');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    await editor(page).getByLabel('Add a host, port 8025').fill('typed.shop.test');
+    // Taking its last host makes port 8025 the primary: it moves first.
+    await editor(page).getByRole('button', { name: 'Remove mail.shop.test' }).click();
+    await expect(editor(page).getByLabel('Add a host, port 8025')).toHaveValue('typed.shop.test');
+    await expect(editor(page).getByLabel('Add a host, port 80', { exact: true })).toHaveValue('');
   });
 });

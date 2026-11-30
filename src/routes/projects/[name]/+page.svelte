@@ -65,6 +65,7 @@
           <Icon name="reload" size={20} stroke={2} />
         </button>
       {/if}
+      <a class="edit" href={resolve('/projects/[name]/edit', { name })}>Edit</a>
       {#if address}
         <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a project's own address, not the app's -->
         <a class="open" href={address} target="_blank" rel="noopener">
@@ -246,6 +247,30 @@
   .icon-button:focus-visible,
   .open:focus-visible,
   .text-link:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
+  }
+
+  .edit {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: 44px;
+    padding: 0 16px;
+    border-radius: var(--nh-radius-m);
+    border: 1px solid var(--nh-line);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font-weight: 600;
+    text-decoration: none;
+    transition: transform 150ms ease-out;
+  }
+
+  .edit:active {
+    transform: scale(0.96);
+  }
+
+  .edit:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;
   }
@@ -459,6 +484,11 @@
     .controls > :global(.select) {
       flex: 1;
       min-width: 0;
+    }
+
+    .edit {
+      padding: 0 12px;
+      font-size: 14px;
     }
 
     .open {

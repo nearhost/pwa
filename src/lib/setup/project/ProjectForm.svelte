@@ -14,6 +14,7 @@
   import { addressDomain } from '#lib/overview/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
+  import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
   import Segmented from '#lib/ui/Segmented.svelte';
   import ProblemNotice from '../ProblemNotice.svelte';
   import SetupPage from '../SetupPage.svelte';
@@ -32,9 +33,11 @@
     aliasFor,
     aliasOf,
     approveKeys,
+    editLanded,
     fieldTextOf,
     hasWeb,
     landed,
+    removedFrom,
   } from './model.js';
 
   let {
@@ -68,6 +71,7 @@
     names.clear();
     saveWait.stop();
     setupWait.stop();
+    removeWait.stop();
   });
 
   let name = $state(untrack(() => initial?.name ?? ''));
@@ -93,7 +97,9 @@
 
   // The routes the project is added with: each detect's, until they are edited. A new detect
   // replaces them, and says so when they had been edited.
-  let routes: SetupRoute[] = $state(untrack(() => structuredClone(initial?.routes ?? [])));
+  let routes: SetupRoute[] = $state(
+    untrack(() => structuredClone($state.snapshot(initial?.routes ?? []))),
+  );
   let aside: Aside = $state({});
   let editing = $state(false);
   let edited = false;
@@ -106,6 +112,7 @@
   let answerNotes: string[] = $state([]);
   let answerGeneration = 0;
   const setupWait = new Wait();
+  const removeWait = new Wait();
 
   const draft = $derived(detector.draft);
   const trimmedName = $derived(name.trim());
@@ -120,6 +127,7 @@
     !saved &&
       (folders.text !== (initial?.path ?? '') ||
         name !== (initial?.name ?? '') ||
+        (mode === 'edit' && (aliasText !== fieldTextOf(initial?.alias ?? '') || edited)) ||
         (mode === 'add' && server !== (chosen ?? 'local'))),
   );
 
@@ -156,7 +164,7 @@
     setupWait.stop();
   }
 
-  async function detect(text: string, force: boolean, keepNotes = false) {
+  async function detect(text: string, force: boolean, keepNotes = false, loading = false) {
     const t = text.trim();
     const key = `${server}\n${t}`;
     if (!t || !live || detector.wait.active || (!force && key === detected)) return;
@@ -171,13 +179,17 @@
       mode === 'edit' ? initial?.name : undefined,
     );
     if (!found) return;
-    name = found.name;
-    const given = found.alias || aliasFor(found.name);
-    aliasText = fieldTextOf(given);
-    aliasFollows = given === aliasFor(found.name);
     approvals = found.needsApproval ?? [];
     approved = [];
     rcChanged = false;
+    // Editing keeps the project's own name and address; the first look keeps its saved routes too.
+    if (mode === 'add') {
+      name = found.name;
+      const given = found.alias || aliasFor(found.name);
+      aliasText = fieldTextOf(given);
+      aliasFollows = given === aliasFor(found.name);
+    }
+    if (loading) return;
     redone = edited ? found.path : undefined;
     routes = structuredClone(found.routes ?? []);
     aside = {};
@@ -230,6 +242,14 @@
       return result?.notes ?? [];
     });
 
+  // Editing looks at the saved folder once, for what it asks for and advises, once the core answers.
+  let looked = false;
+  $effect(() => {
+    if (mode !== 'edit' || !initial || looked || !live) return;
+    looked = true;
+    untrack(() => detect(initial.path, true, false, true));
+  });
+
   function folderTyped() {
     if (!detector.busy && !detector.wait.active) detector.problem = undefined;
     if (problemField === 'path') problem = undefined;
@@ -270,14 +290,21 @@
       server: target,
       path: draft.path,
       alias,
-      enabled: true,
+      enabled: initial?.enabled ?? true,
       routes,
       approve: keys,
     };
     try {
+      const from = initial?.name;
       const { saved: answer } = await saveOnce(
-        () => apiClient().send('POST', '/v1/projects', body),
-        (state) => landed(state, body.name, target),
+        () =>
+          from !== undefined
+            ? apiClient().send('PUT', '/v1/projects/{name}', body, { name: from })
+            : apiClient().send('POST', '/v1/projects', body),
+        (state) =>
+          from !== undefined
+            ? editLanded(state, body.name, from, target)
+            : landed(state, body.name, target),
       );
       saved = true;
       const warnings = answer === 'landed' ? [] : (answer.warnings ?? []);
@@ -300,6 +327,43 @@
       }
     } finally {
       saving = false;
+    }
+  }
+
+  // Removing the project, in edit mode.
+  let removing = $state(false);
+  let removeBusy = $state(false);
+  let removeError = $state('');
+  let removeButton: HTMLButtonElement | undefined = $state();
+  const removeReason = $derived(
+    !live
+      ? `Can't reach ${machine} right now, so nothing can be removed.`
+      : removeWait.active
+        ? `Try again in ${countdown(removeWait.left)}.`
+        : '',
+  );
+
+  async function remove() {
+    if (!initial || removeBusy || !live || removeWait.active) return;
+    removeBusy = true;
+    removeError = '';
+    const target = initial.name;
+    try {
+      await saveOnce(
+        () => apiClient().send('DELETE', '/v1/projects/{name}', undefined, { name: target }),
+        (state) => removedFrom(state, target),
+      );
+      saved = true;
+      removing = false;
+      await goto(resolve('/'));
+    } catch (error) {
+      const p = problemOf(error);
+      removeError = [p.title, p.detail].filter(Boolean).join(': ');
+      if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+        removeWait.start(error.retryAfter);
+      }
+    } finally {
+      removeBusy = false;
     }
   }
 
@@ -330,6 +394,7 @@
     {machine}
     home={folders.home}
     {approvals}
+    verb={mode === 'edit' ? 'Saving' : 'Adding'}
     changed={rcChanged}
     problem={problemField === 'routes' ? problem : undefined}
     {routes}
@@ -382,7 +447,12 @@
       {@render wait(saveWait.left)}
     {/if}
 
-    {#if mode === 'add'}
+    {#if mode === 'edit'}
+      <div class="machine">
+        <p class="label">Machine</p>
+        <p class="where">{server === 'local' ? machine : server}</p>
+      </div>
+    {:else}
       <div class="machine">
         <p class="label" id="machine-label">Machine</p>
         <div class="machines">
@@ -404,7 +474,6 @@
       machine={server === 'local' ? machine : server}
       problem={problemField === 'path' ? problem : detector.problem}
       waitLeft={problemField === 'path' ? saveWait.left : detector.wait.left}
-      disabled={mode === 'edit'}
       describedby={live ? undefined : 'connection-reason'}
       ontype={folderTyped}
       ondetect={detect}
@@ -466,8 +535,46 @@
         {/if}
       </div>
     </div>
+
+    {#if mode === 'edit' && initial}
+      <div class="remove">
+        <button
+          type="button"
+          class="danger"
+          bind:this={removeButton}
+          disabled={!live}
+          aria-describedby={live ? undefined : 'connection-reason'}
+          onclick={() => {
+            removeError = '';
+            removing = true;
+          }}
+        >
+          Remove {initial.name}
+        </button>
+      </div>
+    {/if}
   </form>
 </SetupPage>
+
+{#if mode === 'edit' && initial}
+  <ConfirmDialog
+    open={removing}
+    title={`Remove ${initial.name}?`}
+    confirmLabel="Remove"
+    busyLabel="Removing…"
+    cancelLabel="Keep it"
+    busy={removeBusy}
+    error={[removeError, removeReason].filter(Boolean).join(' ')}
+    confirmDisabled={!live || removeWait.active}
+    onconfirm={remove}
+    oncancel={() => {
+      removing = false;
+      removeButton?.focus();
+    }}
+  >
+    Nearhost stops serving it and forgets its routes. The folder is left as it is.
+  </ConfirmDialog>
+{/if}
 
 <style>
   .fields {
@@ -492,6 +599,46 @@
   .machines :global(.segmented) {
     flex: 1;
     flex-wrap: wrap;
+  }
+
+  .where {
+    margin: 0;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
+
+  .remove {
+    margin-top: 12px;
+    padding-top: 18px;
+    border-top: 1px solid var(--nh-line);
+  }
+
+  .danger {
+    min-height: 44px;
+    padding: 0 18px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--pwa-failed);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 150ms ease-out;
+  }
+
+  .danger:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .danger:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .danger:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .label,
