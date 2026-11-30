@@ -27,7 +27,7 @@
   import SetupPage from '../SetupPage.svelte';
   import { fieldOf, problemOf } from '../problems.js';
   import { reveal } from '../reveal.js';
-  import { isLost, landedAfterLoss, saveOnce, until } from '../save.js';
+  import { Unconfirmed, landedAfterLoss, saveOnce, until, untilLive } from '../save.js';
   import { Wait, countdown } from '../wait.svelte.js';
   import { DraftState, NamesCheck } from './draft.svelte.js';
   import { FolderList } from './folders.svelte.js';
@@ -85,7 +85,10 @@
   const folders = new FolderList(() => server);
   const detector = new DraftState();
   const names = new NamesCheck();
+  // Called off when the form goes: a save still waiting then never moves the user on.
+  const gone = new AbortController();
   onDestroy(() => {
+    gone.abort();
     folders.close();
     detector.wait.stop();
     names.clear();
@@ -136,7 +139,8 @@
   // Whether the name or address was typed since the last look started: its answer keeps them.
   let typedName = false;
   let typedAlias = false;
-  // The last save's answer was lost: a refusal of the next that finds it in place is the save.
+  // The last save may have happened (its answer was lost and the state couldn't be read): a
+  // refusal of the next that finds it in place is the save.
   let lost = false;
   let saving = $state(false);
   let saved = $state(false);
@@ -421,11 +425,15 @@
             ? apiClient().send('PUT', '/v1/projects/{name}', body, { name: from })
             : apiClient().send('POST', '/v1/projects', body),
         inPlace,
+        apiClient(),
+        () => untilLive(gone.signal),
       );
       if (answer !== 'landed') warnings = answer.warnings ?? [];
     } catch (error) {
-      if (!landedAfterLoss(error, lost, inPlace)) {
-        lost = isLost(error);
+      const found = await landedAfterLoss(error, lost, inPlace, gone.signal);
+      if (gone.signal.aborted) return;
+      if (!found) {
+        lost = error instanceof Unconfirmed;
         failed(error, keys);
         saving = false;
         sentWaiting = undefined;
@@ -435,7 +443,8 @@
     saved = true;
     // The project's page reads the state the save changed: wait a little for it, and else the
     // page says the project is starting rather than that there is none.
-    const there = await until(() => !!appState.state?.sites?.[body.name], 3000);
+    const there = await until(() => !!appState.state?.sites?.[body.name], 3000, gone.signal);
+    if (gone.signal.aborted) return;
     saving = false;
     await goto(resolve('/projects/[name]', { name: body.name }), {
       replaceState: true,
@@ -497,7 +506,10 @@
       await saveOnce(
         () => apiClient().send('DELETE', '/v1/projects/{name}', undefined, { name: target }),
         (state) => removedFrom(state, target, knew),
+        apiClient(),
+        () => untilLive(gone.signal),
       );
+      if (gone.signal.aborted) return;
       saved = true;
       removing = false;
       await goto(resolve('/'), { replaceState: true });

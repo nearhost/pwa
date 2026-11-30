@@ -17,7 +17,7 @@
   import SetupPage from '../SetupPage.svelte';
   import { fieldOf, problemOf } from '../problems.js';
   import { reveal } from '../reveal.js';
-  import { isLost, landedAfterLoss, saveOnce, until } from '../save.js';
+  import { Unconfirmed, landedAfterLoss, saveOnce, until, untilLive } from '../save.js';
   import { splitSSHHost, sshHostOf } from '../ssh-host.js';
   import { Wait, countdown } from '../wait.svelte.js';
   import ConnectAside from './ConnectAside.svelte';
@@ -58,7 +58,10 @@
   const connection = new Connection();
   const saveWait = new Wait();
   const removeWait = new Wait();
+  // Called off when the form goes: a save still waiting then never moves the user on.
+  const gone = new AbortController();
   onDestroy(() => {
+    gone.abort();
     connection.reset();
     saveWait.stop();
     removeWait.stop();
@@ -99,7 +102,8 @@
   let saving = $state(false);
   let saved = $state(false);
   let problem: Problem | undefined = $state();
-  // The last save's answer was lost: a refusal of the next that finds it in place is the save.
+  // The last save may have happened (its answer was lost and the state couldn't be read): a
+  // refusal of the next that finds it in place is the save.
   let lost = false;
   const waitLeft = $derived(saveWait.left);
   // Connect waits out a 429 of the steps it runs.
@@ -165,10 +169,14 @@
             ? apiClient().send('PUT', '/v1/servers/{name}', body, { name: from })
             : apiClient().send('POST', '/v1/servers', body),
         inPlace,
+        apiClient(),
+        () => untilLive(gone.signal),
       );
     } catch (error) {
-      if (!landedAfterLoss(error, lost, inPlace)) {
-        lost = isLost(error);
+      const found = await landedAfterLoss(error, lost, inPlace, gone.signal);
+      if (gone.signal.aborted) return;
+      if (!found) {
+        lost = error instanceof Unconfirmed;
         problem = problemOf(error);
         if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
           saveWait.start(error.retryAfter);
@@ -181,7 +189,10 @@
     saved = true;
     const to = afterAdd(body.name, page.url.searchParams.get('then'));
     // The overview finds the server in the state the save changed: wait a little for it.
-    if (to.path === '/') await until(() => !!appState.state?.servers?.[body.name], 3000);
+    if (to.path === '/') {
+      await until(() => !!appState.state?.servers?.[body.name], 3000, gone.signal);
+    }
+    if (gone.signal.aborted) return;
     saving = false;
     const href = to.path === '/' ? resolve('/') + to.hash : resolve('/add/project') + to.search;
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment or a query
@@ -214,7 +225,10 @@
       await saveOnce(
         () => apiClient().send('DELETE', '/v1/servers/{name}', undefined, { name: target }),
         (state) => !state.servers?.[target],
+        apiClient(),
+        () => untilLive(gone.signal),
       );
+      if (gone.signal.aborted) return;
       saved = true;
       removing = false;
       await goto(resolve('/'), { replaceState: true });

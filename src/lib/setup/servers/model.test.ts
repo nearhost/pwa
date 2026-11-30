@@ -83,6 +83,9 @@ describe('makesKeyAt', () => {
     expect(makesKeyAt('~/.ssh/id_ed25519')).toBe(true);
     expect(makesKeyAt('/home/ecs/.ssh/id_rsa')).toBe(false);
     expect(makesKeyAt('')).toBe(false);
+    expect(makesKeyAt('C:\\Users\\ecs\\.ssh\\id_ed25519')).toBe(true);
+    expect(makesKeyAt('c:\\Users\\ecs\\.SSH\\id_ed25519')).toBe(true);
+    expect(makesKeyAt('C:\\Users\\ecs\\.ssh\\id_rsa')).toBe(false);
     expect(makesKeyAt('/home/ecs/.ssh/id_ed25519', '/Users/ecs/.ssh/id_ed25519')).toBe(false);
     expect(makesKeyAt('/Users/ecs/.ssh/id_ed25519', '/Users/ecs/.ssh/id_ed25519')).toBe(true);
   });

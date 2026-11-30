@@ -16,12 +16,14 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): 'iPad' | 'p
 
 /**
  * Whether path is where POST /v1/setup/key makes a key (~/.ssh/id_ed25519): the path
- * GET /v1/setup/key gave when one is known, else that file in any home folder.
+ * GET /v1/setup/key gave when one is known, else that file in any home folder (on Windows too).
  */
 export function makesKeyAt(path: string, known?: string): boolean {
   if (!path) return false;
   if (known) return path === known;
-  return path === '~/.ssh/id_ed25519' || path.endsWith('/.ssh/id_ed25519');
+  // Windows writes it with backslashes, and its drive letter in either case.
+  const p = path.replace(/\\/g, '/').toLowerCase();
+  return p === '~/.ssh/id_ed25519' || p.endsWith('/.ssh/id_ed25519');
 }
 
 /** A host key's type as ssh shows it beside a fingerprint: ssh-ed25519 is ED25519. */

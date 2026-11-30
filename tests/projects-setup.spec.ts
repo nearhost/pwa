@@ -1663,6 +1663,42 @@ test.describe('the whole-branch review fixes', () => {
     await expect(page.locator('#project-problem')).toHaveCount(0);
   });
 
+  test('a lost add that lands after the user left the form never moves them', async ({ page }) => {
+    const api = await fakeApi(page, { setup: setup() });
+    let down = false;
+    await page.route('**/api/v1/state', (route) =>
+      down ? route.abort('connectionreset') : route.fallback(),
+    );
+    await page.route('**/api/v1/projects', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      api.setup.projects.push(saved());
+      api.state.projects = { storefront: projectStatus() };
+      api.state.sites = { storefront: { routes: [] } };
+      api.state.seq++;
+      down = true;
+      await api.drop();
+      return route.abort('connectionreset');
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page.locator('[data-connection]')).toHaveText("Can't reach leto");
+    // The save waits for the connection; the user leaves meanwhile.
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    const entries = await page.evaluate(() => history.length);
+    const reads = () => api.requests.filter((r) => r.path === '/api/v1/state').length;
+    const before = reads();
+    down = false;
+    await expect.poll(reads, { timeout: 15_000 }).toBeGreaterThan(before);
+    await expect(page.locator('[data-connection]')).not.toHaveText("Can't reach leto");
+    await page.waitForTimeout(1500);
+    await expect(page).toHaveURL(/\/$/);
+    expect(await page.evaluate(() => history.length)).toBe(entries);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
+  });
+
   test('after a lost add, the next tap refused as taken is the add found in place', async ({
     page,
   }) => {
