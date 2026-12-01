@@ -1,6 +1,7 @@
 import { expect, test, type Page } from './test.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { checkoutPlan, trees } from './fixtures.js';
+import { session as makeSession } from '../src/lib/api/testing.js';
 
 // The overview's "Opened" list: what the core opened for the person when it opens nothing in a
 // browser of its own.
@@ -127,4 +128,28 @@ test('no banner on the reader of that same document', async ({ page }) => {
   await openSecond(api);
   await page.waitForTimeout(300);
   await expect(banner(page)).toHaveCount(0);
+});
+
+test('an arrival before the session is known is shown once it says the core opens no links', async ({
+  page,
+}) => {
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: false },
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  api.on('GET /api/v1/session', async () => {
+    await gate;
+    return { body: makeSession({ opensLinks: false }) };
+  });
+  await page.goto('/');
+  await api.open();
+  await expect.poll(() => api.requests.some((r) => r.path === '/api/v1/state')).toBe(true);
+  await page.waitForTimeout(200);
+  await openSecond(api);
+  await page.waitForTimeout(300);
+  await expect(banner(page)).toHaveCount(0);
+  release();
+  await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
 });

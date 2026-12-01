@@ -21,7 +21,13 @@
     const state = appState.state;
     if (!state) return;
     const found = arrivals.see(openedEntries(state, machine, dismissedAt));
-    if (found && opensLinks === false && document.visibilityState === 'visible') arrival = found;
+    // An arrival before the session says whether the core opens links is held, not lost.
+    if (found && document.visibilityState === 'visible') arrival = found;
+  });
+
+  // A core that opens links itself has no use for the banner: drop what was held.
+  $effect(() => {
+    if (opensLinks === true) arrival = undefined;
   });
 
   // On the reader of that same document, the banner has nothing to say.
