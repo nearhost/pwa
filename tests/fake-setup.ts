@@ -42,6 +42,8 @@ export interface SetupOptions {
   sshHosts?: SSHHost[];
   /** The core machine's home folder (default /home/ecs). */
   home?: string;
+  /** Each server's home folder, by name, which its home listing answers with (default `~`). */
+  homes?: Record<string, string>;
   /**
    * The folders in each folder, by server (`local` for the core's machine) and then by absolute
    * path. A folder not listed is not there (404).
@@ -112,6 +114,17 @@ export function createSetup(opts: SetupOptions, api: Api) {
           exists: true,
           ...opts.key,
         };
+
+  // A folder as the core reads it: '' and ~ are home, ~/x under it.
+  const homeOf = (server: string) => (server === 'local' ? home : (opts.homes?.[server] ?? '~'));
+  const folderOf = (server: string, path: string) => {
+    const h = homeOf(server);
+    if (path === '' || path === '~') return h;
+    return path.startsWith('~/') ? h + path.slice(1) : path;
+  };
+  // On the core's machine only folders in the home folder can be listed or added.
+  const outsideHome = (server: string, at: string) =>
+    server === 'local' && at !== home && !at.startsWith(home + '/');
 
   const sshHostOfServer = (name: string) => fake.servers.find((s) => s.name === name)?.sshHost;
   const hostKey = (sshHost: string): HostKey => {
@@ -191,11 +204,16 @@ export function createSetup(opts: SetupOptions, api: Api) {
         p.name,
         {
           ...(p.server !== 'local' ? { server: p.server } : {}),
-          routes: (p.routes ?? []).map((r) => ({
-            host: `${p.name}.test`,
-            port: r.port,
-            url: `https://${p.name}.test`,
-          })),
+          // One per web route, as the core's: the primary at the alias, the others at a host each.
+          routes: (p.routes ?? [])
+            .filter((r) => r.role === 'web')
+            .map((r, i) => {
+              const host =
+                i === 0
+                  ? p.alias || `${p.name}.test`
+                  : (r.hosts?.[0] ?? `${r.label || r.port}.${p.name}.test`);
+              return { host, port: r.port, url: `https://${host}` };
+            }),
         },
       ]),
     );
@@ -385,7 +403,7 @@ export function createSetup(opts: SetupOptions, api: Api) {
         return { status: 201, body: key };
       case route === 'GET /v1/setup/folders': {
         const server = url.searchParams.get('server') ?? '';
-        const path = url.searchParams.get('path') || (server === 'local' ? home : '~');
+        const path = url.searchParams.get('path') ?? '';
         if (server !== 'local') {
           const sshHost = sshHostOfServer(server);
           if (!sshHost) return problem(404, 'control.not-found', `There is no server ${server}`);
@@ -393,15 +411,16 @@ export function createSetup(opts: SetupOptions, api: Api) {
           if (refused) return refused;
         }
         const tree = opts.folders?.[server] ?? {};
-        const at = server === 'local' && path === '~' ? home : path;
-        if (server === 'local' && at !== home && !at.startsWith(home + '/')) {
+        const at = folderOf(server, path);
+        if (outsideHome(server, at)) {
           return problem(
             403,
             'setup.folder-outside-home',
             'That folder is outside your home folder',
           );
         }
-        const folders = tree[at] ?? (server !== 'local' && path === '~' ? tree[''] : undefined);
+        const atHome = path === '' || path === '~';
+        const folders = tree[at] ?? (server !== 'local' && atHome ? tree[''] : undefined);
         if (!folders) return problem(404, 'control.not-found', `There is no folder ${at}`);
         const parent = at.slice(0, at.lastIndexOf('/')) || '/';
         return {
@@ -420,7 +439,15 @@ export function createSetup(opts: SetupOptions, api: Api) {
           const refused = sshHost ? login(sshHost) : undefined;
           if (refused) return refused;
         }
-        return { body: detectDraft(server, String(body.path)) };
+        const at = folderOf(server, String(body.path));
+        if (outsideHome(server, at)) {
+          return problem(
+            403,
+            'setup.folder-outside-home',
+            'That folder is outside your home folder',
+          );
+        }
+        return { body: detectDraft(server, at) };
       }
       case route === 'POST /v1/setup/names': {
         const editing = body.project ? String(body.project) : undefined;

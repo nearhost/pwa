@@ -141,12 +141,15 @@ for (const size of sizes) {
           'Nothing is served on leto yet',
         );
         await expect(main).toContainText('/nearhost add');
-        await expect(main.getByRole('button', { name: /Add project/ })).toBeDisabled();
+        await expect(main.getByRole('link', { name: 'Add project' })).toHaveAttribute(
+          'href',
+          '/add/project',
+        );
         await expect(main.getByRole('link', { name: 'Add a server' })).toHaveAttribute(
           'href',
           '/add/server',
         );
-        await expect(main.getByText('Coming soon').first()).toBeVisible();
+        await expect(main.getByText(/coming soon/i)).toHaveCount(0);
       });
 
       test('a project changing state elsewhere shows on its card', async ({ page }) => {

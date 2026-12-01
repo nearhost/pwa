@@ -1,13 +1,14 @@
 <script lang="ts">
   // The overview: what waits for the user, then every project grouped by the machine it runs on,
   // with search; the empty state when nothing is served yet.
+  import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import Icon from '#lib/ui/Icon.svelte';
   import EmptyOverview from '#lib/overview/EmptyOverview.svelte';
   import MachineGroup from '#lib/overview/MachineGroup.svelte';
-  import { filterGroups, groupByMachine } from '#lib/overview/model.js';
+  import { addressDomain, filterGroups, groupByMachine } from '#lib/overview/model.js';
   import WaitingList from '#lib/approvals/WaitingList.svelte';
 
   let query = $state('');
@@ -18,11 +19,7 @@
   const groups = $derived(appState.state ? groupByMachine(appState.state, machine) : []);
   const shown = $derived(filterGroups(groups, query));
   // An example address for the empty state, under the network's domain when the page is on it.
-  const example = $derived(
-    page.url.hostname.startsWith('nearhost.')
-      ? `storefront.${page.url.hostname.slice('nearhost.'.length)}`
-      : 'storefront.test',
-  );
+  const example = $derived(`storefront.${addressDomain(page.url.hostname)}`);
 </script>
 
 <div class="overview">
@@ -34,12 +31,9 @@
         <span class="visually-hidden">Filter projects</span>
         <input type="search" placeholder="Filter by name" bind:value={query} />
       </label>
-      <span class="add">
-        <button type="button" disabled aria-describedby="add-project-soon">
-          <Icon name="plus" size={18} stroke={2} />Add project
-        </button>
-        <span class="soon" id="add-project-soon">Coming soon</span>
-      </span>
+      <a class="add" href={resolve('/add/project')}>
+        <Icon name="plus" size={18} stroke={2} />Add project
+      </a>
     {/if}
   </div>
 
@@ -124,31 +118,25 @@
 
   .add {
     display: flex;
-    flex-direction: column;
-    align-items: center;
-  }
-
-  .add button {
-    display: flex;
     align-items: center;
     gap: 8px;
     height: 44px;
     padding: 0 16px;
-    border: 0;
     border-radius: var(--nh-radius-m);
     background: var(--nh-accent);
     color: var(--nh-accent-ink);
-    font: inherit;
     font-weight: 600;
+    text-decoration: none;
+    transition: transform 150ms ease-out;
   }
 
-  .add button:disabled {
-    opacity: 0.5;
+  .add:active {
+    transform: scale(0.96);
   }
 
-  .soon {
-    color: var(--nh-muted);
-    font-size: 12px;
+  .add:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .quiet {

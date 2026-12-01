@@ -168,10 +168,8 @@
       }
       saved = true;
       const to = afterAdd(body.name, page.url.searchParams.get('then'));
-      // The project form's route comes in a later change, so its path is built on resolve's.
-      const href =
-        to.path === '/' ? resolve('/') + to.hash : resolve('/') + 'add/project' + to.search;
-      // eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment or the project form's path
+      const href = to.path === '/' ? resolve('/') + to.hash : resolve('/add/project') + to.search;
+      // eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment or a query
       await goto(href);
     } catch (error) {
       problem = problemOf(error);

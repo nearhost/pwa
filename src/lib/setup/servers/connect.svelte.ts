@@ -6,6 +6,7 @@
 import { ApiError, type Client } from '#lib/api/client.js';
 import type { HostKey, Problem } from '#lib/api/types.js';
 import { apiClient } from '#lib/state.svelte.js';
+import { problemOf } from '../problems.js';
 
 export type Method = 'key' | 'password';
 
@@ -62,15 +63,7 @@ type Row<I extends ConnectStep['id']> = Extract<ConnectStep, { id: I }>;
 type SetupClient = Pick<Client, 'get' | 'send'>;
 type Result<T> = { ok: true; value: T } | { ok: false; error: unknown; problem: Problem };
 
-const noAnswer: Problem = {
-  error: 'No answer',
-  title: 'No answer came back. Check the connection and try again.',
-};
-
-/** The problem a failed request was answered with, or one that says no answer came. */
-export function problemOf(error: unknown): Problem {
-  return error instanceof ApiError ? error.problem : noAnswer;
-}
+export { problemOf };
 
 const codeOf = (error: unknown) =>
   error instanceof ApiError ? (error.problem.code as string | undefined) : undefined;

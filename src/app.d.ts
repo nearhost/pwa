@@ -8,7 +8,10 @@ declare global {
     // interface Error {}
     // interface Locals {}
     // interface PageData {}
-    // interface PageState {}
+    interface PageState {
+      /** What went wrong besides when a project was saved, shown on its page once it opens. */
+      warnings?: import('#lib/api/types.js').Message[];
+    }
     // interface Platform {}
   }
 }

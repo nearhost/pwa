@@ -16,11 +16,10 @@
       opens on this device.
     </p>
     <div class="buttons">
-      <button type="button" class="primary" disabled aria-describedby="add-soon">
+      <a class="primary" href={resolve('/add/project')}>
         <Icon name="plus" size={18} stroke={2} />Add project
-      </button>
+      </a>
       <a class="secondary" href={resolve('/add/server')}>Add a server</a>
-      <span class="soon" id="add-soon">Adding a project is coming soon</span>
     </div>
     <p class="hint">
       Working with a coding agent? Run <code class="command">/nearhost add</code> in Claude Code,
@@ -78,7 +77,6 @@
     margin-top: 4px;
   }
 
-  .buttons button,
   .buttons a {
     display: flex;
     align-items: center;
@@ -103,26 +101,20 @@
     color: var(--nh-text);
   }
 
-  .buttons button:disabled {
-    opacity: 0.5;
-  }
-
+  .primary,
   .secondary {
     transition: transform 150ms ease-out;
   }
 
+  .primary:active,
   .secondary:active {
     transform: scale(0.96);
   }
 
+  .primary:focus-visible,
   .secondary:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;
-  }
-
-  .soon {
-    color: var(--nh-muted);
-    font-size: 14px;
   }
 
   .hint {

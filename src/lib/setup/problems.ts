@@ -1,5 +1,17 @@
-// Which form field a problem is about, so the form can show it beside the field.
+// Which form field a problem is about, so the form can show it beside the field, and the problem
+// a failed request comes to.
+import { ApiError } from '#lib/api/client.js';
 import type { Problem } from '#lib/api/types.js';
+
+const noAnswer: Problem = {
+  error: 'No answer',
+  title: 'No answer came back. Check the connection and try again.',
+};
+
+/** The problem a failed request was answered with, or one that says no answer came. */
+export function problemOf(error: unknown): Problem {
+  return error instanceof ApiError ? error.problem : noAnswer;
+}
 
 /**
  * The field a problem concerns, or undefined when it is about the form as a whole. A not-found

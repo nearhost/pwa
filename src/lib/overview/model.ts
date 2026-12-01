@@ -158,3 +158,11 @@ export function documentCount(state: State | undefined): number {
   for (const tree of state?.documents ?? []) n += tree.Docs?.length ?? 0;
   return n;
 }
+
+/**
+ * The domain this page shows a project's address under: the network's when the page is on it
+ * (nearhost.<domain>), else test.
+ */
+export function addressDomain(hostname: string): string {
+  return hostname.startsWith('nearhost.') ? hostname.slice('nearhost.'.length) : 'test';
+}
