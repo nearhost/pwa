@@ -13,6 +13,7 @@
   import SectionTabs from '#lib/overview/SectionTabs.svelte';
   import NotPaired from '#lib/shell/NotPaired.svelte';
   import Offline from '#lib/shell/Offline.svelte';
+  import { isSetupRoute } from '#lib/setup/routes.js';
   import UpdateBar from '#lib/shell/UpdateBar.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
@@ -78,6 +79,8 @@
       !offline &&
       (page.route.id === '/projects/[name]' || page.route.id === '/documents/[...path]'),
   );
+  // The setup forms are full-screen: no sections beside or below them.
+  const bare = $derived(!signedOut && !offline && isSetupRoute(page.route.id));
   const machine = $derived(appState.session?.machine || known || 'this machine');
   const line = $derived(
     {
@@ -92,7 +95,7 @@
 <!-- A preview or a document fills the space below the header with its frame; every other page has the sections. -->
 {#snippet sidebar()}<Sidebar {known} dimmed={offline} />{/snippet}
 {#snippet tabs()}<SectionTabs />{/snippet}
-<Shell {fill} sidebar={fill ? undefined : sidebar} tabs={fill ? undefined : tabs}>
+<Shell {fill} sidebar={fill || bare ? undefined : sidebar} tabs={fill || bare ? undefined : tabs}>
   {#snippet header()}
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>

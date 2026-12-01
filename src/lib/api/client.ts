@@ -17,12 +17,15 @@ import type {
 export class ApiError extends Error {
   readonly status: number;
   readonly problem: Problem;
+  /** Seconds to wait before trying again, when the answer had a Retry-After. */
+  readonly retryAfter?: number;
 
-  constructor(status: number, problem: Problem) {
+  constructor(status: number, problem: Problem, retryAfter?: number) {
     super(problem.detail ? `${problem.title}: ${problem.detail}` : problem.title);
     this.name = 'ApiError';
     this.status = status;
     this.problem = problem;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
   }
 }
 
@@ -107,7 +110,7 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
       tell('signedOut');
       return new NotSignedIn(problem);
     }
-    return new ApiError(res.status, problem);
+    return new ApiError(res.status, problem, retryAfterOf(res.headers.get('Retry-After')));
   }
 
   async function session(): Promise<Session> {
@@ -160,6 +163,15 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
       return () => observers.delete(observer);
     },
   };
+}
+
+// A Retry-After is a number of seconds or an HTTP date; either is seconds from now.
+function retryAfterOf(header: string | null): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Number(value);
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
 function made(status: number, title: string): Problem {
