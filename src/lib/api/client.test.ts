@@ -140,6 +140,20 @@ describe('createClient', () => {
     expect(signedOut).toHaveBeenCalledOnce();
   });
 
+  it('takes a refused SSH password (401 ssh.password-refused) as an answer, not a sign-out', async () => {
+    const { fake, client } = setup();
+    const signedOut = vi.fn();
+    client.observe({ signedOut });
+    fake.on('POST /api/v1/setup/ssh/install-key', () => problem(401, 'ssh.password-refused'));
+    const error = await client
+      .send('POST', '/v1/setup/ssh/install-key', { sshHost: 'h', fingerprint: 'f', password: 'p' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).not.toBeInstanceOf(NotSignedIn);
+    expect((error as ApiError).status).toBe(401);
+    expect(signedOut).not.toHaveBeenCalled();
+  });
+
   it('tells its observers of every successful answer, and of no failed one', async () => {
     const { fake, client } = setup();
     const answered = vi.fn();
@@ -224,6 +238,20 @@ describe('createClient', () => {
     expectTypeOf(client.get<'/v1/pair/{code}'>)
       .parameter(1)
       .toEqualTypeOf<{ params: { code: string }; signal?: AbortSignal }>();
+  });
+
+  it('adds the query a read takes, escaped, and requires it at compile time', async () => {
+    const { fake, client } = setup();
+    fake.on('GET /api/v1/setup/key?sshHost=dev%40build.lan', () =>
+      json({ path: '/k', publicKey: '', fingerprint: '', exists: false }),
+    );
+    await client.get('/v1/setup/key', { query: { sshHost: 'dev@build.lan' } });
+    expect(fake.count('GET /api/v1/setup/key?sshHost=dev%40build.lan')).toBe(1);
+    // @ts-expect-error a read that takes a query needs it
+    await client.get('/v1/setup/key').catch(() => {});
+    expectTypeOf(client.get<'/v1/setup/key'>)
+      .parameter(1)
+      .toEqualTypeOf<{ signal?: AbortSignal } & { query: { sshHost: string } }>();
   });
 
   it('passes a signal to a read, and rejects when it aborts', async () => {

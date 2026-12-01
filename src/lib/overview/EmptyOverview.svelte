@@ -1,5 +1,6 @@
 <script lang="ts">
   // Nothing served yet: what a project is for, how to add one, and the agents' way in.
+  import { resolve } from '$app/paths';
   import Mark from '#lib/shell/Mark.svelte';
   import Icon from '#lib/ui/Icon.svelte';
 
@@ -18,10 +19,8 @@
       <button type="button" class="primary" disabled aria-describedby="add-soon">
         <Icon name="plus" size={18} stroke={2} />Add project
       </button>
-      <button type="button" class="secondary" disabled aria-describedby="add-soon">
-        Add a server
-      </button>
-      <span class="soon" id="add-soon">Coming soon</span>
+      <a class="secondary" href={resolve('/add/server')}>Add a server</a>
+      <span class="soon" id="add-soon">Adding a project is coming soon</span>
     </div>
     <p class="hint">
       Working with a coding agent? Run <code class="command">/nearhost add</code> in Claude Code,
@@ -79,7 +78,8 @@
     margin-top: 4px;
   }
 
-  .buttons button {
+  .buttons button,
+  .buttons a {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -89,6 +89,7 @@
     border-radius: var(--nh-radius-m);
     font: inherit;
     font-weight: 600;
+    text-decoration: none;
   }
 
   .primary {
@@ -104,6 +105,19 @@
 
   .buttons button:disabled {
     opacity: 0.5;
+  }
+
+  .secondary {
+    transition: transform 150ms ease-out;
+  }
+
+  .secondary:active {
+    transform: scale(0.96);
+  }
+
+  .secondary:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .soon {

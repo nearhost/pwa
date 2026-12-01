@@ -88,13 +88,27 @@ export type ParamsOf<P extends string> = [ParamNames<P>] extends [never]
   ? undefined
   : Record<ParamNames<P>, string>;
 
-/** How a read of P is made: a templated path must be given its parameters. */
-export type GetOptions<P extends string> = [ParamNames<P>] extends [never]
+type QueryIn<O> = O extends { parameters: { query?: infer Q } } ? Q : never;
+
+/** The query a read of P takes, such as { sshHost: string } for /v1/setup/key; never when none. */
+export type QueryOf<P extends string> = P extends keyof paths
+  ? Exclude<QueryIn<Operation<P, 'get'>>, undefined>
+  : never;
+
+type PathOptions<P extends string> = [ParamNames<P>] extends [never]
   ? { signal?: AbortSignal }
   : { params: ParamsOf<P>; signal?: AbortSignal };
 
-/** The arguments after the path of a read of P: its options, required when P is templated. */
-export type GetArgs<P extends string> = [ParamNames<P>] extends [never]
+/**
+ * How a read of P is made: a templated path must be given its parameters, and a path that takes
+ * a query its query.
+ */
+export type GetOptions<P extends string> = [QueryOf<P>] extends [never]
+  ? PathOptions<P>
+  : PathOptions<P> & { query: QueryOf<P> };
+
+/** The arguments after the path of a read of P: its options, required when P is templated or takes a query. */
+export type GetArgs<P extends string> = [ParamNames<P> | QueryOf<P>] extends [never]
   ? [init?: GetOptions<P>]
   : [init: GetOptions<P>];
 

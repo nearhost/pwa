@@ -65,7 +65,12 @@
   </div>
 
   {#if appState.state}
-    <h2>Machines</h2>
+    <div class="heading">
+      <h2>Machines</h2>
+      <a class="add" href={resolve('/add/server')} aria-label="Add a server" title="Add a server">
+        <Icon name="plus" size={18} stroke={2} />
+      </a>
+    </div>
     <div class="links">
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path with a fragment -->
       <a href={resolve('/') + '#machine-local'}>
@@ -178,7 +183,7 @@
     margin-top: 22px;
   }
 
-  h2 + .links {
+  .heading + .links {
     margin-top: 2px;
   }
 
@@ -242,8 +247,41 @@
     font-size: 13px;
   }
 
-  h2 {
+  .heading {
+    display: flex;
+    align-items: center;
     margin: 20px 0 0 12px;
+  }
+
+  .add {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--nh-radius-m);
+    color: var(--nh-text);
+    transition:
+      background-color 150ms ease-out,
+      transform 150ms ease-out;
+  }
+
+  .add:hover {
+    background: var(--nh-raised);
+  }
+
+  .add:active {
+    transform: scale(0.96);
+  }
+
+  .add:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: -2px;
+  }
+
+  h2 {
+    flex: 1;
+    margin: 0;
     color: var(--nh-muted);
     font-size: 13px;
     font-weight: 500;
