@@ -18,9 +18,12 @@ export class DiscardGate {
   private readonly dirty: () => boolean;
   private readonly go: (to: string) => Promise<unknown>;
 
-  constructor(dirty: () => boolean, go: (to: string) => Promise<unknown>) {
+  private readonly onask: (() => void) | undefined;
+
+  constructor(dirty: () => boolean, go: (to: string) => Promise<unknown>, onask?: () => void) {
     this.dirty = dirty;
     this.go = go;
+    this.onask = onask;
   }
 
   intercept(leaving: Leaving) {
@@ -33,6 +36,7 @@ export class DiscardGate {
     leaving.cancel();
     this.held = leaving.to.url;
     this.asking = true;
+    this.onask?.();
   }
 
   keep() {

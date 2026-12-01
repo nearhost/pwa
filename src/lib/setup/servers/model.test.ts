@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { countdown } from '../wait.svelte.js';
-import { account, afterAdd, deviceOf, keyTypeOf, makesKeyAt, portOf } from './model.js';
+import { account, afterAdd, deviceOf, keyTypeOf, makesKeyAt, needsCheck, portOf } from './model.js';
 
 describe('deviceOf', () => {
   const ipad = 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15';
@@ -88,5 +88,18 @@ describe('makesKeyAt', () => {
     expect(makesKeyAt('C:\\Users\\ecs\\.ssh\\id_rsa')).toBe(false);
     expect(makesKeyAt('/home/ecs/.ssh/id_ed25519', '/Users/ecs/.ssh/id_ed25519')).toBe(false);
     expect(makesKeyAt('/Users/ecs/.ssh/id_ed25519', '/Users/ecs/.ssh/id_ed25519')).toBe(true);
+  });
+});
+
+describe('needsCheck', () => {
+  it('checks every add, unless the connection to that place already signed in', () => {
+    expect(needsCheck('add', undefined, 'dev@build.lan', false)).toBe(true);
+    expect(needsCheck('add', undefined, 'dev@build.lan', true)).toBe(false);
+  });
+
+  it('checks an edit only when the SSH host moved', () => {
+    expect(needsCheck('edit', 'dev@build.lan', 'dev@build.lan', false)).toBe(false);
+    expect(needsCheck('edit', 'dev@build.lan', 'dev@other.lan', false)).toBe(true);
+    expect(needsCheck('edit', 'dev@build.lan', 'dev@other.lan', true)).toBe(false);
   });
 });

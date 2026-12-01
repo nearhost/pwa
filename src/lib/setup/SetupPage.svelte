@@ -14,6 +14,7 @@
     cancelHref,
     primary,
     dirty = false,
+    onleave,
     aside,
     children,
   }: {
@@ -28,6 +29,8 @@
     };
     /** There are changes to lose: leaving asks first. */
     dirty?: boolean;
+    /** Leaving is being asked about: drop what was going on to save. */
+    onleave?: () => void;
     aside?: Snippet;
     children: Snippet;
   } = $props();
@@ -39,7 +42,7 @@
   );
 </script>
 
-<DiscardGuard {dirty} />
+<DiscardGuard {dirty} onask={onleave} />
 
 <div class="setup" data-setup-page>
   <header class="top" data-setup-header>
