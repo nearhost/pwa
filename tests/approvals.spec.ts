@@ -120,7 +120,7 @@ for (const size of sizes) {
             state: { ...canvas, ...(kind.state as Partial<State>) },
           });
           await page.goto('/');
-          const item = page.locator('#waiting').getByRole('link', { name: kind.item });
+          const item = page.locator('main').getByRole('link', { name: kind.item });
           await expect(item).toContainText('Review');
           await item.click();
           await expect(page).toHaveURL(kind.path);

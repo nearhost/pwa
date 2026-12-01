@@ -11,6 +11,7 @@ const routes = [
   { path: '/change/shop', heading: 'Change to shop' },
   { path: '/documents', heading: 'Documents' },
   { path: '/documents/storefront/plans/checkout.md', heading: 'checkout.md' },
+  { path: '/waiting', heading: 'Waiting for you' },
   { path: '/machine', heading: 'This machine' },
   { path: '/no/such/page', heading: 'Page not found' },
 ] as const;

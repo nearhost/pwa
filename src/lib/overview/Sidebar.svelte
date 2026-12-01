@@ -48,9 +48,10 @@
     <a href={resolve('/')} aria-current={current('/')}>
       <Icon name="overview" stroke={path === '/' ? 2 : 1.5} />Overview
     </a>
-    <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path with a fragment -->
-    <a href={resolve('/') + '#waiting'}>
-      <Icon name="waiting" /><span class="grow">Waiting for you</span>
+    <a href={resolve('/waiting')} aria-current={current('/waiting')}>
+      <Icon name="waiting" stroke={path === '/waiting' ? 2 : 1.5} /><span class="grow">
+        Waiting for you
+      </span>
       {#if waiting > 0}<span class="badge">{waiting}</span>{/if}
     </a>
     <a href={resolve('/documents')} aria-current={current('/documents')}>
