@@ -22,6 +22,16 @@ describe('DiscardGate', () => {
     expect(gate.asking).toBe(true);
   });
 
+  it('tells the form the moment it asks, and not when nothing is held', () => {
+    const onask = vi.fn();
+    const clean = new DiscardGate(() => false, vi.fn(), onask);
+    clean.intercept(leaving());
+    expect(onask).not.toHaveBeenCalled();
+    const gate = new DiscardGate(() => true, vi.fn(), onask);
+    gate.intercept(leaving());
+    expect(onask).toHaveBeenCalledOnce();
+  });
+
   it('keeps editing: asks no more and goes nowhere', () => {
     const go = vi.fn(() => Promise.resolve());
     const gate = new DiscardGate(() => true, go);

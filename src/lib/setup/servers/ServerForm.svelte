@@ -132,6 +132,13 @@
     connection.reset();
   }
 
+  // Cancel or another way out asks first: a check on its way to the save stops there and nothing
+  // is saved; keeping the form means tapping Add again.
+  function leaving() {
+    attempted = false;
+    connection.reset();
+  }
+
   function typed() {
     alias = undefined;
     moved();
@@ -322,6 +329,7 @@
   {cancelHref}
   {primary}
   {dirty}
+  onleave={leaving}
   {aside}
 >
   <form class="fields" onsubmit={(e) => e.preventDefault()} novalidate>

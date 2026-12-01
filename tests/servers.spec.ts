@@ -371,6 +371,50 @@ test.describe('adding a server', () => {
     expect(api.requests.filter((r) => r.path === '/api/v1/servers')).toHaveLength(1);
   });
 
+  test('Cancel while connecting drops the pending add, and Add works on a fresh tap', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, {
+      setup: { hostKeys: { 'dev@build.lan': { known: 'yes' } } },
+    });
+    // Hold the check until released.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let hold = true;
+    await page.route('**/api/v1/setup/ssh/check', async (route) => {
+      if (hold) await held;
+      return route.fallback();
+    });
+    await page.goto('/add/server');
+    await fill(page);
+    const add = primary(page, sizes[0].viewport.width);
+    await add.click();
+    await expect(add).toHaveText('Connecting…');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Discard this?');
+    release();
+    hold = false;
+    await expect(aside(page)).not.toContainText('Signed in');
+    await page.waitForTimeout(300);
+    expect(api.requests.some((r) => r.method === 'POST' && r.path === '/api/v1/servers')).toBe(
+      false,
+    );
+    await expect(page).toHaveURL(/\/add\/server$/);
+
+    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(add).toHaveText('Add build-box');
+    await expect(add).toBeEnabled();
+    expect(api.requests.some((r) => r.method === 'POST' && r.path === '/api/v1/servers')).toBe(
+      false,
+    );
+    await add.click();
+    await expect(page).toHaveURL(/\/#machine-build-box$/);
+    expect(
+      api.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/servers'),
+    ).toHaveLength(1);
+  });
+
   test('a host reached through another never offers a password', async ({ page }) => {
     await fakeApi(page, {
       setup: { hostKeys: { 'dev@build.lan': { direct: false } } },

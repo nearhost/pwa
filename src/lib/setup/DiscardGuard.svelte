@@ -6,12 +6,13 @@
   import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
   import { DiscardGate } from './guard.svelte.js';
 
-  let { dirty }: { dirty: boolean } = $props();
+  let { dirty, onask }: { dirty: boolean; onask?: () => void } = $props();
 
   const gate = new DiscardGate(
     () => dirty,
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the path is a navigation's own
     (to) => goto(to),
+    () => onask?.(),
   );
   beforeNavigate((navigation) => gate.intercept(navigation));
 </script>
