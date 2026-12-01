@@ -4,9 +4,12 @@ import {
   aliasFor,
   aliasOf,
   approveKeys,
+  dropHost,
+  editLanded,
   fieldTextOf,
   hasWeb,
   landed,
+  removedFrom,
   portOf,
   publicAddressSentence,
   routeRows,
@@ -187,5 +190,57 @@ describe('route edits', () => {
     expect(
       hasWeb(withRole(withRole(routes(), {}, 0, 'ignore').routes, {}, 1, 'ignore').routes),
     ).toBe(false);
+  });
+
+  it('refuses a host the alias has, and says nothing changed', () => {
+    const given = routes();
+    expect(withHost(given, 0, 'Shop.Test', 'shop.test')).toBe(given);
+  });
+
+  it('refuses taking the last host off a web route when another web route has none', () => {
+    const given = routes();
+    const refused = dropHost(given, 1, 'mail.shop.test');
+    expect(refused.routes).toBe(given);
+    expect(refused.refused).toBe('Only one web route can go without names.');
+  });
+
+  it('makes a web route the primary when its last host goes and no other is bare', () => {
+    const given: SetupRoute[] = [
+      { port: 80, role: 'web', hosts: ['shop.test'] },
+      { port: 8025, role: 'web', hosts: ['mail.shop.test'] },
+    ];
+    const done = dropHost(given, 1, 'mail.shop.test');
+    expect(done.refused).toBeUndefined();
+    expect(done.routes.map((r) => r.port)).toEqual([8025, 80]);
+    expect(done.routes[0].hosts).toEqual([]);
+    expect(given[1].hosts).toEqual(['mail.shop.test']);
+  });
+
+  it('takes a host off when others remain, or the route is not web', () => {
+    const two = withHost(routes(), 1, 'b.shop.test');
+    expect(dropHost(two, 1, 'b.shop.test').routes[1].hosts).toEqual(['mail.shop.test']);
+    expect(dropHost(two, 1, 'b.shop.test').refused).toBeUndefined();
+  });
+});
+
+describe('landed saves of an edit', () => {
+  const state = (sites: Record<string, { server?: string }>) =>
+    ({
+      sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, { ...v, routes: [] }])),
+    }) as never;
+
+  it('counts a rename that is in the state with the old name gone', () => {
+    expect(editLanded(state({ store: {} }), 'store', 'shop', 'local')).toBe(true);
+    expect(editLanded(state({ shop: {}, store: {} }), 'store', 'shop', 'local')).toBe(false);
+    expect(editLanded(state({ store: { server: 'box' } }), 'shop', 'store', 'local')).toBe(false);
+  });
+
+  it('cannot tell a save without a rename from the state', () => {
+    expect(editLanded(state({ shop: {} }), 'shop', 'shop', 'local')).toBe(false);
+  });
+
+  it('counts a removal gone from the sites', () => {
+    expect(removedFrom(state({ other: {} }), 'shop')).toBe(true);
+    expect(removedFrom(state({ shop: {} }), 'shop')).toBe(false);
   });
 });

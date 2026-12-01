@@ -412,7 +412,11 @@ export function createSetup(opts: SetupOptions, api: Api) {
         }
         const tree = opts.folders?.[server] ?? {};
         const at = folderOf(server, path);
-        if (outsideHome(server, at)) {
+        // The folder a project being edited already has stays editable, wherever it is.
+        const saved = body.project
+          ? fake.projects.find((p) => p.name === String(body.project))?.path
+          : undefined;
+        if (outsideHome(server, at) && at !== saved) {
           return problem(
             403,
             'setup.folder-outside-home',
@@ -440,7 +444,11 @@ export function createSetup(opts: SetupOptions, api: Api) {
           if (refused) return refused;
         }
         const at = folderOf(server, String(body.path));
-        if (outsideHome(server, at)) {
+        // The folder a project being edited already has stays editable, wherever it is.
+        const saved = body.project
+          ? fake.projects.find((p) => p.name === String(body.project))?.path
+          : undefined;
+        if (outsideHome(server, at) && at !== saved) {
           return problem(
             403,
             'setup.folder-outside-home',

@@ -155,11 +155,15 @@ export function withRole(
   return { routes: next, aside: kept };
 }
 
-/** The routes with host added to route i; the same routes when it is empty or already served. */
-export function withHost(routes: SetupRoute[], i: number, host: string): SetupRoute[] {
+/**
+ * The routes with host added to route i; the same routes when it is empty, already served on any
+ * route, or the project's own address (alias).
+ */
+export function withHost(routes: SetupRoute[], i: number, host: string, alias = ''): SetupRoute[] {
   const text = host.trim();
   if (!text) return routes;
   const have = new Set(routes.flatMap((r) => (r.hosts ?? []).map(hostKey)));
+  if (alias.trim()) have.add(hostKey(alias));
   if (have.has(hostKey(text))) return routes;
   return routes.map((r, j) => (j === i ? { ...r, hosts: [...(r.hosts ?? []), text] } : r));
 }
@@ -169,4 +173,39 @@ export function withoutHost(routes: SetupRoute[], i: number, host: string): Setu
   return routes.map((r, j) =>
     j === i ? { ...r, hosts: (r.hosts ?? []).filter((h) => h !== host) } : r,
   );
+}
+
+/**
+ * Takes host off route i as the terminal interface allows: only one web route can go without
+ * hosts (it is served at the alias), so taking a web route's last host while another has none is
+ * refused (the same routes, and why). With none bare, the route that lost its last host becomes
+ * the primary.
+ */
+export function dropHost(
+  routes: SetupRoute[],
+  i: number,
+  host: string,
+): { routes: SetupRoute[]; refused?: string } {
+  const next = withoutHost(routes, i, host);
+  const route = next[i];
+  if (route.role !== 'web' || (route.hosts ?? []).length > 0) return { routes: next };
+  if (next.some((r, j) => j !== i && r.role === 'web' && (r.hosts ?? []).length === 0)) {
+    return { routes, refused: 'Only one web route can go without names.' };
+  }
+  const first = next.findIndex((r) => r.role === 'web');
+  if (first >= 0 && first < i) next.splice(first, 0, ...next.splice(i, 1));
+  return { routes: next };
+}
+
+/**
+ * Whether an edit's save whose answer was lost is in the state. Only a rename shows there: the new
+ * name on the project's server and the old one gone. Any other edit looks the same either way.
+ */
+export function editLanded(state: State, name: string, from: string, server: string): boolean {
+  return name !== from && !state.sites?.[from] && landed(state, name, server);
+}
+
+/** Whether a removal whose answer was lost is in the state: the project is gone from the sites. */
+export function removedFrom(state: State, name: string): boolean {
+  return !state.sites?.[name];
 }

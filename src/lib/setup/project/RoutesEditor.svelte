@@ -5,7 +5,7 @@
   // A folder with no ports gets a Port input that makes the one web route.
   import type { SetupRoute } from '#lib/api/types.js';
   import Segmented from '#lib/ui/Segmented.svelte';
-  import { type Aside, portOf, webRoute, withHost, withRole, withoutHost } from './model.js';
+  import { type Aside, dropHost, portOf, webRoute, withHost, withRole } from './model.js';
 
   let {
     routes,
@@ -34,7 +34,9 @@
   let portText = $state('');
   const typed = $derived(portText.trim() !== '');
   const portBad = $derived(typed && portOf(portText) === undefined);
+  // What is typed to add, and why a host or a removal was refused, by the route's port.
   let hostTexts: Record<number, string> = $state({});
+  let hostProblems: Record<number, string> = $state({});
   const roles = $derived([
     { id: 'web' as const, label: 'Web' },
     { id: 'loopback' as const, label: `On ${machine} only` },
@@ -48,9 +50,24 @@
   }
 
   function addHost(i: number) {
-    const text = hostTexts[i] ?? '';
-    onchange(withHost(routes, i, text), aside);
-    hostTexts[i] = '';
+    const port = routes[i].port;
+    const text = hostTexts[port] ?? '';
+    if (!text.trim()) return;
+    const next = withHost(routes, i, text, alias);
+    if (next === routes) {
+      // Served already, here or on another route: keep what was typed and say so.
+      hostProblems[port] = 'Already used.';
+      return;
+    }
+    hostProblems[port] = '';
+    onchange(next, aside);
+    hostTexts[port] = '';
+  }
+
+  function removeHost(i: number, host: string) {
+    const done = dropHost(routes, i, host);
+    hostProblems[routes[i].port] = done.refused ?? '';
+    if (!done.refused) onchange(done.routes, aside);
   }
 </script>
 
@@ -105,7 +122,7 @@
                     <button
                       type="button"
                       aria-label={`Remove ${host}`}
-                      onclick={() => onchange(withoutHost(routes, i, host), aside)}
+                      onclick={() => removeHost(i, host)}
                     >
                       ×
                     </button>
@@ -121,13 +138,21 @@
               autocapitalize="none"
               spellcheck="false"
               enterkeyhint="done"
-              bind:value={hostTexts[i]}
+              aria-invalid={hostProblems[route.port] ? true : undefined}
+              aria-describedby={hostProblems[route.port] ? `host-problem-${route.port}` : undefined}
+              bind:value={hostTexts[route.port]}
+              oninput={() => (hostProblems[route.port] = '')}
               onkeydown={(event) => {
                 if (event.key !== 'Enter') return;
                 event.preventDefault();
                 addHost(i);
               }}
             />
+            {#if hostProblems[route.port]}
+              <p class="bad" id={`host-problem-${route.port}`} role="alert">
+                {hostProblems[route.port]}
+              </p>
+            {/if}
           {/if}
         </li>
       {/each}

@@ -17,6 +17,7 @@
     home,
     approvals,
     changed = false,
+    verb = 'Adding',
     problem,
     routes,
     aside,
@@ -41,6 +42,8 @@
     approvals: ApprovalItem[];
     /** The .nearhostrc asked for something new when the project was added. */
     changed?: boolean;
+    /** What the save is called in "Adding {name} approves these." */
+    verb?: 'Adding' | 'Saving';
     /** A save's problem with the routes. */
     problem?: Problem;
     /** The routes the project is added with: the draft's, as edited. */
@@ -145,7 +148,7 @@
               </li>
             {/each}
           </ul>
-          <p class="approves">Adding {name || 'the project'} approves these.</p>
+          <p class="approves">{verb} {name || 'the project'} approves these.</p>
         </div>
       {/if}
       {#if notes.length > 0}
