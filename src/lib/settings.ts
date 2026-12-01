@@ -76,3 +76,21 @@ export function setDocumentsTheme(theme: DocumentsTheme) {
     // Not kept in storage; remembered above for this session.
   }
 }
+
+const dismissedPrefix = 'nearhost.dismissedOpened.';
+const dismissed: Record<string, string> = {};
+
+/** When the newest document of a tree was opened as of the person's last dismissal of it, if any. */
+export function dismissedAt(treeId: string): string | undefined {
+  return dismissed[treeId] ?? read(dismissedPrefix + treeId) ?? undefined;
+}
+
+/** Hides what the core opened in a tree, up to the time opened, from the overview's Opened list. */
+export function dismissOpened(treeId: string, opened: string) {
+  dismissed[treeId] = opened;
+  try {
+    localStorage.setItem(dismissedPrefix + treeId, opened);
+  } catch {
+    // Not kept in storage; remembered above for this session.
+  }
+}

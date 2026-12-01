@@ -9,6 +9,7 @@
   import EmptyOverview from '#lib/overview/EmptyOverview.svelte';
   import MachineGroup from '#lib/overview/MachineGroup.svelte';
   import { addressDomain, filterGroups, groupByMachine } from '#lib/overview/model.js';
+  import OpenedList from '#lib/overview/OpenedList.svelte';
   import WaitingList from '#lib/approvals/WaitingList.svelte';
 
   let query = $state('');
@@ -38,6 +39,8 @@
   </div>
 
   <ConnectionNotice />
+
+  <OpenedList />
 
   <WaitingList />
 

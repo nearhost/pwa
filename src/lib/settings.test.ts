@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   alwaysBrowser,
+  dismissOpened,
+  dismissedAt,
   documentsTheme,
   openProjectsIn,
   setAlwaysBrowser,
@@ -120,5 +122,25 @@ describe('where projects open', () => {
     });
     setOpenProjectsIn('app');
     expect(openProjectsIn()).toBe('app');
+  });
+});
+
+describe('dismissed opened documents', () => {
+  it('is kept per tree under nearhost.dismissedOpened.<tree>', () => {
+    expect(dismissedAt('T1')).toBeUndefined();
+    dismissOpened('T1', '2026-11-27T10:00:00Z');
+    expect(store.get('nearhost.dismissedOpened.T1')).toBe('2026-11-27T10:00:00Z');
+    expect(dismissedAt('T1')).toBe('2026-11-27T10:00:00Z');
+    expect(dismissedAt('T2')).toBeUndefined();
+  });
+
+  it('lasts the session when storage throws', () => {
+    const boom = () => {
+      throw new Error('blocked');
+    };
+    vi.stubGlobal('localStorage', { getItem: boom, setItem: boom, removeItem: boom });
+    expect(dismissedAt('T9')).toBeUndefined();
+    expect(() => dismissOpened('T9', '2026-11-27T10:00:00Z')).not.toThrow();
+    expect(dismissedAt('T9')).toBe('2026-11-27T10:00:00Z');
   });
 });

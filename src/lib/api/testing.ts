@@ -69,7 +69,14 @@ export function problem(status: number, code: string, title = 'Refused'): Respon
 }
 
 export function session(overrides: Partial<Session> = {}): Session {
-  return { csrf: 'token-1', device: 'iPad', networked: true, machine: 'leto', ...overrides };
+  return {
+    csrf: 'token-1',
+    device: 'iPad',
+    networked: true,
+    machine: 'leto',
+    opensLinks: true,
+    ...overrides,
+  };
 }
 
 export function state(seq: number, overrides: Partial<State> = {}): State {
