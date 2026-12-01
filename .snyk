@@ -1,0 +1,7 @@
+# Snyk policy. Test code is left out of Snyk Code: it holds fixed passwords
+# and fake servers on purpose.
+version: v1.25.0
+exclude:
+  code:
+    - tests/**
+    - "**/*.test.ts"
