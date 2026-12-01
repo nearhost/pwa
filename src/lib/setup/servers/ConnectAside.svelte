@@ -3,10 +3,11 @@
   // each with a check (done), a ring (working, or waiting for the user) or a cross (failed), and
   // what the user can do there: trust the key, make a key, switch to a password, type it. Every
   // button is off while the connection to the core isn't live, and points at the reason.
-  import { onMount, tick } from 'svelte';
+  import { tick } from 'svelte';
   import ProblemNotice from '../ProblemNotice.svelte';
+  import { countdown } from '../wait.svelte.js';
   import type { Connection, ConnectStep } from './connect.svelte.js';
-  import { account as accountOf, countdown, keyTypeOf } from './model.js';
+  import { account as accountOf, keyTypeOf } from './model.js';
 
   let {
     connection,
@@ -27,18 +28,7 @@
   let password = $state('');
   let field: HTMLInputElement | undefined = $state();
 
-  // A clock for the countdowns, ticking only while something waits.
-  let now = $state(Date.now());
-  onMount(() => {
-    const timer = setInterval(() => {
-      if (connection.wait) now = Date.now();
-    }, 250);
-    return () => clearInterval(timer);
-  });
-  const left = (action: Parameters<Connection['waitLeft']>[0]) => {
-    void now;
-    return connection.waitLeft(action);
-  };
+  const left = (action: Parameters<Connection['waitLeft']>[0]) => connection.waitLeft(action);
 
   const account = $derived(accountOf(user.trim(), host.trim()));
   const describedBy = $derived(live ? undefined : 'connection-reason');
@@ -124,9 +114,12 @@
                   {machine}'s SSH key can't be used
                 {:else if step.kind === 'none'}
                   {machine} has no SSH key yet
-                {:else}
+                {:else if step.canMake}
                   {step.path} has a passphrase, which Nearhost can't type in the background. Add it to
                   the ssh agent on {machine}, or make a key without one.
+                {:else}
+                  {step.path} has a passphrase, which Nearhost can't type in the background. Add it to
+                  the ssh agent on {machine}, then Connect again.
                 {/if}
               {:else if step.id === 'sign-in'}
                 {#if step.mark === 'working'}
@@ -180,7 +173,7 @@
           {:else if step.id === 'host-key' && step.kind === 'changed' && step.problem}
             <ProblemNotice problem={step.problem} />
             {@render wait('connect')}
-          {:else if step.id === 'key' && step.mark === 'waiting'}
+          {:else if step.id === 'key' && step.mark === 'waiting' && step.canMake}
             {#if step.problem}<ProblemNotice problem={step.problem} />{/if}
             {@render wait('make-key')}
             <button

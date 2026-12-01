@@ -1,7 +1,7 @@
 // Adding a server from the app: the form, the aside that connects from the core's machine step by
 // step (host key, the machine's key, signing in with it or with a password once), and the save.
 import { expect, test, type Page } from './test.js';
-import { fakeApi, type FakeApi, type SetupOptions } from './fake-api.js';
+import { envelope, fakeApi, type FakeApi, type SetupOptions } from './fake-api.js';
 import { schemes, sizes } from './sizes.js';
 import { project } from './fixtures.js';
 
@@ -706,5 +706,146 @@ test.describe('edit a server', () => {
     await page.goto('/');
     await page.getByRole('link', { name: 'Edit build-box' }).click();
     await expect(page).toHaveURL(/\/servers\/build-box\/edit$/);
+  });
+});
+
+test.describe('the whole-branch review fixes', () => {
+  test.use({ viewport: sizes[0].viewport });
+
+  const known: SetupOptions = { hostKeys: { 'dev@build.lan': { known: 'yes' } } };
+
+  async function signIn(page: Page) {
+    await field(page, 'Name').fill('build-box');
+    await field(page, 'Host').fill('build.lan');
+    await field(page, 'User').fill('dev');
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText('Signed in');
+  }
+
+  test('a POST whose answer is lost but landed goes to the server', async ({ page }) => {
+    const api = await fakeApi(page, { setup: known });
+    let adds = 0;
+    await page.route('**/api/v1/servers', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      adds++;
+      // The core added it, then the connection dropped before the answer.
+      api.setup.servers.push({ name: 'build-box', sshHost: 'dev@build.lan' });
+      api.state.servers = {
+        'build-box': { health: {} as never, status: 'connected', message: '' },
+      };
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/add/server');
+    await signIn(page);
+    await primary(page, sizes[0].viewport.width).click();
+    await expect(page).toHaveURL(/\/#machine-build-box$/);
+    expect(adds).toBe(1);
+  });
+
+  test('after a lost add, the next tap refused as taken is the add found in place', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, { setup: known });
+    let down = false;
+    await page.route('**/api/v1/state', (route) =>
+      down ? route.abort('connectionreset') : route.fallback(),
+    );
+    let first = true;
+    await page.route('**/api/v1/servers', async (route) => {
+      if (route.request().method() !== 'POST' || !first) return route.fallback();
+      first = false;
+      api.setup.servers.push({ name: 'build-box', sshHost: 'dev@build.lan' });
+      api.state.servers = {
+        'build-box': { health: {} as never, status: 'connected', message: '' },
+      };
+      down = true;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/add/server');
+    await signIn(page);
+    const add = primary(page, sizes[0].viewport.width);
+    await add.click();
+    await expect(page.locator('#server-problem')).toContainText('No answer came back');
+    down = false;
+    const reads = () => api.requests.filter((r) => r.path === '/api/v1/state').length;
+    const before = reads();
+    await api.send(envelope(api.state.seq + 1, { kind: 'config' }));
+    await expect.poll(reads).toBeGreaterThan(before);
+    await page.waitForTimeout(200);
+    await add.click();
+    await expect(page).toHaveURL(/\/#machine-build-box$/);
+    expect(api.setup.servers).toEqual([{ name: 'build-box', sshHost: 'dev@build.lan' }]);
+  });
+
+  test('Cancel goes back to the project form when the form came from there', async ({ page }) => {
+    await fakeApi(page);
+    await page.goto('/add/server?then=project');
+    await expect(page.getByRole('link', { name: 'Cancel' })).toHaveAttribute(
+      'href',
+      '/add/project',
+    );
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/add\/project$/);
+    await page.goto('/add/server');
+    await expect(page.getByRole('link', { name: 'Cancel' })).toHaveAttribute('href', '/');
+  });
+
+  test('a key with a passphrase where a key would be made only points at the ssh agent', async ({
+    page,
+  }) => {
+    await fakeApi(page, {
+      setup: {
+        ...known,
+        overrides: {
+          'GET /api/v1/setup/key': () => ({
+            status: 409,
+            body: {
+              error: 'Passphrase',
+              title: 'The key has a passphrase',
+              status: 409,
+              code: 'setup.key-has-passphrase',
+              data: { path: '/home/ecs/.ssh/id_ed25519' },
+            },
+          }),
+        },
+      },
+    });
+    await page.goto('/add/server');
+    await field(page, 'Name').fill('build-box');
+    await field(page, 'Host').fill('build.lan');
+    await field(page, 'User').fill('dev');
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText(
+      "/home/ecs/.ssh/id_ed25519 has a passphrase, which Nearhost can't type in the background. Add it to the ssh agent on leto, then Connect again.",
+    );
+    await expect(aside(page).getByRole('button', { name: 'Make a key on leto' })).toHaveCount(0);
+  });
+});
+
+test.describe('a problem on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('is scrolled into view and focused after a failed add', async ({ page }) => {
+    await fakeApi(page, {
+      setup: {
+        servers: [{ name: 'build-box', sshHost: 'other.lan' }],
+        hostKeys: { 'dev@build.lan': { known: 'yes' } },
+      },
+    });
+    await page.goto('/add/server');
+    await field(page, 'Name').fill('build-box');
+    await field(page, 'Host').fill('build.lan');
+    await field(page, 'User').fill('dev');
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText('Signed in');
+    await expect(primary(page, 390)).toBeEnabled();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(field(page, 'Name')).not.toBeInViewport();
+    await primary(page, 390).click();
+    const problem = page.locator('#server-name-problem');
+    await expect(problem).toContainText('A server called build-box already exists');
+    await expect(problem).toBeInViewport();
+    await expect(problem).toBeFocused();
   });
 });

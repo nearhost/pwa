@@ -76,7 +76,9 @@
   .edit {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     min-height: 44px;
+    min-width: 44px;
     margin-block: -12px;
     padding: 0 6px;
     color: var(--nh-accent);

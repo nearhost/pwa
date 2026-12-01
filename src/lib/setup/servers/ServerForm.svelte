@@ -3,24 +3,26 @@
   // config of the core's machine, which fills them), how to sign in, and the aside that connects
   // from that machine. The server is added once the aside has signed in, through saveOnce, so a
   // lost answer never adds it twice. Changing where it connects starts the aside over.
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { ApiError } from '#lib/api/client.js';
-  import type { Problem, ServerSetup, SSHHost } from '#lib/api/types.js';
+  import type { Problem, ServerSetup, SSHHost, State } from '#lib/api/types.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
   import Segmented from '#lib/ui/Segmented.svelte';
   import ProblemNotice from '../ProblemNotice.svelte';
   import SetupPage from '../SetupPage.svelte';
-  import { fieldOf } from '../problems.js';
-  import { saveOnce } from '../save.js';
+  import { fieldOf, problemOf } from '../problems.js';
+  import { reveal } from '../reveal.js';
+  import { Unconfirmed, landedAfterLoss, saveOnce, until, untilLive } from '../save.js';
   import { splitSSHHost, sshHostOf } from '../ssh-host.js';
+  import { Wait, countdown } from '../wait.svelte.js';
   import ConnectAside from './ConnectAside.svelte';
-  import { Connection, problemOf, type Method } from './connect.svelte.js';
-  import { afterAdd, countdown, deviceOf, portOf } from './model.js';
+  import { Connection, type Method } from './connect.svelte.js';
+  import { afterAdd, deviceOf, portOf } from './model.js';
 
   let { mode, initial }: { mode: 'add' | 'edit'; initial?: ServerSetup } = $props();
 
@@ -54,6 +56,16 @@
   );
 
   const connection = new Connection();
+  const saveWait = new Wait();
+  const removeWait = new Wait();
+  // Called off when the form goes: a save still waiting then never moves the user on.
+  const gone = new AbortController();
+  onDestroy(() => {
+    gone.abort();
+    connection.reset();
+    saveWait.stop();
+    removeWait.stop();
+  });
 
   const port = $derived(portOf(portText));
   // Where the form says the server is reached. An edit that leaves Host, User and Port alone keeps
@@ -90,20 +102,12 @@
   let saving = $state(false);
   let saved = $state(false);
   let problem: Problem | undefined = $state();
-  let waitUntil = $state(0);
-  let now = $state(Date.now());
-  onMount(() => {
-    const timer = setInterval(() => {
-      if (waitUntil > now || removeUntil > now || connection.wait) now = Date.now();
-    }, 250);
-    return () => clearInterval(timer);
-  });
-  const waitLeft = $derived(Math.max(0, (waitUntil - now) / 1000));
+  // The last save may have happened (its answer was lost and the state couldn't be read): a
+  // refusal of the next that finds it in place is the save.
+  let lost = false;
+  const waitLeft = $derived(saveWait.left);
   // Connect waits out a 429 of the steps it runs.
-  const connectWait = $derived.by(() => {
-    void now;
-    return connection.waitLeft('connect');
-  });
+  const connectWait = $derived(connection.waitLeft('connect'));
 
   const dirty = $derived(
     !saved &&
@@ -152,34 +156,47 @@
     saving = true;
     problem = undefined;
     const body = { name: trimmedName, sshHost };
+    const from = mode === 'edit' && initial ? initial.name : undefined;
+    // Only a rename shows in the state: the new name there and the old one gone.
+    const inPlace = (state: State) =>
+      from !== undefined
+        ? body.name !== from && !!state.servers?.[body.name] && !state.servers?.[from]
+        : !!state.servers?.[body.name];
     try {
-      if (mode === 'edit' && initial) {
-        const from = initial.name;
-        await saveOnce(
-          () => apiClient().send('PUT', '/v1/servers/{name}', body, { name: from }),
-          // Only a rename shows in the state: the new name there and the old one gone.
-          (state) => body.name !== from && !!state.servers?.[body.name] && !state.servers?.[from],
-        );
-      } else {
-        await saveOnce(
-          () => apiClient().send('POST', '/v1/servers', body),
-          (state) => !!state.servers?.[body.name],
-        );
-      }
-      saved = true;
-      const to = afterAdd(body.name, page.url.searchParams.get('then'));
-      const href = to.path === '/' ? resolve('/') + to.hash : resolve('/add/project') + to.search;
-      // eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment or a query
-      await goto(href);
+      await saveOnce(
+        () =>
+          from !== undefined
+            ? apiClient().send('PUT', '/v1/servers/{name}', body, { name: from })
+            : apiClient().send('POST', '/v1/servers', body),
+        inPlace,
+        apiClient(),
+        () => untilLive(gone.signal),
+      );
     } catch (error) {
-      problem = problemOf(error);
-      if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
-        now = Date.now();
-        waitUntil = now + error.retryAfter * 1000;
+      const found = await landedAfterLoss(error, lost, inPlace, gone.signal);
+      if (gone.signal.aborted) return;
+      if (!found) {
+        lost = error instanceof Unconfirmed;
+        problem = problemOf(error);
+        if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+          saveWait.start(error.retryAfter);
+        }
+        saving = false;
+        void reveal(fieldOf(problem) === 'name' ? '#server-name-problem' : '#server-problem');
+        return;
       }
-    } finally {
-      saving = false;
     }
+    saved = true;
+    const to = afterAdd(body.name, page.url.searchParams.get('then'));
+    // The overview finds the server in the state the save changed: wait a little for it.
+    if (to.path === '/') {
+      await until(() => !!appState.state?.servers?.[body.name], 3000, gone.signal);
+    }
+    if (gone.signal.aborted) return;
+    saving = false;
+    const href = to.path === '/' ? resolve('/') + to.hash : resolve('/add/project') + to.search;
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment or a query
+    await goto(href, { replaceState: true });
   }
 
   // Removing the server, in edit mode.
@@ -190,8 +207,7 @@
   const projects = $derived(initial?.projects ?? []);
   const renamed = $derived(mode === 'edit' && !!initial && trimmedName !== initial.name);
 
-  let removeUntil = $state(0);
-  const removeLeft = $derived(Math.max(0, (removeUntil - now) / 1000));
+  const removeLeft = $derived(removeWait.left);
   const removeReason = $derived(
     !live
       ? `Can't reach ${machine} right now, so nothing can be removed.`
@@ -209,21 +225,33 @@
       await saveOnce(
         () => apiClient().send('DELETE', '/v1/servers/{name}', undefined, { name: target }),
         (state) => !state.servers?.[target],
+        apiClient(),
+        () => untilLive(gone.signal),
       );
+      if (gone.signal.aborted) return;
       saved = true;
       removing = false;
-      await goto(resolve('/'));
+      await goto(resolve('/'), { replaceState: true });
     } catch (error) {
       const p = problemOf(error);
       removeError = [p.title, p.detail].filter(Boolean).join(': ');
       if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
-        now = Date.now();
-        removeUntil = now + error.retryAfter * 1000;
+        removeWait.start(error.retryAfter);
       }
     } finally {
       removeBusy = false;
     }
   }
+
+  // Cancel goes back where the form came from: the project form, when it was opened from there.
+  const cancelHref = $derived.by(() => {
+    if (page.url.searchParams.get('then') !== 'project') return resolve('/');
+    const query = [...page.url.searchParams]
+      .filter(([key]) => key !== 'then')
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      .join('&');
+    return resolve('/add/project') + (query ? `?${query}` : '');
+  });
 
   const primary = $derived({
     label: mode === 'edit' ? 'Save' : trimmedName ? `Add ${trimmedName}` : 'Add a server',
@@ -243,7 +271,7 @@
 
 <SetupPage
   title={mode === 'edit' && initial ? `Edit ${initial.name}` : 'Add a server'}
-  cancelHref={resolve('/')}
+  {cancelHref}
   {primary}
   {dirty}
   {aside}
@@ -257,8 +285,10 @@
     <ConnectionNotice waits="connecting and adding" />
 
     {#if problem && problemField !== 'name'}
-      <ProblemNotice {problem} />
-      {@render wait()}
+      <div id="server-problem" class="shown" tabindex="-1">
+        <ProblemNotice {problem} />
+        {@render wait()}
+      </div>
     {/if}
 
     {#if hosts.length > 0}
@@ -308,7 +338,7 @@
           </p>
         {/if}
         {#if problem && problemField === 'name'}
-          <div id="server-name-problem">
+          <div id="server-name-problem" class="shown" tabindex="-1">
             <ProblemNotice {problem} field="name" />
             {@render wait()}
           </div>
@@ -600,6 +630,10 @@
   .secondary:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;
+  }
+
+  .shown:focus {
+    outline: none;
   }
 
   .hint,

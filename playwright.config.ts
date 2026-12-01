@@ -22,7 +22,8 @@ export default defineConfig({
     // the requests the worker leaves to the network to the route mocks; WebKit doesn't.
     {
       name: 'chromium-sw',
-      testMatch: /\/(approvals|documents|machine|routes)\.spec\.ts$/,
+      testMatch:
+        /\/(approvals|documents|machine|routes|servers|projects-setup|setup-fake)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], serviceWorkers: 'allow' },
     },
   ],

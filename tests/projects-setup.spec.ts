@@ -54,9 +54,15 @@ function primary(page: Page, width = 1194) {
 const posts = (api: FakeApi, path: string) =>
   api.requests.filter((r) => r.method === 'POST' && r.path === `/api${path}`);
 
+/** Types into the folder field once it is on (the connection is live), key by key. */
+async function typeFolder(page: Page, typed: string) {
+  await expect(field(page, 'Folder')).toBeEnabled();
+  await field(page, 'Folder').pressSequentially(typed);
+}
+
 /** Types into the folder field and chooses a suggestion. */
 async function chooseFolder(page: Page, typed: string, choice: string) {
-  await field(page, 'Folder').pressSequentially(typed);
+  await typeFolder(page, typed);
   await page.getByRole('option', { name: choice, exact: true }).click();
 }
 
@@ -97,7 +103,7 @@ for (const size of sizes) {
         );
 
         // Typing suggests the folders in the folder typed, ~ being the home folder.
-        await field(page, 'Folder').pressSequentially('~/Code/storef');
+        await typeFolder(page, '~/Code/storef');
         const list = page.getByRole('listbox', { name: 'Folders on leto' });
         await expect(list.getByRole('option')).toHaveText([
           '~/Code/storefront',
@@ -340,7 +346,7 @@ test.describe('adding a project', () => {
   test('a folder outside the home folder is refused at the field', async ({ page }) => {
     const api = await fakeApi(page, { setup: setup() });
     await page.goto('/add/project');
-    await field(page, 'Folder').pressSequentially('/etc/ng');
+    await typeFolder(page, '/etc/ng');
     const problem = page.locator('#project-folder-problem');
     await expect(problem).toContainText('That folder is outside your home folder');
     await expect(problem.locator('[data-problem]')).toHaveAttribute('data-field', 'path');
@@ -422,11 +428,31 @@ test.describe('adding a project', () => {
     const api = await fakeApi(page, { open: false, setup: setup() });
     await page.goto('/add/project');
     await expect(page.locator('#connection-reason')).toContainText('Connecting to leto.');
-    await field(page, 'Folder').fill('~/Code/storefront');
-    await field(page, 'Folder').press('Enter');
-    await expect(primary(page)).toBeDisabled();
-    expect(posts(api, '/v1/setup/detect')).toHaveLength(0);
+    await expect(field(page, 'Folder')).toBeDisabled();
     await expect(field(page, 'Folder')).toHaveAttribute('aria-describedby', 'connection-reason');
+    await expect(primary(page)).toBeDisabled();
+    await expect(primary(page)).toHaveAttribute('aria-describedby', 'connection-reason');
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(0);
+    await api.open();
+    await expect(field(page, 'Folder')).toBeEnabled();
+    await expect(primary(page)).not.toHaveAttribute('aria-describedby', 'connection-reason');
+  });
+
+  test('a folder typed when the connection drops is looked at once it is back', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, { setup: setup() });
+    await page.goto('/add/project');
+    await field(page, 'Folder').fill('~/Code/storefront');
+    await api.drop();
+    await expect(field(page, 'Folder')).toBeDisabled();
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(0);
+    // The stream comes back on its own a second later.
+    await expect(field(page, 'Folder')).toBeEnabled({ timeout: 10_000 });
+    await expect
+      .poll(() => posts(api, '/v1/setup/detect').map((r) => r.body))
+      .toEqual([{ server: 'local', path: '/home/ecs/Code/storefront' }]);
+    await expect(field(page, 'Name')).toHaveValue('storefront');
   });
 
   test('Cancel asks first once a folder is typed', async ({ page }) => {
@@ -739,7 +765,7 @@ test.describe('routes, presets and the registry', () => {
     });
     await page.goto('/add/project?server=build-box');
     const folder = field(page, 'Folder');
-    await folder.pressSequentially('/home/dev/a');
+    await typeFolder(page, '/home/dev/a');
     await expect(page.locator('#project-folder-problem')).toContainText(
       'The server refused the key',
     );
@@ -1463,5 +1489,271 @@ test.describe('fixes to the project form', () => {
     await expect(found(page)).toContainText(/Found in .*\/Code\/storefront/);
     // The first look was refused before the fake core saw it: this is the second.
     expect(posts(api, '/v1/setup/detect')).toHaveLength(1);
+  });
+});
+
+test.describe('the whole-branch review fixes', () => {
+  test.use({ viewport: sizes[0].viewport });
+
+  /** Holds the core's answer to route until the returned function is called. */
+  async function hold(page: Page, url: string) {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(url, async (route) => {
+      await held;
+      return route.fallback();
+    });
+    return release;
+  }
+
+  // The routes the folder's look finds now: other than the saved ones.
+  const lookedAgain = [{ port: 3000, role: 'web' as const, label: 'web', hosts: [] }];
+
+  test('Enter on the saved folder keeps the saved routes', async ({ page }) => {
+    const api = await fakeApi(page, editing({ draft: () => ({ routes: lookedAgain }) }));
+    await page.goto('/projects/storefront/edit');
+    await expect.poll(() => posts(api, '/v1/setup/detect').length).toBe(1);
+    await field(page, 'Folder').press('Enter');
+    await expect.poll(() => posts(api, '/v1/setup/detect').length).toBe(2);
+    await expect(
+      found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
+    ).toHaveText(['storefront.test:80', 'mail.storefront.test:8025', '5432, on leto only']);
+    await expect(found(page)).not.toContainText('The routes were worked out again');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    expect(puts(api)[0].body).toMatchObject({ routes: storefront.routes });
+  });
+
+  test('a registry answer in edit mode works the saved routes out again, and says so', async ({
+    page,
+  }) => {
+    let trusted = false;
+    await fakeApi(
+      page,
+      editing({
+        draft: () => (trusted ? { routes: lookedAgain } : { registryQuestion: true }),
+        overrides: {
+          'POST /api/v1/setup/registry': () => {
+            trusted = true;
+            return { body: {} };
+          },
+        },
+      }),
+    );
+    await page.goto('/projects/storefront/edit');
+    await page
+      .getByRole('region', { name: 'Use presets from the Nearhost registry?' })
+      .getByRole('button', { name: 'Use them' })
+      .click();
+    await expect(found(page)).toContainText(
+      'The routes were worked out again for /home/ecs/Code/storefront.',
+    );
+    await expect(
+      found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
+    ).toHaveText(['storefront.test:3000']);
+  });
+
+  test('a name typed while the folder is looked at is kept', async ({ page }) => {
+    await fakeApi(page, { setup: setup() });
+    const release = await hold(page, '**/api/v1/setup/detect');
+    await page.goto('/add/project');
+    await field(page, 'Folder').fill('~/Code/storefront');
+    await field(page, 'Folder').press('Enter');
+    await expect(found(page)).toContainText('Looking at');
+    await field(page, 'Name').fill('shop');
+    release();
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await expect(field(page, 'Name')).toHaveValue('shop');
+    await expect(field(page, 'Address')).toHaveValue('shop');
+  });
+
+  test('Add waits for the names check', async ({ page }) => {
+    await fakeApi(page, { setup: setup() });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await expect(primary(page)).toBeEnabled();
+    const release = await hold(page, '**/api/v1/setup/names');
+    await field(page, 'Name').fill('shop');
+    await page.waitForTimeout(600);
+    await expect(primary(page)).toBeDisabled();
+    release();
+    await expect(primary(page)).toBeEnabled();
+  });
+
+  test('the project page never says there is no project while the state catches up', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const seen = { missing: false };
+      (window as unknown as { seen: typeof seen }).seen = seen;
+      new MutationObserver(() => {
+        if (document.body?.textContent?.includes('There is no project called')) seen.missing = true;
+      }).observe(document, { subtree: true, childList: true, characterData: true });
+    });
+    await fakeApi(page, { setup: setup({ configDelay: 1500 }) });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('storefront');
+    await expect(page.locator('main')).not.toContainText('Starting storefront…');
+    expect(
+      await page.evaluate(() => (window as unknown as { seen: { missing: boolean } }).seen),
+    ).toEqual({ missing: false });
+  });
+
+  test('a project the state has not caught up with is shown as starting', async ({ page }) => {
+    await fakeApi(page, { setup: setup({ configDelay: 5000 }) });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/, { timeout: 6000 });
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Starting storefront…' }),
+    ).toBeVisible();
+    await expect(page.locator('main')).not.toContainText('There is no project called');
+    await expect(page.getByRole('status').filter({ hasText: 'Starting storefront…' })).toBeHidden({
+      timeout: 6000,
+    });
+  });
+
+  test('Back after adding goes where the form was opened from, not to the form', async ({
+    page,
+  }) => {
+    await fakeApi(page, { setup: setup() });
+    await page.goto('/');
+    await page.locator('main').getByRole('link', { name: 'Add project' }).click();
+    await expect(page).toHaveURL(/\/add\/project$/);
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/$/);
+  });
+
+  test('a lost add whose state read fails too counts as added once the connection is back', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, { setup: setup() });
+    let down = false;
+    await page.route('**/api/v1/state', (route) =>
+      down ? route.abort('connectionreset') : route.fallback(),
+    );
+    let adds = 0;
+    await page.route('**/api/v1/projects', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      adds++;
+      // The core saved it, then the connection dropped before the answer, and stays down a while.
+      api.setup.projects.push(saved());
+      api.state.projects = { storefront: projectStatus() };
+      api.state.sites = { storefront: { routes: [] } };
+      api.state.seq++;
+      down = true;
+      await api.drop();
+      return route.abort('connectionreset');
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page.locator('[data-connection]')).toHaveText("Can't reach leto");
+    await expect(page).toHaveURL(/\/add\/project$/);
+    down = false;
+    await expect(page).toHaveURL(/\/projects\/storefront$/, { timeout: 15_000 });
+    expect(adds).toBe(1);
+    await expect(page.locator('#project-problem')).toHaveCount(0);
+  });
+
+  test('a lost add that lands after the user left the form never moves them', async ({ page }) => {
+    const api = await fakeApi(page, { setup: setup() });
+    let down = false;
+    await page.route('**/api/v1/state', (route) =>
+      down ? route.abort('connectionreset') : route.fallback(),
+    );
+    await page.route('**/api/v1/projects', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      api.setup.projects.push(saved());
+      api.state.projects = { storefront: projectStatus() };
+      api.state.sites = { storefront: { routes: [] } };
+      api.state.seq++;
+      down = true;
+      await api.drop();
+      return route.abort('connectionreset');
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page.locator('[data-connection]')).toHaveText("Can't reach leto");
+    // The save waits for the connection; the user leaves meanwhile.
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    const entries = await page.evaluate(() => history.length);
+    const reads = () => api.requests.filter((r) => r.path === '/api/v1/state').length;
+    const before = reads();
+    down = false;
+    await expect.poll(reads, { timeout: 15_000 }).toBeGreaterThan(before);
+    await expect(page.locator('[data-connection]')).not.toHaveText("Can't reach leto");
+    await page.waitForTimeout(1500);
+    await expect(page).toHaveURL(/\/$/);
+    expect(await page.evaluate(() => history.length)).toBe(entries);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
+  });
+
+  test('after a lost add, the next tap refused as taken is the add found in place', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, { setup: setup() });
+    let down = false;
+    await page.route('**/api/v1/state', (route) =>
+      down ? route.abort('connectionreset') : route.fallback(),
+    );
+    let first = true;
+    await page.route('**/api/v1/projects', async (route) => {
+      if (route.request().method() !== 'POST' || !first) return route.fallback();
+      first = false;
+      api.setup.projects.push(saved());
+      api.state.projects = { storefront: projectStatus() };
+      api.state.sites = { storefront: { routes: [] } };
+      down = true;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await primary(page).click();
+    await expect(page.locator('#project-problem')).toContainText('No answer came back');
+    // The connection is back, and the state with the project in it reaches the app.
+    down = false;
+    const reads = () => api.requests.filter((r) => r.path === '/api/v1/state').length;
+    const before = reads();
+    await api.send(envelope(api.state.seq + 1, { kind: 'config' }));
+    await expect.poll(reads).toBeGreaterThan(before);
+    await page.waitForTimeout(200);
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    // The second add reached the fake core (the first was aborted before it), which refused it.
+    expect(posts(api, '/v1/projects')).toHaveLength(1);
+    expect(api.setup.projects.map((p) => p.name)).toEqual(['storefront']);
+  });
+});
+
+test.describe('a problem on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('is scrolled into view and focused after a failed add', async ({ page }) => {
+    await fakeApi(page, { setup: setup() });
+    await page.route('**/api/v1/projects', (route) =>
+      route.request().method() === 'POST' ? route.abort('connectionreset') : route.fallback(),
+    );
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    // The primary action is in the bottom bar; the top of the form is scrolled away.
+    await expect(primary(page, 390)).toBeEnabled();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(page.getByRole('heading', { level: 1 })).not.toBeInViewport();
+    await primary(page, 390).click();
+    const problem = page.locator('#project-problem');
+    await expect(problem).toContainText('No answer came back');
+    await expect(problem).toBeInViewport();
+    await expect(problem).toBeFocused();
   });
 });

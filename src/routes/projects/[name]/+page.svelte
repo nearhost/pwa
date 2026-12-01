@@ -103,6 +103,8 @@
       <p class="quiet" role="status">
         {appState.connection === 'signed-out' ? '' : `Connecting to ${machine}…`}
       </p>
+    {:else if !status && page.state.saved}
+      <p class="quiet" role="status">Starting {name}…</p>
     {:else if !status}
       <div class="panel">
         <p>There is no project called {name} on {machine}.</p>
