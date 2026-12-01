@@ -2,6 +2,8 @@
 // data, some private modes); a setting then reads as its default, and a change made here is kept
 // in memory, so it lasts the session.
 
+import { dismissals } from './dismissals.svelte.js';
+
 export type OpenProjectsIn = 'app' | 'browser';
 
 const openKey = 'nearhost.openProjectsIn';
@@ -93,4 +95,5 @@ export function dismissOpened(treeId: string, opened: string) {
   } catch {
     // Not kept in storage; remembered above for this session.
   }
+  dismissals.version++;
 }

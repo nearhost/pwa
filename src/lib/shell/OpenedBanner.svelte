@@ -8,8 +8,9 @@
   import { appState } from '#lib/state.svelte.js';
   import { readerHref, readerTarget } from '#lib/documents/model.js';
   import { dismissedAt } from '#lib/settings.js';
+  import { dismissals } from '#lib/dismissals.svelte.js';
   import { Arrivals } from '#lib/overview/arrivals.js';
-  import { openedEntries, type OpenedEntry } from '#lib/overview/opened.js';
+  import { openedEntries, time, type OpenedEntry } from '#lib/overview/opened.js';
 
   const arrivals = new Arrivals();
   let arrival = $state<OpenedEntry>();
@@ -23,6 +24,14 @@
     const found = arrivals.see(openedEntries(state, machine, dismissedAt));
     // Held while the session doesn't yet say whether the core opens links; dropped if it does.
     if (found && opensLinks !== true && document.visibilityState === 'visible') arrival = found;
+  });
+
+  // Dismissing that document's row in the overview's list clears its banner too.
+  $effect(() => {
+    void dismissals.version;
+    if (!arrival) return;
+    const mark = dismissedAt(arrival.treeId);
+    if (mark !== undefined && time(mark) >= time(arrival.opened)) arrival = undefined;
   });
 
   // A core that opens links itself has no use for the banner: drop what was held.
