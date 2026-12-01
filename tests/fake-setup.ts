@@ -213,6 +213,18 @@ export function createSetup(opts: SetupOptions, api: Api) {
   }
 
   const serverSetup = (s: SetupServerRecord): ServerSetup => {
+    // `ssh -G` resolves an alias of the SSH config to the host, user and port it names.
+    const configured = (opts.sshHosts ?? []).find((h) => h.alias === s.sshHost);
+    if (configured) {
+      return {
+        name: s.name,
+        sshHost: s.sshHost,
+        host: configured.host,
+        user: configured.user,
+        port: configured.port,
+        projects: fake.projects.filter((p) => p.server === s.name).map((p) => p.name),
+      };
+    }
     const parts = splitSSHHost(s.sshHost);
     return {
       name: s.name,

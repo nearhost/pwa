@@ -3,6 +3,7 @@
 import { expect, test, type Page } from './test.js';
 import { fakeApi, type FakeApi, type SetupOptions } from './fake-api.js';
 import { schemes, sizes } from './sizes.js';
+import { project } from './fixtures.js';
 
 const buildBox = { alias: 'build-box', host: 'build.lan', user: 'dev', port: 22 };
 
@@ -435,5 +436,275 @@ test.describe('adding a server', () => {
       .getByRole('link', { name: 'Add a server' })
       .click();
     await expect(page).toHaveURL(/\/add\/server$/);
+  });
+});
+
+// Editing and removing a server: build-box, which serves api and worker.
+const editing = (sshHost = 'dev@build.lan') => ({
+  state: {
+    projects: { api: project('running'), worker: project('running') },
+    sites: {
+      api: { server: 'build-box', routes: [] },
+      worker: { server: 'build-box', routes: [] },
+    },
+    servers: {
+      'build-box': { health: {} as never, status: 'connected' as const, message: '' },
+    },
+  },
+  setup: {
+    servers: [{ name: 'build-box', sshHost }],
+    projects: [
+      { name: 'api', server: 'build-box', path: '/srv/api' },
+      { name: 'worker', server: 'build-box', path: '/srv/worker' },
+    ],
+    sshHosts: [{ alias: 'build-box', host: 'build.lan', user: 'dev', port: 22 }],
+    hostKeys: {
+      'dev@build.lan': { known: 'yes' as const },
+      'dev@other.lan': { known: 'yes' as const },
+      'build-box': { known: 'yes' as const, host: 'build.lan' },
+    },
+  },
+});
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`edit a server, ${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+      const width = size.viewport.width;
+
+      test('renames a server with two projects, and the overview groups them under it', async ({
+        page,
+      }) => {
+        const api = await fakeApi(page, editing());
+        await page.goto('/servers/build-box/edit');
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit build-box');
+        await expect(field(page, 'Name')).toHaveValue('build-box');
+        await expect(field(page, 'Host')).toHaveValue('build.lan');
+        await expect(field(page, 'User')).toHaveValue('dev');
+        await expect(field(page, 'Port')).toHaveValue('22');
+        await expect(page.locator('main')).not.toContainText('move with it');
+
+        await field(page, 'Name').fill('ci-box');
+        await expect(page.locator('main')).toContainText('Its 2 projects move with it.');
+        // The place is unchanged, so Save needs no sign-in.
+        const save = primary(page, width);
+        await expect(save).toHaveText('Save');
+        await expect(save).toBeEnabled();
+        await save.click();
+
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
+        await expect(page.getByRole('heading', { level: 2, name: 'ci-box' })).toBeVisible();
+        await expect(page.getByRole('heading', { level: 2, name: 'build-box' })).toBeHidden();
+        const puts = api.requests.filter((r) => r.method === 'PUT');
+        expect(puts).toHaveLength(1);
+        expect(puts[0].path).toBe('/api/v1/servers/build-box');
+        expect(puts[0].body).toEqual({ name: 'ci-box', sshHost: 'dev@build.lan' });
+      });
+
+      test('removes a server after the dialog names its projects', async ({ page }) => {
+        const api = await fakeApi(page, editing());
+        await page.goto('/servers/build-box/edit');
+        const remove = page.getByRole('button', { name: 'Remove build-box' });
+        await expect(remove).toBeVisible();
+        await remove.click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog).toContainText('Remove build-box?');
+        await expect(dialog).toContainText(
+          'Nearhost stops serving its projects and forgets them: api, worker.',
+        );
+        await dialog.getByRole('button', { name: 'Keep it' }).click();
+        await expect(dialog).toBeHidden();
+        expect(api.requests.some((r) => r.method === 'DELETE')).toBe(false);
+
+        await remove.click();
+        await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+        await expect(page).toHaveURL(/\/$/);
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
+        expect(api.setup.servers).toEqual([]);
+        const deletes = api.requests.filter((r) => r.method === 'DELETE');
+        expect(deletes.map((r) => r.path)).toEqual(['/api/v1/servers/build-box']);
+      });
+    });
+  }
+}
+
+test.describe('edit a server', () => {
+  test('a changed host waits for the aside to sign in, then saves it', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.goto('/servers/build-box/edit');
+    const save = primary(page, 1194);
+    await expect(save).toBeEnabled();
+    await field(page, 'Host').fill('other.lan');
+    await expect(save).toBeDisabled();
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(aside(page)).toContainText('Signed in');
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect(page).toHaveURL(/\/#machine-build-box$/);
+    const puts = api.requests.filter((r) => r.method === 'PUT');
+    expect(puts.map((r) => r.body)).toEqual([{ name: 'build-box', sshHost: 'dev@other.lan' }]);
+  });
+
+  test('a server from the SSH config keeps it until Host, User or Port change', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, editing('build-box'));
+    await page.goto('/servers/build-box/edit');
+    await expect(page.locator('main')).toContainText('From the SSH config: build-box');
+    await field(page, 'Name').fill('ci-box');
+    await primary(page, 1194).click();
+    await expect(page).toHaveURL(/\/#machine-ci-box$/);
+    const puts = api.requests.filter((r) => r.method === 'PUT');
+    expect(puts.map((r) => r.body)).toEqual([{ name: 'ci-box', sshHost: 'build-box' }]);
+
+    await page.goto('/servers/ci-box/edit');
+    await field(page, 'User').fill('root');
+    await expect(page.locator('main')).not.toContainText('From the SSH config');
+    await expect(primary(page, 1194)).toBeDisabled();
+  });
+
+  test('a server with no projects says so when removing', async ({ page }) => {
+    await fakeApi(page, {
+      state: { projects: {}, sites: {} },
+      setup: { servers: [{ name: 'spare', sshHost: 'dev@spare.lan' }] },
+    });
+    await page.goto('/servers/spare/edit');
+    await page.getByRole('button', { name: 'Remove spare' }).click();
+    await expect(page.getByRole('dialog')).toContainText('It has no projects.');
+    await expect(page.locator('main')).not.toContainText('move with it');
+  });
+
+  test('the local machine and an unknown server are not found', async ({ page }) => {
+    await fakeApi(page, editing());
+    for (const name of ['local', 'nosuch']) {
+      await page.goto(`/servers/${name}/edit`);
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Page not found');
+      await expect(page.getByRole('link', { name: 'Go to the overview' })).toBeVisible();
+    }
+  });
+
+  test('writes wait while the connection is not live', async ({ page }) => {
+    await fakeApi(page, { ...editing(), open: false });
+    await page.goto('/servers/build-box/edit');
+    await expect(page.getByRole('button', { name: 'Remove build-box' })).toBeDisabled();
+    await expect(primary(page, 1194)).toBeDisabled();
+  });
+
+  test('Cancel asks first after a change', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/servers/build-box/edit');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/$/);
+
+    await page.goto('/servers/build-box/edit');
+    await field(page, 'Name').fill('ci-box');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Discard this?');
+    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(field(page, 'Name')).toHaveValue('ci-box');
+    await page.getByRole('link', { name: 'Cancel' }).click();
+    await dialog.getByRole('button', { name: 'Discard' }).click();
+    await expect(page).toHaveURL(/\/$/);
+  });
+
+  test('a PUT whose answer is lost but landed counts as saved', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.route('**/api/v1/servers/build-box', async (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      // The core saved the rename, then the connection dropped before the answer.
+      api.setup.servers[0].name = 'ci-box';
+      for (const p of api.setup.projects) p.server = 'ci-box';
+      api.state.servers = { 'ci-box': api.state.servers!['build-box'] };
+      for (const site of Object.values(api.state.sites ?? {})) site.server = 'ci-box';
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/servers/build-box/edit');
+    await field(page, 'Name').fill('ci-box');
+    await primary(page, 1194).click();
+    await expect(page).toHaveURL(/\/#machine-ci-box$/);
+    await expect(page.getByRole('alert')).toBeHidden();
+  });
+
+  test('a DELETE whose answer is lost but landed counts as removed', async ({ page }) => {
+    const api = await fakeApi(page, editing());
+    await page.route('**/api/v1/servers/build-box', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback();
+      api.setup.servers.length = 0;
+      api.setup.projects.length = 0;
+      api.state.servers = {};
+      api.state.projects = {};
+      api.state.sites = {};
+      api.state.seq++;
+      return route.abort('connectionreset');
+    });
+    await page.goto('/servers/build-box/edit');
+    await page.getByRole('button', { name: 'Remove build-box' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('dialog')).toBeHidden();
+  });
+
+  test('a rate-limited remove says when to try again, and Remove waits', async ({ page }) => {
+    const setup = editing().setup;
+    await fakeApi(page, {
+      ...editing(),
+      setup: {
+        ...setup,
+        overrides: {
+          'DELETE /api/v1/servers/build-box': () => ({
+            status: 429,
+            headers: { 'Retry-After': '2' },
+            body: {
+              error: 'Too many requests',
+              title: 'Too many requests from this device',
+              status: 429,
+              code: 'setup.rate-limited',
+            },
+          }),
+        },
+      },
+    });
+    await page.goto('/servers/build-box/edit');
+    await page.getByRole('button', { name: 'Remove build-box' }).click();
+    const dialog = page.getByRole('dialog');
+    const confirm = dialog.getByRole('button', { name: 'Remove', exact: true });
+    await confirm.click();
+    await expect(dialog).toContainText(/Try again in 0:0\d\./);
+    await expect(confirm).toBeDisabled();
+    await expect(dialog).not.toContainText('Try again in');
+    await expect(confirm).toBeEnabled();
+  });
+
+  test('a failed read of the server can be tried again', async ({ page }) => {
+    let fail = true;
+    await fakeApi(page, editing());
+    await page.route('**/api/v1/setup/servers/build-box', (route) =>
+      fail
+        ? route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              error: 'broke',
+              title: 'The core broke',
+              status: 500,
+              code: 'x.broke',
+            }),
+          })
+        : route.fallback(),
+    );
+    await page.goto('/servers/build-box/edit');
+    await expect(page.getByText('The core broke')).toBeVisible();
+    fail = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit build-box');
+  });
+
+  test('the overview links each server to its form', async ({ page }) => {
+    await fakeApi(page, editing());
+    await page.goto('/');
+    await page.getByRole('link', { name: 'Edit build-box' }).click();
+    await expect(page).toHaveURL(/\/servers\/build-box\/edit$/);
   });
 });

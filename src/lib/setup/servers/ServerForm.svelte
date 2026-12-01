@@ -10,13 +10,14 @@
   import { ApiError } from '#lib/api/client.js';
   import type { Problem, ServerSetup, SSHHost } from '#lib/api/types.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
+  import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
   import Segmented from '#lib/ui/Segmented.svelte';
   import ProblemNotice from '../ProblemNotice.svelte';
   import SetupPage from '../SetupPage.svelte';
   import { fieldOf } from '../problems.js';
   import { saveOnce } from '../save.js';
-  import { sshHostOf } from '../ssh-host.js';
+  import { splitSSHHost, sshHostOf } from '../ssh-host.js';
   import ConnectAside from './ConnectAside.svelte';
   import { Connection, problemOf, type Method } from './connect.svelte.js';
   import { afterAdd, countdown, deviceOf, portOf } from './model.js';
@@ -39,16 +40,36 @@
   let user = $state(start.user);
   let portText = $state(start.port);
   // The SSH config's host the fields came from, which is then the whole SSH host.
-  let alias: string | undefined = $state();
+  // An edited server's SSH host that is a bare name ssh resolves to another host is one from the
+  // config, kept as it is until Host, User or Port change.
+  let alias: string | undefined = $state(
+    untrack(() => {
+      const from = initial?.sshHost;
+      if (!from) return undefined;
+      const parts = splitSSHHost(from);
+      return !parts.user && parts.port === '' && parts.host === from && initial.host !== from
+        ? from
+        : undefined;
+    }),
+  );
 
   const connection = new Connection();
 
   const port = $derived(portOf(portText));
-  const sshHost = $derived(
-    host.trim() && port !== undefined
-      ? sshHostOf({ alias, user: user.trim(), host: host.trim(), port })
-      : '',
+  // Where the form says the server is reached. An edit that leaves Host, User and Port alone keeps
+  // the server's own SSH host, which may be a form the fields can't make (an alias, a URI).
+  const placeChanged = $derived(
+    host !== start.host || user !== start.user || portText !== start.port || alias !== undefined,
   );
+  const sshHost = $derived(
+    mode === 'edit' && initial && !placeChanged
+      ? initial.sshHost
+      : host.trim() && port !== undefined
+        ? sshHostOf({ alias, user: user.trim(), host: host.trim(), port })
+        : '',
+  );
+  // An edit that changes the SSH host needs the aside to sign in to the new one first.
+  const needsSignIn = $derived(mode === 'add' || (!!initial && sshHost !== initial.sshHost));
 
   // The hosts in the SSH config of the core's machine: read once the core has answered (its
   // session), and again when the connection is live if that failed.
@@ -73,7 +94,7 @@
   let now = $state(Date.now());
   onMount(() => {
     const timer = setInterval(() => {
-      if (waitUntil > now || connection.wait) now = Date.now();
+      if (waitUntil > now || removeUntil > now || connection.wait) now = Date.now();
     }, 250);
     return () => clearInterval(timer);
   });
@@ -126,13 +147,19 @@
   }
 
   async function save() {
-    if (saving || !live || !connection.signedIn || !trimmedName || waitLeft > 0) return;
+    if (saving || !live || (needsSignIn && !connection.signedIn) || !trimmedName || waitLeft > 0)
+      return;
     saving = true;
     problem = undefined;
     const body = { name: trimmedName, sshHost };
     try {
       if (mode === 'edit' && initial) {
-        await apiClient().send('PUT', '/v1/servers/{name}', body, { name: initial.name });
+        const from = initial.name;
+        await saveOnce(
+          () => apiClient().send('PUT', '/v1/servers/{name}', body, { name: from }),
+          // Only a rename shows in the state: the new name there and the old one gone.
+          (state) => body.name !== from && !!state.servers?.[body.name] && !state.servers?.[from],
+        );
       } else {
         await saveOnce(
           () => apiClient().send('POST', '/v1/servers', body),
@@ -157,9 +184,52 @@
     }
   }
 
+  // Removing the server, in edit mode.
+  let removing = $state(false);
+  let removeBusy = $state(false);
+  let removeError = $state('');
+  let removeButton: HTMLButtonElement | undefined = $state();
+  const projects = $derived(initial?.projects ?? []);
+  const renamed = $derived(mode === 'edit' && !!initial && trimmedName !== initial.name);
+
+  let removeUntil = $state(0);
+  const removeLeft = $derived(Math.max(0, (removeUntil - now) / 1000));
+  const removeReason = $derived(
+    !live
+      ? `Can't reach ${machine} right now, so nothing can be removed.`
+      : removeLeft > 0
+        ? `Try again in ${countdown(removeLeft)}.`
+        : '',
+  );
+
+  async function remove() {
+    if (!initial || removeBusy || !live || removeLeft > 0) return;
+    removeBusy = true;
+    removeError = '';
+    const target = initial.name;
+    try {
+      await saveOnce(
+        () => apiClient().send('DELETE', '/v1/servers/{name}', undefined, { name: target }),
+        (state) => !state.servers?.[target],
+      );
+      saved = true;
+      removing = false;
+      await goto(resolve('/'));
+    } catch (error) {
+      const p = problemOf(error);
+      removeError = [p.title, p.detail].filter(Boolean).join(': ');
+      if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+        now = Date.now();
+        removeUntil = now + error.retryAfter * 1000;
+      }
+    } finally {
+      removeBusy = false;
+    }
+  }
+
   const primary = $derived({
     label: mode === 'edit' ? 'Save' : trimmedName ? `Add ${trimmedName}` : 'Add a server',
-    disabled: !live || !connection.signedIn || !trimmedName || waitLeft > 0,
+    disabled: !live || (needsSignIn && !connection.signedIn) || !trimmedName || waitLeft > 0,
     busy: saving,
     onclick: save,
   });
@@ -214,6 +284,10 @@
       </div>
     {/if}
 
+    {#if mode === 'edit' && alias}
+      <p class="hint">From the SSH config: <code>{alias}</code></p>
+    {/if}
+
     <div class="grid">
       <div class="field">
         <label for="server-name">Name</label>
@@ -229,6 +303,12 @@
           aria-invalid={problemField === 'name' || undefined}
           aria-describedby={problemField === 'name' ? 'server-name-problem' : undefined}
         />
+        {#if renamed && projects.length > 0}
+          <p class="hint">
+            {#if projects.length === 1}Its project moves with it.{:else}Its {projects.length} projects
+              move with it.{/if}
+          </p>
+        {/if}
         {#if problem && problemField === 'name'}
           <div id="server-name-problem">
             <ProblemNotice {problem} field="name" />
@@ -307,14 +387,56 @@
       </button>
     </div>
 
-    {#if trimmedName}
+    {#if mode === 'add' && trimmedName}
       <p class="hint">
         Once it's added, agents working on {trimmedName} can ask to add projects with
         <code>/nearhost add</code>.
       </p>
     {/if}
+
+    {#if mode === 'edit' && initial}
+      <div class="remove">
+        <button
+          type="button"
+          class="danger"
+          bind:this={removeButton}
+          disabled={!live}
+          aria-describedby={describedBy}
+          onclick={() => {
+            removeError = '';
+            removing = true;
+          }}
+        >
+          Remove {initial.name}
+        </button>
+      </div>
+    {/if}
   </form>
 </SetupPage>
+
+{#if mode === 'edit' && initial}
+  <ConfirmDialog
+    open={removing}
+    title={`Remove ${initial.name}?`}
+    confirmLabel="Remove"
+    busyLabel="Removing…"
+    cancelLabel="Keep it"
+    busy={removeBusy}
+    error={[removeError, removeReason].filter(Boolean).join(' ')}
+    confirmDisabled={!live || removeLeft > 0}
+    onconfirm={remove}
+    oncancel={() => {
+      removing = false;
+      removeButton?.focus();
+    }}
+  >
+    {#if projects.length > 0}
+      Nearhost stops serving its projects and forgets them: {projects.join(', ')}.
+    {:else}
+      It has no projects.
+    {/if}
+  </ConfirmDialog>
+{/if}
 
 <style>
   .fields {
@@ -431,6 +553,39 @@
     font-weight: 600;
     cursor: pointer;
     transition: transform 150ms ease-out;
+  }
+
+  .remove {
+    margin-top: 12px;
+    padding-top: 18px;
+    border-top: 1px solid var(--nh-line);
+  }
+
+  .danger {
+    min-height: 44px;
+    padding: 0 18px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--pwa-failed);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 150ms ease-out;
+  }
+
+  .danger:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .danger:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .danger:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .host:active,
