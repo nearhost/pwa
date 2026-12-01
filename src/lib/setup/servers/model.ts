@@ -58,3 +58,17 @@ export function afterAdd(
   }
   return { path: '/', hash: `#machine-${name}` };
 }
+
+/**
+ * Whether saving the form first checks that the core can sign in: every add, and an edit that
+ * moved the SSH host; not when the connection to this place already signed in in this form.
+ */
+export function needsCheck(
+  mode: 'add' | 'edit',
+  savedSshHost: string | undefined,
+  sshHost: string,
+  signedIn: boolean,
+): boolean {
+  if (signedIn) return false;
+  return mode === 'add' || sshHost !== savedSshHost;
+}

@@ -89,6 +89,9 @@ export class Connection {
   // Where POST /v1/setup/key makes a key, once GET /v1/setup/key has said.
   private makesAt: string | undefined;
   private generation = 0;
+  // What start() was asked to do once signed in: the form's save. Gone after it ran, a reset or
+  // another start.
+  private then: (() => void) | undefined = $state();
   private readonly client: () => SetupClient;
 
   constructor(client: () => SetupClient = apiClient, now: () => number = Date.now) {
@@ -118,7 +121,34 @@ export class Connection {
     return this.inflight > 0;
   }
 
-  /** Connect has been pressed since the last reset. */
+  /**
+   * What only the user can give now, when the connection waits for it: trusting the host key,
+   * making a key, a password, or the choice of a password once the key is refused.
+   */
+  get asking(): 'trust' | 'make-key' | 'password' | 'password-offer' | undefined {
+    if (this.signedIn) return undefined;
+    if (this.hostKey?.kind === 'unknown') return 'trust';
+    if (this.key?.mark === 'waiting' && this.key.canMake) return 'make-key';
+    if (this.passwordRow && this.passwordRow.kind !== 'installed') return 'password';
+    const row = this.signInRow;
+    if (row?.mark === 'failed' && row.kind === 'key-refused' && row.offerPassword) {
+      return 'password-offer';
+    }
+    return undefined;
+  }
+
+  /** It stopped for good: the user can't go on from the aside, only start again. */
+  get failed(): boolean {
+    if (this.signedIn || this.asking) return false;
+    return this.steps.some((s) => s.mark === 'failed' || (s.id === 'key' && s.mark === 'waiting'));
+  }
+
+  /** start() was given something to do once signed in, and it is still on the way. */
+  get following(): boolean {
+    return this.then !== undefined && !this.failed;
+  }
+
+  /** The connection has been started since the last reset. */
   get started(): boolean {
     return this.reach !== undefined;
   }
@@ -144,11 +174,16 @@ export class Connection {
     this.signedInWith = undefined;
     this.waiting.stop();
     this.waitAction = undefined;
+    this.then = undefined;
   }
 
-  /** Starts over for sshHost: reaches it and goes on as far as it can without the user. */
-  start(sshHost: string) {
+  /**
+   * Starts over for sshHost: reaches it and goes on as far as it can without the user. then runs
+   * once, when the core has signed in, however long the user took over what it asked for.
+   */
+  start(sshHost: string, then?: () => void) {
     this.reset();
+    this.then = then;
     this.sshHost = sshHost;
     this.reach = { id: 'reach', mark: 'working' };
     void this.reachHost();
@@ -370,7 +405,7 @@ export class Connection {
     if (answer.ok) {
       this.signInRow = { id: 'sign-in', mark: 'done', kind: 'signed-in' };
       this.signedInWith = 'key';
-      return;
+      return this.signedInNow();
     }
     if (codeOf(answer.error) === 'ssh.auth-failed') {
       this.signInRow = {
@@ -384,6 +419,12 @@ export class Connection {
     this.signInRow = { id: 'sign-in', mark: 'failed', kind: 'problem', problem: answer.problem };
   }
 
+  private signedInNow() {
+    const then = this.then;
+    this.then = undefined;
+    then?.();
+  }
+
   private async installKey(row: Row<'password'>, fingerprint: string, password: string) {
     const sshHost = this.sshHost;
     this.passwordRow = { ...row, busy: true } as Row<'password'>;
@@ -394,7 +435,7 @@ export class Connection {
     if (answer.ok) {
       this.passwordRow = { id: 'password', mark: 'done', kind: 'installed' };
       this.signedInWith = 'password';
-      return;
+      return this.signedInNow();
     }
     const code = codeOf(answer.error);
     if (code === 'ssh.password-refused') {

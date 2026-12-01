@@ -349,4 +349,165 @@ describe('Connection', () => {
       { id: 'reach', mark: 'failed', problem: { title: 'build.lan did not answer' } },
     ]);
   });
+  describe('going on once signed in', () => {
+    it('calls back once the key signs in, and not before', async () => {
+      const { conn } = core();
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      expect(calls).toBe(0);
+      expect(conn.following).toBe(true);
+      await idle(conn);
+      expect(calls).toBe(1);
+      expect(conn.following).toBe(false);
+    });
+
+    it('pauses at an unknown key, and goes on by itself after trust()', async () => {
+      const { fake, conn } = core({ hostKey: hostKey({ known: 'no' }) });
+      fake.on('POST /api/v1/setup/ssh/trust', () => new Response(null, { status: 204 }));
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      await idle(conn);
+      expect(conn.asking).toBe('trust');
+      expect(conn.failed).toBe(false);
+      expect(conn.following).toBe(true);
+      expect(calls).toBe(0);
+      conn.trust();
+      await idle(conn);
+      expect(conn.asking).toBeUndefined();
+      expect(calls).toBe(1);
+    });
+
+    it('pauses at the password, and goes on after the password installs the key', async () => {
+      const { fake, conn } = core();
+      fake.on('POST /api/v1/setup/ssh/install-key', () => json({ ok: true }));
+      conn.method = 'password';
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      await idle(conn);
+      expect(conn.asking).toBe('password');
+      expect(calls).toBe(0);
+      conn.signIn('correct');
+      await idle(conn);
+      expect(calls).toBe(1);
+    });
+
+    it('stays paused at a refused password, and goes on when the next is taken', async () => {
+      const { fake, conn } = core();
+      let taken = false;
+      fake.on('POST /api/v1/setup/ssh/install-key', () =>
+        taken ? json({ ok: true }) : refused(401, 'ssh.password-refused'),
+      );
+      conn.method = 'password';
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      await idle(conn);
+      conn.signIn('wrong');
+      await idle(conn);
+      expect(conn.asking).toBe('password');
+      expect(conn.failed).toBe(false);
+      expect(calls).toBe(0);
+      taken = true;
+      conn.signIn('right');
+      await idle(conn);
+      expect(calls).toBe(1);
+    });
+
+    it('asks for the password when the key is refused and a password can be used', async () => {
+      const { conn } = core({ check: refused(403, 'ssh.auth-failed') });
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      await idle(conn);
+      expect(conn.failed).toBe(false);
+      expect(conn.asking).toBe('password-offer');
+      conn.usePassword();
+      expect(conn.asking).toBe('password');
+      expect(calls).toBe(0);
+    });
+
+    it('pauses to make a key, and goes on after makeKey()', async () => {
+      const { fake, conn } = core({ key: sshKey({ exists: false }) });
+      fake.on('POST /api/v1/setup/key', () => json(sshKey()));
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      await idle(conn);
+      expect(conn.asking).toBe('make-key');
+      conn.makeKey();
+      await idle(conn);
+      expect(calls).toBe(1);
+    });
+
+    it('fails on a changed host key, never going on', async () => {
+      const { conn } = core({
+        hostKey: hostKey({ known: 'changed' }),
+        check: refused(409, 'ssh.host-key-changed'),
+      });
+      let calls = 0;
+      conn.start(sshHost, () => calls++);
+      await idle(conn);
+      expect(conn.failed).toBe(true);
+      expect(conn.asking).toBeUndefined();
+      expect(conn.following).toBe(false);
+      expect(calls).toBe(0);
+    });
+
+    it('fails when the host cannot be reached, a key is refused with no password, or it is rate limited', async () => {
+      const down = core();
+      down.fake.on('POST /api/v1/setup/ssh/host-key', () => refused(503, 'ssh.unreachable'));
+      down.conn.start(sshHost, () => {});
+      await idle(down.conn);
+      expect(down.conn.failed).toBe(true);
+
+      const indirect = core({
+        hostKey: hostKey({ direct: false, fingerprint: '', keyType: '' }),
+        check: refused(403, 'ssh.auth-failed'),
+      });
+      indirect.conn.start(sshHost, () => {});
+      await idle(indirect.conn);
+      expect(indirect.conn.failed).toBe(true);
+
+      const limited = core();
+      limited.fake.on('POST /api/v1/setup/ssh/host-key', () =>
+        refused(429, 'setup.rate-limited', {}, { 'Retry-After': '2' }),
+      );
+      limited.conn.start(sshHost, () => {});
+      await idle(limited.conn);
+      expect(limited.conn.failed).toBe(true);
+      expect(limited.conn.waitLeft('connect')).toBeGreaterThan(0);
+    });
+
+    it('fails at a key with a passphrase that cannot be replaced', async () => {
+      const { conn } = core({
+        key: refused(409, 'setup.key-has-passphrase', {
+          data: { path: '/home/ecs/.ssh/id_ed25519' },
+        }),
+      });
+      conn.start(sshHost, () => {});
+      await idle(conn);
+      expect(conn.failed).toBe(true);
+    });
+
+    it('drops the callback on reset(), and on another start()', async () => {
+      const { conn } = core({ hostKey: hostKey({ known: 'no' }) });
+      let first = 0;
+      let second = 0;
+      conn.start(sshHost, () => first++);
+      await idle(conn);
+      conn.reset();
+      expect(conn.following).toBe(false);
+      conn.start(sshHost, () => first++);
+      conn.start(sshHost, () => second++);
+      await idle(conn);
+      expect(first).toBe(0);
+      conn.start(sshHost);
+      expect(second).toBe(0);
+    });
+
+    it('does not call back for a start with none', async () => {
+      const { conn } = core();
+      conn.start(sshHost);
+      await idle(conn);
+      expect(conn.signedIn).toBe(true);
+      expect(conn.following).toBe(false);
+    });
+  });
 });

@@ -1,8 +1,10 @@
 <script lang="ts">
   // The server form, as the canvas's AddServer: Name, Host, User and Port (or a host from the SSH
   // config of the core's machine, which fills them), how to sign in, and the aside that connects
-  // from that machine. The server is added once the aside has signed in, through saveOnce, so a
-  // lost answer never adds it twice. Changing where it connects starts the aside over.
+  // from that machine. The one primary action first has the aside check the connection (when
+  // that is new: every add, an edit that moves the server), stopping where only the user can go on
+  // (trusting a key, a password), then saves through saveOnce, so a lost answer never adds it
+  // twice. Changing where it connects starts the aside over.
   import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -22,7 +24,7 @@
   import { Wait, countdown } from '../wait.svelte.js';
   import ConnectAside from './ConnectAside.svelte';
   import { Connection, type Method } from './connect.svelte.js';
-  import { afterAdd, deviceOf, portOf } from './model.js';
+  import { afterAdd, deviceOf, needsCheck, portOf } from './model.js';
 
   let { mode, initial }: { mode: 'add' | 'edit'; initial?: ServerSetup } = $props();
 
@@ -80,8 +82,11 @@
         ? sshHostOf({ alias, user: user.trim(), host: host.trim(), port })
         : '',
   );
-  // An edit that changes the SSH host needs the aside to sign in to the new one first.
-  const needsSignIn = $derived(mode === 'add' || (!!initial && sshHost !== initial.sshHost));
+  // The connection is checked before saving: every add, and an edit that changes the SSH host,
+  // unless the aside has signed in to this place already.
+  const checking = $derived(needsCheck(mode, initial?.sshHost, sshHost, connection.signedIn));
+  // The check is on its way to the save: running, or stopped for the user.
+  const connecting = $derived(connection.following);
 
   // The hosts in the SSH config of the core's machine: read once the core has answered (its
   // session), and again when the connection is live if that failed.
@@ -123,6 +128,7 @@
 
   /** Where the server is reached changed: what the aside found is about another place. */
   function moved() {
+    attempted = false;
     connection.reset();
   }
 
@@ -145,14 +151,37 @@
     else connection.useKey(live);
   }
 
-  function connect() {
-    if (!live || !sshHost || connection.busy || connectWait > 0) return;
-    connection.start(sshHost);
+  // The primary action was tapped, and the check hasn't been given up on or moved since.
+  let attempted = false;
+  // A password has been asked for since the tap: a key refused after that is not offered one again.
+  let askedPassword = false;
+
+  // A key the server refuses, where a password can be used, goes to the password.
+  $effect(() => {
+    if (!connection.following) return;
+    if (connection.asking === 'password') askedPassword = true;
+    else if (connection.asking === 'password-offer' && !askedPassword) connection.usePassword();
+  });
+  // A check that can't go on is shown where it stopped: on a phone the aside is below the fields.
+  $effect(() => {
+    const failed = connection.failed;
+    if (failed && attempted) {
+      attempted = false;
+      void reveal('[data-connect]');
+    }
+  });
+
+  function submit() {
+    if (blocked) return;
+    if (!checking) return void save();
+    attempted = true;
+    askedPassword = false;
+    problem = undefined;
+    connection.start(sshHost, () => void save());
   }
 
   async function save() {
-    if (saving || !live || (needsSignIn && !connection.signedIn) || !trimmedName || waitLeft > 0)
-      return;
+    if (saving || !live || checking || !trimmedName || waitLeft > 0) return;
     saving = true;
     problem = undefined;
     const body = { name: trimmedName, sshHost };
@@ -253,11 +282,30 @@
     return resolve('/add/project') + (query ? `?${query}` : '');
   });
 
+  const blocked = $derived(
+    !live ||
+      !trimmedName ||
+      !sshHost ||
+      waitLeft > 0 ||
+      (checking && connectWait > 0) ||
+      connecting ||
+      saving,
+  );
   const primary = $derived({
-    label: mode === 'edit' ? 'Save' : trimmedName ? `Add ${trimmedName}` : 'Add a server',
-    disabled: !live || (needsSignIn && !connection.signedIn) || !trimmedName || waitLeft > 0,
-    busy: saving,
-    onclick: save,
+    label: connecting
+      ? 'Connecting…'
+      : saving
+        ? mode === 'edit'
+          ? 'Saving…'
+          : 'Adding…'
+        : mode === 'edit'
+          ? 'Save'
+          : trimmedName
+            ? `Add ${trimmedName}`
+            : 'Add a server',
+    disabled: blocked,
+    busy: saving || connecting,
+    onclick: submit,
   });
 </script>
 
@@ -401,18 +449,6 @@
       {#if !connection.passwordAllowed}
         <p class="hint">Password needs a direct connection</p>
       {/if}
-    </div>
-
-    <div class="connect">
-      <button
-        type="button"
-        class="secondary"
-        disabled={!live || !sshHost || connection.busy || connectWait > 0}
-        aria-describedby={describedBy}
-        onclick={connect}
-      >
-        Connect
-      </button>
     </div>
 
     {#if mode === 'add' && trimmedName}
@@ -570,19 +606,6 @@
     overflow-wrap: anywhere;
   }
 
-  .secondary {
-    min-height: 44px;
-    padding: 0 18px;
-    border: 1px solid var(--nh-line);
-    border-radius: var(--nh-radius-m);
-    background: var(--nh-surface);
-    color: var(--nh-text);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-    transition: transform 150ms ease-out;
-  }
-
   .remove {
     margin-top: 12px;
     padding-top: 18px;
@@ -616,18 +639,11 @@
     outline-offset: 2px;
   }
 
-  .host:active,
-  .secondary:active:not(:disabled) {
+  .host:active {
     transform: scale(0.96);
   }
 
-  .secondary:disabled {
-    cursor: default;
-    opacity: 0.6;
-  }
-
-  .host:focus-visible,
-  .secondary:focus-visible {
+  .host:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;
   }

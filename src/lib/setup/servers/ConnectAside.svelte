@@ -27,6 +27,7 @@
   // The password lives in this field alone: it is sent as typed and the field is emptied then.
   let password = $state('');
   let field: HTMLInputElement | undefined = $state();
+  let section: HTMLElement | undefined = $state();
 
   const left = (action: Parameters<Connection['waitLeft']>[0]) => connection.waitLeft(action);
 
@@ -45,6 +46,15 @@
     // Emptied only once it is sent: a sign-in that waits or is busy keeps what was typed.
     if (connection.signIn(password)) password = '';
   }
+
+  // The form is going on to save once signed in, and has stopped for what only the user can give:
+  // that is focused, so one tap or one password carries on.
+  $effect(() => {
+    if (!connection.following || !connection.asking || connection.asking === 'password-offer') {
+      return;
+    }
+    void tick().then(() => section?.querySelector<HTMLElement>('[data-asks]')?.focus());
+  });
 
   // The field is emptied after every answer, and whenever the password step goes away (another
   // host, a reset, the key chosen instead), so a password never comes back for another account.
@@ -76,10 +86,10 @@
   {/if}
 {/snippet}
 
-<section class="aside" aria-labelledby="connecting-heading" data-connect>
+<section class="aside" aria-labelledby="connecting-heading" data-connect bind:this={section}>
   <h2 id="connecting-heading">Connecting from {machine}</h2>
   {#if connection.steps.length === 0}
-    <p class="idle">Fill in the server, then Connect to check that {machine} can sign in to it.</p>
+    <p class="idle">{machine} checks that it can sign in to the server before it is saved.</p>
   {:else}
     <ol aria-live="polite">
       {#each connection.steps as step (step.id)}
@@ -119,7 +129,7 @@
                   the ssh agent on {machine}, or make a key without one.
                 {:else}
                   {step.path} has a passphrase, which Nearhost can't type in the background. Add it to
-                  the ssh agent on {machine}, then Connect again.
+                  the ssh agent on {machine}, then try again.
                 {/if}
               {:else if step.id === 'sign-in'}
                 {#if step.mark === 'working'}
@@ -163,6 +173,7 @@
             <button
               type="button"
               class="action"
+              data-asks
               disabled={!live || step.busy || left('trust') > 0}
               aria-busy={step.busy || undefined}
               aria-describedby={describedBy}
@@ -179,6 +190,7 @@
             <button
               type="button"
               class="action"
+              data-asks
               disabled={!live || step.busy || left('make-key') > 0}
               aria-busy={step.busy || undefined}
               aria-describedby={describedBy}
@@ -215,6 +227,7 @@
                 placeholder="Password"
                 bind:value={password}
                 bind:this={field}
+                data-asks
                 aria-invalid={refused || undefined}
                 aria-describedby="password-said password-help"
               />
