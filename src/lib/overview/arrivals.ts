@@ -1,10 +1,5 @@
 // Tells what has newly been opened since the app last looked: the banner's source.
-import type { OpenedEntry } from './opened.js';
-
-const time = (iso: string) => {
-  const t = Date.parse(iso);
-  return Number.isNaN(t) ? 0 : t;
-};
+import { time, type OpenedEntry } from './opened.js';
 
 export class Arrivals {
   // The newest time opened seen for each tree. Plain bookkeeping, nothing renders it.
