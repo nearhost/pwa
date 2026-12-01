@@ -15,6 +15,7 @@
   import Offline from '#lib/shell/Offline.svelte';
   import { isSetupRoute } from '#lib/setup/routes.js';
   import UpdateBar from '#lib/shell/UpdateBar.svelte';
+  import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
   let { children }: { children: Snippet } = $props();
@@ -100,7 +101,7 @@
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>
   {/snippet}
-  {#snippet notice()}<UpdateBar />{/snippet}
+  {#snippet notice()}<UpdateBar /><OpenedBanner />{/snippet}
   {#if signedOut}
     <NotPaired />
   {:else if offline}

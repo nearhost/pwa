@@ -5,25 +5,18 @@
   import { appState } from '#lib/state.svelte.js';
   import { openedLabel, readerHref } from '#lib/documents/model.js';
   import { dismissedAt, dismissOpened } from '#lib/settings.js';
+  import { dismissals } from '#lib/dismissals.svelte.js';
   import { openedEntries } from './opened.js';
 
   const limit = 5;
 
-  // Dismissals are kept outside Svelte's reach, so a counter makes the list read them again.
-  let dismissals = $state(0);
-
   const machine = $derived(appState.session?.machine || 'this machine');
   const entries = $derived.by(() => {
-    void dismissals;
+    void dismissals.version;
     if (appState.session?.opensLinks !== false) return [];
     return openedEntries(appState.state, machine, dismissedAt);
   });
   const shown = $derived(entries.slice(0, limit));
-
-  function dismiss(treeId: string, opened: string) {
-    dismissOpened(treeId, opened);
-    dismissals++;
-  }
 </script>
 
 {#if entries.length > 0}
@@ -40,9 +33,22 @@
                 .join(' · ')}
             </span>
           </span>
-          <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- readerHref gives the app's own path; the app is served at the root -->
-          <a class="open" href={readerHref(entry.treeId, entry.path)}>Open</a>
-          <button type="button" onclick={() => dismiss(entry.treeId, entry.opened)}>Dismiss</button>
+          <!-- eslint-disable svelte/no-navigation-without-resolve -- readerHref gives the app's own path; the app is served at the root -->
+          <a
+            class="open"
+            href={readerHref(entry.treeId, entry.path)}
+            aria-label={`Open ${entry.title}`}
+          >
+            Open
+          </a>
+          <!-- eslint-enable svelte/no-navigation-without-resolve -->
+          <button
+            type="button"
+            aria-label={`Dismiss ${entry.title}`}
+            onclick={() => dismissOpened(entry.treeId, entry.opened)}
+          >
+            Dismiss
+          </button>
         </li>
       {/each}
     </ul>

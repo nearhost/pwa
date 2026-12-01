@@ -14,7 +14,7 @@ export type OpenedEntry = {
 };
 
 /** Go may write differing fractional-second lengths, so times are compared as times. */
-const time = (iso: string) => {
+export const time = (iso: string) => {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? 0 : t;
 };

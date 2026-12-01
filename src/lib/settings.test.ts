@@ -9,6 +9,7 @@ import {
   setOpenProjectsIn,
   setDocumentsTheme,
 } from './settings.js';
+import { dismissals } from './dismissals.svelte.js';
 
 let store: Map<string, string>;
 
@@ -132,6 +133,12 @@ describe('dismissed opened documents', () => {
     expect(store.get('nearhost.dismissedOpened.T1')).toBe('2026-11-27T10:00:00Z');
     expect(dismissedAt('T1')).toBe('2026-11-27T10:00:00Z');
     expect(dismissedAt('T2')).toBeUndefined();
+  });
+
+  it('bumps the signal the views read', () => {
+    const before = dismissals.version;
+    dismissOpened('T3', '2026-11-27T10:00:00Z');
+    expect(dismissals.version).toBe(before + 1);
   });
 
   it('lasts the session when storage throws', () => {

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from './test.js';
-import { fakeApi } from './fake-api.js';
+import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { checkoutPlan, trees } from './fixtures.js';
+import { session as makeSession } from '../src/lib/api/testing.js';
 
 // The overview's "Opened" list: what the core opened for the person when it opens nothing in a
 // browser of its own.
@@ -29,14 +30,22 @@ test('lists each tree’s newest document, newest first, when the core opens no 
 test('Open goes to the reader', async ({ page }) => {
   await withTrees(page, false);
   await page.goto('/');
-  await opened(page).getByRole('listitem').nth(1).getByRole('link', { name: 'Open' }).click();
+  await opened(page)
+    .getByRole('listitem')
+    .nth(1)
+    .getByRole('link', { name: 'Open checkout.md' })
+    .click();
   await expect(page).toHaveURL(/\/documents\/T1\/docs\/plans\/checkout\.md$/);
 });
 
 test('Dismiss removes the row, and it stays gone after a reload', async ({ page }) => {
   await withTrees(page, false);
   await page.goto('/');
-  await opened(page).getByRole('listitem').nth(0).getByRole('button', { name: 'Dismiss' }).click();
+  await opened(page)
+    .getByRole('listitem')
+    .nth(0)
+    .getByRole('button', { name: 'Dismiss rate-limits.html' })
+    .click();
   await expect(opened(page).getByRole('listitem')).toHaveCount(1);
   await expect(opened(page)).not.toContainText('rate-limits.html');
   await page.reload();
@@ -49,4 +58,198 @@ test('shows nothing when the core opens links itself', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+});
+
+// The banner for what opens while the app is in front.
+const banner = (page: Page) => page.locator('[data-opened-banner]');
+
+// The app opens its event stream only once its first state read has answered, so a test that sends
+// on the stream waits for the stream first, and one that asserts "no banner" waits for the read
+// that could have raised one: a count of the state answers the page has received, from a baseline.
+function watchReads(page: Page) {
+  let answered = 0;
+  page.on('response', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/state') answered++;
+  });
+  return {
+    count: () => answered,
+    /** Until a state read after `before` has been answered and the page has rendered with it. */
+    async after(before: number) {
+      await expect.poll(() => answered, { timeout: 10_000 }).toBeGreaterThan(before);
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    },
+  };
+}
+
+const streamUp = (api: FakeApi, streams = 1) =>
+  expect.poll(() => api.streams(), { timeout: 10_000 }).toBeGreaterThanOrEqual(streams);
+
+async function startWithOne(page: Page) {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: false },
+  });
+  api.documents['/d/T1/docs/plans/checkout.md'] = { markdown: checkoutPlan, title: 'checkout.md' };
+  api.documents['/d/T2/docs/rate-limits.html'] = { html: '<!doctype html><title>r</title><p>hi' };
+  await page.goto('/');
+  await expect(opened(page).getByRole('listitem')).toHaveCount(1);
+  await streamUp(api);
+  return { api, reads };
+}
+
+// The second document opens: the state has it and the stream says so. Returns the read count from
+// before, for `reads.after`.
+async function openSecond(api: FakeApi, reads: ReturnType<typeof watchReads>, seq = 2) {
+  const before = reads.count();
+  api.state.documents = [...trees];
+  await api.send(
+    envelope(seq, {
+      kind: 'shown',
+      shown: { origin: 'build-box', requester: 'codex', doc: 'docs/rate-limits.html' },
+    }),
+  );
+  return before;
+}
+
+test('the banner says what opened, and the first load raises none', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  await expect(banner(page)).toHaveCount(0);
+  await openSecond(api, reads);
+  await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
+});
+
+test('Open on the banner lands on the reader, and the banner is gone', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  await openSecond(api, reads);
+  await banner(page).getByRole('link', { name: 'Open rate-limits.html' }).click();
+  await expect(page).toHaveURL(/\/documents\/T2\/docs\/rate-limits\.html$/);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('Not now hides the banner and the list keeps the row', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  await openSecond(api, reads);
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .click();
+  await expect(banner(page)).toHaveCount(0);
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+});
+
+test('Dismiss on the same row in the list clears the banner too', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  await openSecond(api, reads);
+  await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
+  await opened(page).getByRole('button', { name: 'Dismiss rate-limits.html' }).click();
+  await expect(banner(page)).toHaveCount(0);
+  await expect(opened(page).getByRole('listitem')).toHaveCount(1);
+  await expect(opened(page)).not.toContainText('rate-limits.html');
+});
+
+test('a reconnect that re-reads the same state raises no banner', async ({ page }) => {
+  const { api } = await startWithOne(page);
+  await api.drop();
+  // The new stream opens only after the state read of the reconnect.
+  await streamUp(api, 2);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(banner(page)).toHaveCount(0);
+  await expect(opened(page).getByRole('listitem')).toHaveCount(1);
+});
+
+test('a document opened while the stream was down is bannered on reconnect', async ({ page }) => {
+  const { api } = await startWithOne(page);
+  await api.drop();
+  api.state.documents = [...trees];
+  await streamUp(api, 2);
+  await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
+});
+
+test('no banner when the core opens links itself', async ({ page }) => {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: true },
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await streamUp(api);
+  const before = await openSecond(api, reads);
+  await reads.after(before);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('no banner on the reader of that same document', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  await page.goto('/documents/T2/docs/rate-limits.html');
+  await expect(page).toHaveURL(/\/documents\/T2\//);
+  await streamUp(api);
+  const before = await openSecond(api, reads);
+  await reads.after(before);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('an arrival before the session is known is shown once it says the core opens no links', async ({
+  page,
+}) => {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: false },
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  api.on('GET /api/v1/session', async () => {
+    await gate;
+    return { body: makeSession({ opensLinks: false }) };
+  });
+  await page.goto('/');
+  await streamUp(api);
+  const before = await openSecond(api, reads);
+  await reads.after(before);
+  await expect(banner(page)).toHaveCount(0);
+  release();
+  await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
+});
+
+test('an arrival while the core opens links itself is dropped, not shown if that changes', async ({
+  page,
+}) => {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: true },
+  });
+  await page.goto('/');
+  await streamUp(api);
+  const before = await openSecond(api, reads);
+  await reads.after(before);
+  api.on('GET /api/v1/session', () => ({ body: makeSession({ opensLinks: false }) }));
+  await api.send(envelope(3, { kind: 'config' }));
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('a document opened while it is being read raises no banner on going back', async ({
+  page,
+}) => {
+  const { api, reads } = await startWithOne(page);
+  await page.goto('/documents/T2/docs/rate-limits.html');
+  await streamUp(api);
+  const before = await openSecond(api, reads);
+  await reads.after(before);
+  await page.getByRole('link', { name: 'Nearhost' }).first().click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+  await expect(banner(page)).toHaveCount(0);
 });
