@@ -1,0 +1,123 @@
+<script lang="ts">
+  // Something was opened for the person while the app is in front, on a networked core that opens
+  // nothing in a browser of its own: a slim bar below the header says what, with Open to read it
+  // here and Not now to hide the bar (its row stays in the overview's Opened list). Only arrivals
+  // raise it: the first state the app sees is recorded quietly. The live region is always there, so
+  // a screen reader announces the bar when it comes.
+  import { page } from '$app/state';
+  import { appState } from '#lib/state.svelte.js';
+  import { readerHref, readerTarget } from '#lib/documents/model.js';
+  import { dismissedAt } from '#lib/settings.js';
+  import { Arrivals } from '#lib/overview/arrivals.js';
+  import { openedEntries, type OpenedEntry } from '#lib/overview/opened.js';
+
+  const arrivals = new Arrivals();
+  let arrival = $state<OpenedEntry>();
+
+  const machine = $derived(appState.session?.machine || 'this machine');
+  const opensLinks = $derived(appState.session?.opensLinks);
+
+  $effect(() => {
+    const state = appState.state;
+    if (!state) return;
+    const found = arrivals.see(openedEntries(state, machine, dismissedAt));
+    if (found && opensLinks === false && document.visibilityState === 'visible') arrival = found;
+  });
+
+  // On the reader of that same document, the banner has nothing to say.
+  const reading = $derived.by(() => {
+    const target = readerTarget(page.params.path ?? '');
+    return !!arrival && page.route.id?.startsWith('/documents/') === true
+      ? target?.id === arrival.treeId && target.path === arrival.path
+      : false;
+  });
+  const visible = $derived(arrival && opensLinks === false && !reading ? arrival : undefined);
+</script>
+
+<div role="status" class="live">
+  {#if visible}
+    <div class="opened" data-opened-banner>
+      <p>{visible.requester} opened {visible.title}.</p>
+      <div class="actions">
+        <!-- eslint-disable svelte/no-navigation-without-resolve -- readerHref gives the app's own path; the app is served at the root -->
+        <a
+          class="open"
+          href={readerHref(visible.treeId, visible.path)}
+          aria-label={`Open ${visible.title}`}
+          onclick={() => (arrival = undefined)}
+        >
+          Open
+        </a>
+        <!-- eslint-enable svelte/no-navigation-without-resolve -->
+        <button
+          type="button"
+          class="later"
+          aria-label={`Not now, ${visible.title}`}
+          onclick={() => (arrival = undefined)}
+        >
+          Not now
+        </button>
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .live {
+    flex: none;
+  }
+
+  .opened {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 16px;
+    padding: 6px var(--nh-gutter);
+    background: var(--nh-raised);
+    border-bottom: 1px solid var(--nh-line);
+    color: var(--nh-body);
+    font-size: 14px;
+  }
+
+  p {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    display: flex;
+    gap: 4px;
+  }
+
+  .open,
+  button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--nh-radius-m);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .open {
+    background: var(--nh-accent);
+    color: var(--nh-accent-ink);
+  }
+
+  .later {
+    background: transparent;
+    color: var(--nh-muted);
+  }
+
+  .open:focus-visible,
+  button:focus-visible {
+    outline: 2px solid var(--nh-text);
+    outline-offset: 2px;
+  }
+</style>

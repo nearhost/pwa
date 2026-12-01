@@ -1,5 +1,5 @@
 import { expect, test, type Page } from './test.js';
-import { fakeApi } from './fake-api.js';
+import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { checkoutPlan, trees } from './fixtures.js';
 
 // The overview's "Opened" list: what the core opened for the person when it opens nothing in a
@@ -49,4 +49,82 @@ test('shows nothing when the core opens links itself', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+});
+
+// The banner for what opens while the app is in front.
+const banner = (page: Page) => page.locator('[data-opened-banner]');
+
+async function startWithOne(page: Page) {
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: false },
+  });
+  api.documents['/d/T1/docs/plans/checkout.md'] = { markdown: checkoutPlan, title: 'checkout.md' };
+  api.documents['/d/T2/docs/rate-limits.html'] = { html: '<!doctype html><title>r</title><p>hi' };
+  await page.goto('/');
+  await expect(opened(page).getByRole('listitem')).toHaveCount(1);
+  return api;
+}
+
+async function openSecond(api: FakeApi, seq = 2) {
+  api.state.documents = [...trees];
+  await api.send(
+    envelope(seq, {
+      kind: 'shown',
+      shown: { origin: 'build-box', requester: 'codex', doc: 'docs/rate-limits.html' },
+    }),
+  );
+}
+
+test('the banner says what opened, and the first load raises none', async ({ page }) => {
+  const api = await startWithOne(page);
+  await expect(banner(page)).toHaveCount(0);
+  await openSecond(api);
+  await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
+});
+
+test('Open on the banner lands on the reader, and the banner is gone', async ({ page }) => {
+  const api = await startWithOne(page);
+  await openSecond(api);
+  await banner(page).getByRole('link', { name: 'Open rate-limits.html' }).click();
+  await expect(page).toHaveURL(/\/documents\/T2\/docs\/rate-limits\.html$/);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('Not now hides the banner and the list keeps the row', async ({ page }) => {
+  const api = await startWithOne(page);
+  await openSecond(api);
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .click();
+  await expect(banner(page)).toHaveCount(0);
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+});
+
+test('a reconnect that re-reads the same state raises no banner', async ({ page }) => {
+  const api = await startWithOne(page);
+  await api.send(envelope(2, { kind: 'shown' }));
+  await page.waitForTimeout(300);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('no banner when the core opens links itself', async ({ page }) => {
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: true },
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await openSecond(api);
+  await page.waitForTimeout(300);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('no banner on the reader of that same document', async ({ page }) => {
+  const api = await startWithOne(page);
+  await page.goto('/documents/T2/docs/rate-limits.html');
+  await expect(page).toHaveURL(/\/documents\/T2\//);
+  await openSecond(api);
+  await page.waitForTimeout(300);
+  await expect(banner(page)).toHaveCount(0);
 });
