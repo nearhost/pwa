@@ -14,9 +14,8 @@
   <a href={resolve('/')} aria-current={path === '/' ? 'page' : undefined}>
     <Icon name="overview" size={24} stroke={path === '/' ? 2 : 1.5} />Overview
   </a>
-  <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path with a fragment -->
-  <a href={resolve('/') + '#waiting'}>
-    <Icon name="waiting" size={24} />Waiting
+  <a href={resolve('/waiting')} aria-current={path === '/waiting' ? 'page' : undefined}>
+    <Icon name="waiting" size={24} stroke={path === '/waiting' ? 2 : 1.5} />Waiting
     {#if waiting > 0}<span class="badge">{waiting}</span>{/if}
   </a>
   <a href={resolve('/documents')} aria-current={path === '/documents' ? 'page' : undefined}>

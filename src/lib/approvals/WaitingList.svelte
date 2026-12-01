@@ -19,7 +19,7 @@
 </script>
 
 {#if items.length > 0}
-  <section class="waiting" id="waiting" aria-labelledby="waiting-heading">
+  <section class="waiting" aria-labelledby="waiting-heading">
     <h2 id="waiting-heading" class="visually-hidden">Waiting for you</h2>
     {#each items as item (item.key)}
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- waitingList gives the app's own paths; the app is served at the root -->
