@@ -1,0 +1,1 @@
+import{D as e,d as t,k as n,q as r,s as i,t as a}from"./BnOY_U15.js";var o=n(`<span class="dot svelte-1avbh7e" data-state-dot="" aria-hidden="true"></span>`);function s(n,s){let c=a(s,`size`,3,8);var l=o();let u;r(()=>{i(l,`data-state`,s.state),u=t(l,``,u,{"--size":`${c()??``}px`})}),e(n,l)}export{s as t};
