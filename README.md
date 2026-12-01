@@ -128,6 +128,10 @@ release-please and `beta` act with the token of the CI GitHub App the core repos
 
 The core picks a release up with `go get github.com/nearhost/pwa@vX.Y.Z` and serves `pwa.FS()` when `pwa.Built()` is true.
 
+## Security
+
+Security scanning is provided by [Snyk](https://snyk.io/) through its open source programme.
+
 ## License
 
 MIT
