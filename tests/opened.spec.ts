@@ -153,3 +153,34 @@ test('an arrival before the session is known is shown once it says the core open
   release();
   await expect(banner(page)).toContainText('Codex opened rate-limits.html.');
 });
+
+test('an arrival while the core opens links itself is dropped, not shown if that changes', async ({
+  page,
+}) => {
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: true },
+  });
+  await page.goto('/');
+  await api.open();
+  await openSecond(api);
+  await expect.poll(() => api.requests.filter((r) => r.path === '/api/v1/state').length).toBe(2);
+  api.on('GET /api/v1/session', () => ({ body: makeSession({ opensLinks: false }) }));
+  await api.send(envelope(3, { kind: 'config' }));
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('a document opened while it is being read raises no banner on going back', async ({
+  page,
+}) => {
+  const api = await startWithOne(page);
+  await page.goto('/documents/T2/docs/rate-limits.html');
+  await api.open();
+  await openSecond(api);
+  await expect.poll(() => api.requests.filter((r) => r.path === '/api/v1/state').length).toBe(2);
+  await page.getByRole('link', { name: 'Nearhost' }).first().click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+  await expect(banner(page)).toHaveCount(0);
+});

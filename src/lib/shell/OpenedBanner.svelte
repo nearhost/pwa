@@ -21,8 +21,8 @@
     const state = appState.state;
     if (!state) return;
     const found = arrivals.see(openedEntries(state, machine, dismissedAt));
-    // An arrival before the session says whether the core opens links is held, not lost.
-    if (found && document.visibilityState === 'visible') arrival = found;
+    // Held while the session doesn't yet say whether the core opens links; dropped if it does.
+    if (found && opensLinks !== true && document.visibilityState === 'visible') arrival = found;
   });
 
   // A core that opens links itself has no use for the banner: drop what was held.
@@ -36,6 +36,10 @@
     return !!arrival && page.route.id?.startsWith('/documents/') === true
       ? target?.id === arrival.treeId && target.path === arrival.path
       : false;
+  });
+  // Read as it came: going back to the overview doesn't banner a document just read.
+  $effect(() => {
+    if (reading) arrival = undefined;
   });
   const visible = $derived(arrival && opensLinks === false && !reading ? arrival : undefined);
 </script>
