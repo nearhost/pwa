@@ -2,9 +2,10 @@
   // The aside "What Nearhost found", as the canvas's: the preset that worked out the routes (or
   // none), the routes by host and port, why the folder's .nearhostrc can't be used, what in it needs
   // approval (which adding approves), and the agents' way to do the same.
-  import type { ApprovalItem, Draft, Message, Problem } from '#lib/api/types.js';
+  import type { ApprovalItem, Draft, Message, Problem, SetupRoute } from '#lib/api/types.js';
   import ProblemNotice from '../ProblemNotice.svelte';
-  import { publicAddressSentence, routeRows, tilde } from './model.js';
+  import { type Aside, hasWeb, publicAddressSentence, routeRows, tilde } from './model.js';
+  import RoutesEditor from './RoutesEditor.svelte';
 
   let {
     draft,
@@ -17,6 +18,14 @@
     approvals,
     changed = false,
     problem,
+    routes,
+    aside,
+    editing = false,
+    redone,
+    notes = [],
+    onedit,
+    onchange,
+    ondone,
   }: {
     draft?: Draft;
     /** The folder being looked at, while it is. */
@@ -34,9 +43,23 @@
     changed?: boolean;
     /** A save's problem with the routes. */
     problem?: Problem;
+    /** The routes the project is added with: the draft's, as edited. */
+    routes: SetupRoute[];
+    /** Hosts set aside from routes made other than web. */
+    aside: Aside;
+    /** The routes are being edited, in place of the list. */
+    editing?: boolean;
+    /** The folder the routes were worked out again for, after edits were thrown away. */
+    redone?: string;
+    /** What the core and the answers to its questions say about the folder. */
+    notes?: string[];
+    onedit: () => void;
+    onchange: (routes: SetupRoute[], aside: Aside) => void;
+    ondone: () => void;
   } = $props();
 
-  const rows = $derived(draft ? routeRows(draft.routes, alias, domain, machine) : []);
+  const rows = $derived(draft ? routeRows(routes, alias, domain, machine) : []);
+  const empty = $derived(!!draft && (draft.routes?.length ?? 0) === 0);
   const asProblem = (m: Message): Problem => ({
     ...m,
     error: m.code ?? 'problem',
@@ -58,19 +81,45 @@
           <p class="sub">{tilde(draft.path, home)}</p>
         {/if}
       </div>
-      {#if rows.length > 0}
-        <ul class="routes" aria-label="Routes">
-          {#each rows as row, i (i)}
-            <li>
-              {#if row.kind === 'web'}
-                <span class="host">{row.host}</span><span class="port">:{row.port}</span>
-              {:else}
-                <span class="host">{row.text}</span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
+      {#if redone}
+        <p class="redone" role="status">
+          The routes were worked out again for {tilde(redone, home)}.
+        </p>
       {/if}
+      {#key draft}
+        {#if empty || editing}
+          <RoutesEditor
+            {routes}
+            {aside}
+            {machine}
+            {alias}
+            {empty}
+            folder={tilde(draft.path, home)}
+            {onchange}
+            ondone={empty ? undefined : ondone}
+          />
+        {:else}
+          {#if rows.length > 0}
+            <ul class="routes" aria-label="Routes">
+              {#each rows as row, i (i)}
+                <li>
+                  {#if row.kind === 'web'}
+                    <span class="host">{row.host}</span><span class="port">:{row.port}</span>
+                  {:else}
+                    <span class="host">{row.text}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if !hasWeb(routes)}
+            <p class="needs" role="status">Make one route web to add the project.</p>
+          {/if}
+          <div class="edit">
+            <button type="button" onclick={onedit}>Edit routes</button>
+          </div>
+        {/if}
+      {/key}
       {#if draft.nearhostrc.problem || problem}
         <div class="problems">
           {#if draft.nearhostrc.problem}<ProblemNotice
@@ -97,6 +146,11 @@
             {/each}
           </ul>
           <p class="approves">Adding {name || 'the project'} approves these.</p>
+        </div>
+      {/if}
+      {#if notes.length > 0}
+        <div class="notes">
+          {#each notes as note, i (i)}<p>{note}</p>{/each}
         </div>
       {/if}
     {:else}
@@ -182,6 +236,47 @@
   .port {
     color: var(--nh-muted);
     font-size: 13px;
+  }
+
+  .redone,
+  .needs {
+    padding: 12px 18px 0;
+    color: var(--nh-muted);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .edit {
+    padding: 8px 18px 14px;
+  }
+
+  .edit button {
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .edit button:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
+  }
+
+  .notes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 18px 14px;
+    border-top: 1px solid var(--nh-line);
+    color: var(--nh-muted);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   .problems {

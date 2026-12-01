@@ -9,7 +9,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { ApiError } from '#lib/api/client.js';
-  import type { ApprovalItem, Problem, ProjectSetup } from '#lib/api/types.js';
+  import type { ApprovalItem, Problem, ProjectSetup, SetupRoute } from '#lib/api/types.js';
   import type { Proposal } from '#lib/approvals/model.js';
   import { addressDomain } from '#lib/overview/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
@@ -23,8 +23,19 @@
   import { DraftState, NamesCheck } from './draft.svelte.js';
   import { FolderList } from './folders.svelte.js';
   import FolderField from './FolderField.svelte';
+  import Advice from './Advice.svelte';
   import Found from './Found.svelte';
-  import { aliasFor, aliasOf, approveKeys, fieldTextOf, landed } from './model.js';
+  import Registry from './Registry.svelte';
+  import Suggested from './Suggested.svelte';
+  import {
+    type Aside,
+    aliasFor,
+    aliasOf,
+    approveKeys,
+    fieldTextOf,
+    hasWeb,
+    landed,
+  } from './model.js';
 
   let {
     mode,
@@ -56,6 +67,7 @@
     detector.wait.stop();
     names.clear();
     saveWait.stop();
+    setupWait.stop();
   });
 
   let name = $state(untrack(() => initial?.name ?? ''));
@@ -79,12 +91,29 @@
   let problem: Problem | undefined = $state();
   const saveWait = new Wait();
 
+  // The routes the project is added with: each detect's, until they are edited. A new detect
+  // replaces them, and says so when they had been edited.
+  let routes: SetupRoute[] = $state(untrack(() => structuredClone(initial?.routes ?? [])));
+  let aside: Aside = $state({});
+  let editing = $state(false);
+  let edited = false;
+  let redone: string | undefined = $state();
+
+  // The answers to the registry question and to enabling presets, and what they said.
+  let answering: 'registry' | 'presets' | undefined = $state();
+  let answerProblem: Problem | undefined = $state();
+  let answerFor: 'registry' | 'presets' | undefined = $state();
+  let answerNotes: string[] = $state([]);
+  let answerGeneration = 0;
+  const setupWait = new Wait();
+
   const draft = $derived(detector.draft);
   const trimmedName = $derived(name.trim());
   const alias = $derived(aliasOf(aliasText));
   const nameMessage = $derived(names.result.name);
   const aliasMessage = $derived(names.result.alias);
   const problemField = $derived(problem ? fieldOf(problem, 'folder') : undefined);
+  const notes = $derived([...(draft?.notes ?? []), ...answerNotes]);
   const stale = $derived(!!draft && detected !== `${server}\n${folders.text.trim()}`);
 
   const dirty = $derived(
@@ -115,15 +144,27 @@
     rcChanged = false;
     detected = '';
     problem = undefined;
+    routes = [];
+    aside = {};
+    editing = false;
+    edited = false;
+    redone = undefined;
+    answerGeneration++;
+    answering = undefined;
+    answerProblem = undefined;
+    answerNotes = [];
+    setupWait.stop();
   }
 
-  async function detect(text: string, force: boolean) {
+  async function detect(text: string, force: boolean, keepNotes = false) {
     const t = text.trim();
     const key = `${server}\n${t}`;
     if (!t || !live || detector.wait.active || (!force && key === detected)) return;
     detected = key;
     problem = undefined;
     names.clear();
+    if (!keepNotes) answerNotes = [];
+    answerProblem = undefined;
     const found = await detector.detect(
       server,
       folders.expanded(t),
@@ -137,7 +178,57 @@
     approvals = found.needsApproval ?? [];
     approved = [];
     rcChanged = false;
+    redone = edited ? found.path : undefined;
+    routes = structuredClone(found.routes ?? []);
+    aside = {};
+    editing = false;
+    edited = false;
   }
+
+  function routesEdited(next: SetupRoute[], kept: Aside) {
+    routes = next;
+    aside = kept;
+    edited = true;
+    redone = undefined;
+    if (problemField === 'routes') problem = undefined;
+  }
+
+  // Answers the registry question or enables presets, then looks at the folder again.
+  async function answer(which: 'registry' | 'presets', send: () => Promise<string[]>) {
+    if (answering || !live) return;
+    const generation = answerGeneration;
+    answering = which;
+    answerFor = which;
+    answerProblem = undefined;
+    let said: string[];
+    try {
+      said = await send();
+    } catch (error) {
+      if (generation !== answerGeneration) return;
+      answerProblem = problemOf(error);
+      if (error instanceof ApiError && error.status === 429 && error.retryAfter !== undefined) {
+        setupWait.start(error.retryAfter);
+      }
+      answering = undefined;
+      return;
+    }
+    if (generation !== answerGeneration) return;
+    answering = undefined;
+    answerNotes = said;
+    await detect(folders.text, true, true);
+  }
+
+  const answerRegistry = (choice: 'trust' | 'not-now' | 'never') =>
+    answer('registry', async () => {
+      const result = await apiClient().send('POST', '/v1/setup/registry', { answer: choice });
+      return result?.note ? [result.note] : [];
+    });
+
+  const enablePresets = (names: string[]) =>
+    answer('presets', async () => {
+      const result = await apiClient().send('POST', '/v1/setup/presets', { names });
+      return result?.notes ?? [];
+    });
 
   function folderTyped() {
     if (!detector.busy && !detector.wait.active) detector.problem = undefined;
@@ -162,6 +253,7 @@
       stale ||
       detector.busy ||
       !trimmedName ||
+      !hasWeb(routes) ||
       !!nameMessage ||
       !!aliasMessage ||
       saveWait.active,
@@ -179,7 +271,7 @@
       path: draft.path,
       alias,
       enabled: true,
-      routes: draft.routes,
+      routes,
       approve: keys,
     };
     try {
@@ -219,7 +311,16 @@
   });
 </script>
 
-{#snippet aside()}
+{#snippet foundAside()}
+  {#if draft?.registryQuestion}
+    <Registry
+      busy={answering === 'registry'}
+      disabled={!live || detector.busy || setupWait.active}
+      problem={answerFor === 'registry' ? answerProblem : undefined}
+      waitLeft={setupWait.left}
+      onanswer={answerRegistry}
+    />
+  {/if}
   <Found
     {draft}
     looking={detector.busy ? detector.folder : undefined}
@@ -231,7 +332,28 @@
     {approvals}
     changed={rcChanged}
     problem={problemField === 'routes' ? problem : undefined}
+    {routes}
+    {aside}
+    {editing}
+    {redone}
+    {notes}
+    onedit={() => (editing = true)}
+    onchange={routesEdited}
+    ondone={() => (editing = false)}
   />
+  {#if draft && (draft.suggestedPresets ?? []).length > 0}
+    <Suggested
+      presets={draft.suggestedPresets ?? []}
+      busy={answering === 'presets'}
+      disabled={!live || detector.busy || setupWait.active}
+      problem={answerFor === 'presets' ? answerProblem : undefined}
+      waitLeft={setupWait.left}
+      onenable={enablePresets}
+    />
+  {/if}
+  {#if draft && (draft.advice ?? []).length > 0}
+    <Advice advice={draft.advice ?? []} />
+  {/if}
 {/snippet}
 
 {#snippet wait(left: number)}
@@ -250,7 +372,7 @@
   cancelHref={resolve('/')}
   {primary}
   {dirty}
-  {aside}
+  aside={foundAside}
 >
   <form class="fields" onsubmit={(e) => e.preventDefault()} novalidate>
     <ConnectionNotice waits="looking at folders and adding" />

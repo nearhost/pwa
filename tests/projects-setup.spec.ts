@@ -447,3 +447,375 @@ function projectStatus() {
     Waiting: '',
   };
 }
+
+const routesOf = (api: FakeApi) =>
+  (posts(api, '/v1/projects').at(-1)?.body as { routes: unknown }).routes;
+
+const editor = (page: Page) => found(page).getByRole('group', { name: 'Edit routes' });
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`routes, ${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+
+      test('edits a route’s hosts and role, and the save sends them', async ({ page }) => {
+        const api = await fakeApi(page, {
+          state: { projects: {}, sites: {}, ...withServer },
+          setup: setup(),
+        });
+        await page.goto('/add/project');
+        await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+        await found(page).getByRole('button', { name: 'Edit routes' }).click();
+        // The list gives way to the editor, and Done brings it back.
+        await expect(found(page).getByRole('list', { name: 'Routes' })).toBeHidden();
+        const web = editor(page).getByRole('radiogroup', { name: 'Port 80', exact: true });
+        await expect(web.getByRole('radio', { name: 'Web' })).toBeChecked();
+        await expect(
+          editor(page)
+            .getByRole('radiogroup', { name: 'Port 5432', exact: true })
+            .getByRole('radio', {
+              name: 'On leto only',
+            }),
+        ).toBeChecked();
+
+        await page.getByLabel('Add a host, port 80', { exact: true }).fill('blog.storefront.test');
+        await page.getByLabel('Add a host, port 80', { exact: true }).press('Enter');
+        await expect(page.getByLabel('Add a host, port 80', { exact: true })).toHaveValue('');
+        await expect(
+          editor(page).getByRole('list', { name: 'Hosts of port 80', exact: true }),
+        ).toContainText('blog.storefront.test');
+        // A route made other than web keeps its hosts aside, and has them back when made web.
+        const mail = editor(page).getByRole('radiogroup', { name: 'Port 8025', exact: true });
+        await mail.getByRole('radio', { name: 'Ignore' }).click();
+        await expect(page.getByLabel('Add a host, port 8025', { exact: true })).toHaveCount(0);
+        await mail.getByRole('radio', { name: 'Web' }).click();
+        await expect(
+          editor(page).getByRole('list', { name: 'Hosts of port 8025', exact: true }),
+        ).toContainText('mail.storefront.test');
+        await page.getByRole('button', { name: 'Remove mail.storefront.test' }).click();
+        await editor(page).getByRole('button', { name: 'Done' }).click();
+        await expect(
+          found(page).getByRole('list', { name: 'Routes' }).getByRole('listitem'),
+        ).toHaveText([
+          'storefront.test:80',
+          'blog.storefront.test:80',
+          'mail:8025',
+          '5432, on leto only',
+        ]);
+
+        await primary(page, size.viewport.width).click();
+        await expect(page).toHaveURL(/\/projects\/storefront$/);
+        expect(routesOf(api)).toEqual([
+          { port: 80, role: 'web', label: 'web', hosts: ['blog.storefront.test'] },
+          { port: 8025, role: 'web', label: 'mail', hosts: [] },
+          { port: 5432, role: 'loopback', label: 'db', hosts: null },
+          { port: 9000, role: 'ignore', hosts: null },
+        ]);
+      });
+    });
+  }
+}
+
+test.describe('routes, presets and the registry', () => {
+  test.use({ viewport: sizes[0].viewport });
+
+  test('a folder with no ports needs a web port before Add', async ({ page }) => {
+    const api = await fakeApi(page, {
+      setup: setup({ draft: (_s, path) => (path.endsWith('/blog') ? { routes: [] } : {}) }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/bl', '~/Code/blog');
+    await expect(found(page)).toContainText('No ports found in ~/Code/blog.');
+    await expect(primary(page)).toBeDisabled();
+    const port = page.getByLabel('Port', { exact: true });
+    for (const bad of ['0', '65536', '80a']) {
+      await port.fill(bad);
+      await expect(page.getByRole('alert')).toContainText('A port is a number from 1 to 65535.');
+      await expect(primary(page)).toBeDisabled();
+    }
+    await port.fill('8080');
+    await expect(primary(page)).toBeEnabled();
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/blog$/);
+    expect(routesOf(api)).toEqual([{ port: 8080, role: 'web', label: 'web', hosts: [] }]);
+  });
+
+  test('answering the registry question looks at the folder again', async ({ page }) => {
+    let trusted = false;
+    const api = await fakeApi(page, {
+      setup: setup({
+        draft: (_s, path) =>
+          path.endsWith('/storefront')
+            ? trusted
+              ? storefront
+              : { registryQuestion: true, routes: [{ port: 3000, role: 'web', hosts: [] }] }
+            : {},
+        overrides: {
+          'POST /api/v1/setup/registry': () => {
+            trusted = true;
+            return { body: { note: 'The registry was slow to answer.' } };
+          },
+        },
+      }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    const card = page.getByRole('region', { name: 'Use presets from the Nearhost registry?' });
+    await expect(card).toContainText(
+      'They recognise frameworks and fill in the routes. Nearhost fetches them from GitHub.',
+    );
+    await expect(card.getByRole('button')).toHaveText(['Use them', 'Not now', "Don't ask again"]);
+    await card.getByRole('button', { name: 'Use them' }).click();
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await expect(found(page)).toContainText('The registry was slow to answer.');
+    await expect(card).toBeHidden();
+    expect(posts(api, '/v1/setup/registry').map((r) => r.body)).toEqual([{ answer: 'trust' }]);
+    expect(posts(api, '/v1/setup/detect')).toHaveLength(2);
+  });
+
+  test('enables a suggested preset, shows its notes, and looks again', async ({ page }) => {
+    let enabled = false;
+    const api = await fakeApi(page, {
+      setup: setup({
+        draft: (_s, path) =>
+          path.endsWith('/storefront')
+            ? enabled
+              ? storefront
+              : {
+                  suggestedPresets: [
+                    {
+                      name: 'nearhost/presets/laravel-sail',
+                      registry: 'nearhost/presets',
+                      description: 'Laravel on Sail',
+                    },
+                    {
+                      name: 'nearhost/presets/vite',
+                      registry: 'nearhost/presets',
+                      description: '',
+                    },
+                  ],
+                }
+            : {},
+        overrides: {
+          'POST /api/v1/setup/presets': () => {
+            enabled = true;
+            return { body: { notes: ['vite could not be fetched.'] } };
+          },
+        },
+      }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    const card = page.getByRole('region', { name: 'Presets for this folder' });
+    await expect(card).toContainText('nearhost/presets/laravel-sail');
+    await expect(card).toContainText('nearhost/presets');
+    await expect(card).toContainText('Laravel on Sail');
+    await expect(card.getByRole('button', { name: 'Enable' })).toBeDisabled();
+    await card.getByRole('checkbox').first().check();
+    await card.getByRole('button', { name: 'Enable' }).click();
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await expect(found(page)).toContainText('vite could not be fetched.');
+    expect(posts(api, '/v1/setup/presets').map((r) => r.body)).toEqual([
+      { names: ['nearhost/presets/laravel-sail'] },
+    ]);
+  });
+
+  test('advice and notes are shown, and a snippet can be copied', async ({ page }) => {
+    // WebKit has no clipboard permissions to grant: record what is copied instead.
+    await page.addInitScript(() => {
+      (window as unknown as { copied: string[] }).copied = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            (window as unknown as { copied: string[] }).copied.push(text);
+          },
+        },
+      });
+    });
+    await fakeApi(page, {
+      setup: setup({
+        draft: (_s, path) =>
+          path.endsWith('/storefront')
+            ? {
+                ...storefront,
+                notes: ['A Compose file was left unread.'],
+                advice: [
+                  {
+                    code: 'a',
+                    message: 'Bind the dev server to 0.0.0.0.',
+                    snippet: 'HOST=0.0.0.0',
+                  },
+                  { code: 'b', message: 'Nothing to copy here.' },
+                ],
+              }
+            : {},
+      }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await expect(found(page)).toContainText('A Compose file was left unread.');
+    const advice = page.getByRole('region', { name: 'Advice' });
+    await expect(advice).toContainText('Bind the dev server to 0.0.0.0.');
+    await expect(advice.getByRole('button', { name: 'Copy' })).toHaveCount(1);
+    await advice.getByRole('button', { name: 'Copy' }).click();
+    await expect(advice.getByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([
+      'HOST=0.0.0.0',
+    ]);
+    // Nothing was applied: Add is still how the project is saved.
+    await expect(primary(page)).toBeEnabled();
+  });
+
+  test('a host clash is shown at the editor, and the edits stay', async ({ page }) => {
+    const api = await fakeApi(page, {
+      setup: setup({
+        overrides: {
+          'POST /api/v1/projects': () => ({
+            status: 409,
+            body: {
+              error: 'Host clash',
+              title: 'mail.storefront.test is served by another project',
+              status: 409,
+              code: 'setup.host-clash',
+            },
+          }),
+        },
+      }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    await page.getByLabel('Add a host, port 80', { exact: true }).fill('x.storefront.test');
+    await page.getByLabel('Add a host, port 80', { exact: true }).press('Enter');
+    await primary(page).click();
+    await expect(found(page).locator('[data-field="routes"]')).toContainText(
+      'mail.storefront.test is served by another project',
+    );
+    await expect(editor(page)).toContainText('x.storefront.test');
+    expect(posts(api, '/v1/projects')).toHaveLength(1);
+  });
+
+  test('routes worked out again are said so only when they had been edited', async ({ page }) => {
+    let trusted = false;
+    await fakeApi(page, {
+      setup: setup({
+        draft: (_s, path) =>
+          path.endsWith('/storefront') ? { ...storefront, registryQuestion: !trusted } : {},
+        overrides: {
+          'POST /api/v1/setup/registry': () => {
+            trusted = true;
+            return { body: {} };
+          },
+        },
+      }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    await page.getByLabel('Add a host, port 80', { exact: true }).fill('x.storefront.test');
+    await page.getByLabel('Add a host, port 80', { exact: true }).press('Enter');
+    await page
+      .getByRole('region', { name: 'Use presets from the Nearhost registry?' })
+      .getByRole('button', { name: 'Use them' })
+      .click();
+    await expect(found(page)).toContainText(
+      'The routes were worked out again for ~/Code/storefront.',
+    );
+    await expect(editor(page)).toBeHidden();
+    await expect(found(page).getByRole('list', { name: 'Routes' })).not.toContainText(
+      'x.storefront',
+    );
+  });
+
+  test('an ssh failure is shown once at the folder field, until Try again', async ({ page }) => {
+    const api = await fakeApi(page, {
+      state: withServer,
+      setup: setup({ needsPassword: ['build-box'] }),
+    });
+    await page.goto('/add/project?server=build-box');
+    const folder = field(page, 'Folder');
+    await folder.pressSequentially('/home/dev/a');
+    await expect(page.locator('#project-folder-problem')).toContainText(
+      'The server refused the key',
+    );
+    for (const more of ['p', 'i', '/']) await folder.pressSequentially(more, { delay: 400 });
+    const listings = () => api.requests.filter((r) => r.path.startsWith('/api/v1/setup/folders'));
+    expect(listings()).toHaveLength(1);
+    await expect(page.locator('#project-folder-problem [data-problem]')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect.poll(() => listings().length).toBe(2);
+  });
+
+  test('a 429 on the folder listing is gone once the listing then works', async ({ page }) => {
+    let limited = true;
+    await fakeApi(page, {
+      setup: setup({
+        overrides: {
+          'GET /api/v1/setup/folders': () => {
+            if (!limited)
+              return {
+                status: 200,
+                body: { path: '/home/ecs', parent: '/home', folders: ['Code'], truncated: false },
+              };
+            limited = false;
+            return {
+              status: 429,
+              headers: { 'Retry-After': '1' },
+              body: {
+                error: 'Too many requests',
+                title: 'Too many requests from this device',
+                status: 429,
+                code: 'setup.rate-limited',
+              },
+            };
+          },
+        },
+      }),
+    });
+    await page.goto('/add/project');
+    const folder = field(page, 'Folder');
+    await folder.fill('~/C');
+    await expect(page.locator('#project-folder-problem')).toContainText('Too many requests');
+    await expect(page.locator('#project-folder-problem')).toBeHidden({ timeout: 5000 });
+    await expect(folder).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  test('route edits stay when a changed .nearhostrc asks for approval, and the next save sends them', async ({
+    page,
+  }) => {
+    let reads = 0;
+    const api = await fakeApi(page, {
+      setup: setup({
+        draft: (_s, path) =>
+          path.endsWith('/storefront')
+            ? {
+                ...storefront,
+                needsApproval:
+                  reads++ === 0
+                    ? []
+                    : [
+                        {
+                          key: 'loopback:6379',
+                          kind: 'loopback',
+                          port: 6379,
+                          text: 'Forward 6379.',
+                        },
+                      ],
+              }
+            : {},
+      }),
+    });
+    await page.goto('/add/project');
+    await chooseFolder(page, '~/Code/st', '~/Code/storefront');
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    await page.getByLabel('Add a host, port 80', { exact: true }).fill('x.storefront.test');
+    await page.getByLabel('Add a host, port 80', { exact: true }).press('Enter');
+    await primary(page).click();
+    await expect(found(page).locator('[data-approvals]')).toContainText('Forward 6379.');
+    await primary(page).click();
+    await expect(page).toHaveURL(/\/projects\/storefront$/);
+    expect(posts(api, '/v1/projects')).toHaveLength(2);
+    expect((routesOf(api) as { hosts: string[] }[])[0].hosts).toEqual(['x.storefront.test']);
+  });
+});
