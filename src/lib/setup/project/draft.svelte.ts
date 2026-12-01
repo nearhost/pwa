@@ -24,6 +24,11 @@ export class DraftState {
   private generation = 0;
   private readonly client: () => SetupClient;
 
+  /** How many looks have been asked for (or cleared) so far: the last one is the latest. */
+  get latest(): number {
+    return this.generation;
+  }
+
   constructor(client: () => SetupClient = apiClient) {
     this.client = client;
   }

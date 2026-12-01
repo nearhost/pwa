@@ -303,6 +303,10 @@ export function createSetup(opts: SetupOptions, api: Api) {
     };
     if (current) Object.assign(current, record);
     else fake.projects.push(record);
+    // The core accepts the agent's proposal in the same save: the request ends.
+    if (typeof body.proposal === 'string') {
+      api.state.approvals = (api.state.approvals ?? []).filter((a) => a.id !== body.proposal);
+    }
     if (current && current.name !== name) {
       // A rename starts the status over under the new name.
       delete api.state.projects?.[editing!];
