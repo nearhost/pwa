@@ -3,6 +3,7 @@
   // of its own (a networked core): each tree's newest document (the newest five), with a link to
   // read it here, and every passthrough, with a link to open it in the browser. A passthrough has
   // no other list, so none is held back.
+  import { tick } from 'svelte';
   import { resolve } from '$app/paths';
   import { appState } from '#lib/state.svelte.js';
   import { openedLabel } from '#lib/documents/model.js';
@@ -24,14 +25,40 @@
     const keep = new Set(documents.slice(0, limit).map((e) => e.key));
     return entries.filter((e) => e.kind === 'passthrough' || keep.has(e.key));
   });
+
+  let section = $state<HTMLElement>();
+  // Set when the last row is dismissed: the heading stays, so focus has somewhere to land.
+  let cleared = $state(false);
+  $effect(() => {
+    if (entries.length > 0) cleared = false;
+  });
+
+  // Dismisses a row and moves focus to the next row's link, or the previous row's when it was the
+  // last, or the heading when none is left.
+  async function dismiss(entry: (typeof shown)[number]) {
+    const at = shown.findIndex((e) => e.key === entry.key);
+    const neighbour = shown[at + 1] ?? shown[at - 1];
+    if (!neighbour) cleared = true;
+    dismissOpened(entry.key, entry.opened);
+    await tick();
+    const link = neighbour
+      ? [...(section?.querySelectorAll<HTMLElement>('li') ?? [])]
+          .find((li) => li.dataset.key === neighbour.key)
+          ?.querySelector<HTMLElement>('a.open')
+      : undefined;
+    (link ?? section?.querySelector<HTMLElement>('h2'))?.focus();
+  }
 </script>
 
-{#if entries.length > 0}
-  <section class="opened" aria-labelledby="opened-heading">
-    <h2 id="opened-heading">Opened</h2>
+{#if entries.length > 0 || cleared}
+  <section class="opened" aria-labelledby="opened-heading" bind:this={section}>
+    <h2 id="opened-heading" tabindex="-1">Opened</h2>
+    {#if entries.length === 0}
+      <p class="none">Nothing left to show.</p>
+    {/if}
     <ul>
       {#each shown as entry (entry.key)}
-        <li>
+        <li data-key={entry.key}>
           <span class="what">
             <span class="title">{entry.title}</span>
             <span class="detail">
@@ -58,7 +85,7 @@
           <button
             type="button"
             aria-label={`Dismiss ${entry.title}`}
-            onclick={() => dismissOpened(entry.key, entry.opened)}
+            onclick={() => dismiss(entry)}
           >
             Dismiss
           </button>
@@ -81,6 +108,16 @@
   h2 {
     margin: 0;
     font-size: 18px;
+  }
+
+  h2:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
+  }
+
+  .none {
+    margin: 0;
+    color: var(--nh-muted);
   }
 
   ul {

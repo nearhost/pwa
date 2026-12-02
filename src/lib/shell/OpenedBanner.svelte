@@ -6,10 +6,11 @@
   // changes its address, the bar follows. Only arrivals raise it: the first state the app sees is
   // recorded quietly. The live region is always there, so a screen reader announces the bar when it
   // comes.
+  import { tick } from 'svelte';
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
   import { readerTarget } from '#lib/documents/model.js';
-  import { dismissedAt } from '#lib/settings.js';
+  import { dismissedAt, pruneDismissals } from '#lib/settings.js';
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { Arrivals } from '#lib/overview/arrivals.js';
   import { openedEntries, time, type OpenedEntry } from '#lib/overview/opened.js';
@@ -19,6 +20,39 @@
 
   const machine = $derived(appState.session?.machine || 'this machine');
   const opensLinks = $derived(appState.session?.opensLinks);
+
+  // Dismissals of trees and passthroughs the core no longer has are forgotten, once, when the
+  // first state with any arrives: never on an unloaded or empty state, and with every id in it
+  // (a dismissed entry is hidden but still in the state).
+  let pruned = false;
+  $effect(() => {
+    const state = appState.state;
+    if (!state || pruned) return;
+    const keys = new Set([
+      ...(state.documents ?? []).map((t) => t.ID),
+      ...(state.passthroughs ?? []).map((p) => p.ID),
+    ]);
+    if (keys.size === 0) return;
+    pruned = true;
+    pruneDismissals(keys);
+  });
+
+  // Where focus was before the bar took it, so Not now and Open can give it back. If the bar never
+  // took focus, there is nothing to give back and focus stays where it is.
+  let before: HTMLElement | undefined;
+  function took(event: FocusEvent) {
+    const from = event.relatedTarget;
+    if (from instanceof HTMLElement && !(event.currentTarget as HTMLElement).contains(from)) {
+      before = from;
+    }
+  }
+  async function close() {
+    const back = before;
+    before = undefined;
+    arrival = undefined;
+    await tick();
+    if (back?.isConnected) back.focus();
+  }
 
   $effect(() => {
     const state = appState.state;
@@ -61,7 +95,7 @@
 
 <div role="status" class="live">
   {#if visible}
-    <div class="opened" data-opened-banner>
+    <div class="opened" data-opened-banner onfocusin={took}>
       <p>
         {visible.requester} opened {visible.inSentence}{visible.kind === 'passthrough'
           ? ` on ${visible.where}`
@@ -76,17 +110,12 @@
             target="_blank"
             rel="noopener"
             aria-label={`Open ${visible.title} in browser`}
-            onclick={() => (arrival = undefined)}
+            onclick={close}
           >
             Open in browser
           </a>
         {:else}
-          <a
-            class="open"
-            href={visible.href}
-            aria-label={`Open ${visible.title}`}
-            onclick={() => (arrival = undefined)}
-          >
+          <a class="open" href={visible.href} aria-label={`Open ${visible.title}`} onclick={close}>
             Open
           </a>
         {/if}
@@ -95,7 +124,7 @@
           type="button"
           class="later"
           aria-label={`Not now, ${visible.title}`}
-          onclick={() => (arrival = undefined)}
+          onclick={close}
         >
           Not now
         </button>

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './test.js';
+import { sizes, schemes } from './sizes.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { checkoutPlan, trees } from './fixtures.js';
 import { session as makeSession } from '../src/lib/api/testing.js';
@@ -298,7 +299,8 @@ test('Dismiss hides a passthrough’s row', async ({ page }) => {
   await fakeApi(page, { state: { passthroughs: [passthrough()] }, session: { opensLinks: false } });
   await page.goto('/');
   await opened(page).getByRole('button', { name: 'Dismiss Storybook' }).click();
-  await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+  await expect(opened(page).getByRole('listitem')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Opened' })).toBeFocused();
 });
 
 test('a passthrough opening while the app is in front raises the banner', async ({ page }) => {
@@ -408,3 +410,140 @@ test('an old passthrough is still listed beside more than five documents', async
   await expect(opened(page).getByRole('link', { name: 'Open Storybook in browser' })).toBeVisible();
   await expect(opened(page).getByRole('link', { name: 'All documents' })).toBeVisible();
 });
+
+// Focus after Dismiss, Not now and Open.
+test('after Dismiss, focus goes to the next row’s link, then the previous row’s, then the heading', async ({
+  page,
+}) => {
+  await withTrees(page, false);
+  await page.goto('/');
+  const rows = opened(page).getByRole('listitem');
+  await expect(rows).toHaveCount(2);
+  await rows.nth(0).getByRole('button', { name: 'Dismiss rate-limits.html' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0).getByRole('link', { name: 'Open checkout.md' })).toBeFocused();
+  await rows.nth(0).getByRole('button', { name: 'Dismiss checkout.md' }).click();
+  await expect(opened(page)).toHaveCount(1);
+  await expect(page.getByRole('heading', { level: 2, name: 'Opened' })).toBeFocused();
+});
+
+test('after Dismiss on the last row, focus goes to the previous row’s link', async ({ page }) => {
+  await withTrees(page, false);
+  await page.goto('/');
+  const rows = opened(page).getByRole('listitem');
+  await rows.nth(1).getByRole('button', { name: 'Dismiss checkout.md' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0).getByRole('link', { name: 'Open rate-limits.html' })).toBeFocused();
+});
+
+test('after Not now, focus returns to where it was; if the banner never took it, it stays', async ({
+  page,
+}) => {
+  const { api, reads } = await startWithOne(page);
+  const anchor = page.getByRole('link', { name: 'Open checkout.md' });
+  await anchor.focus();
+  await openSecond(api, reads);
+  await expect(banner(page)).toBeVisible();
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .focus();
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .press('Enter');
+  await expect(banner(page)).toHaveCount(0);
+  await expect(anchor).toBeFocused();
+});
+
+test('after Not now with the banner never focused, focus stays where it is', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  await openSecond(api, reads);
+  await expect(banner(page)).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // Activated without focusing it.
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .evaluate((b: HTMLElement) => b.click());
+  await expect(banner(page)).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+});
+
+test('after Open on the banner, focus returns to where it was', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  const anchor = page.getByRole('link', { name: 'Open checkout.md' });
+  await anchor.focus();
+  await openSecond(api, reads);
+  await expect(banner(page)).toBeVisible();
+  const open = banner(page).getByRole('link', { name: 'Open rate-limits.html' });
+  await open.focus();
+  await open.press('Enter');
+  await expect(page).toHaveURL(/\/documents\/T2\//);
+  await expect(banner(page)).toHaveCount(0);
+  expect(await page.evaluate(() => !!document.activeElement?.closest('[data-opened-banner]'))).toBe(
+    false,
+  );
+});
+
+test('a session without opensLinks (an older core) shows no list and no banner', async ({
+  page,
+}) => {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: undefined },
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await streamUp(api);
+  await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+  const before = await openSecond(api, reads);
+  await reads.after(before);
+  await expect(banner(page)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+});
+
+test('old dismissals are pruned once the state loads, keeping those still in the state', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('nearhost.dismissedOpened.T9', '2026-01-01T00:00:00Z');
+    localStorage.setItem('nearhost.dismissedOpened.T2', '2026-01-01T00:00:00Z');
+  });
+  await withTrees(page, false);
+  await page.goto('/');
+  await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('nearhost.dismissedOpened.T9')))
+    .toBeNull();
+  expect(
+    await page.evaluate(() => localStorage.getItem('nearhost.dismissedOpened.T2')),
+  ).not.toBeNull();
+});
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`opened at ${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+
+      test('the list and banner are visible, do not overflow, and have 44px buttons', async ({
+        page,
+      }) => {
+        const { api, reads } = await startWithOne(page);
+        await openSecond(api, reads);
+        await expect(banner(page)).toBeVisible();
+        await expect(opened(page)).toBeVisible();
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        );
+        expect(overflow).toBeLessThanOrEqual(0);
+        const controls = page
+          .locator('[data-opened-banner] a, [data-opened-banner] button')
+          .or(opened(page).locator('a, button'));
+        const boxes = await controls.evaluateAll((els) =>
+          els.map((e) => e.getBoundingClientRect().height),
+        );
+        expect(boxes.length).toBeGreaterThan(0);
+        for (const h of boxes) expect(h).toBeGreaterThanOrEqual(44);
+      });
+    });
+  }
+}

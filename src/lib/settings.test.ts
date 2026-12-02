@@ -3,6 +3,7 @@ import {
   alwaysBrowser,
   dismissOpened,
   dismissedAt,
+  pruneDismissals,
   documentsTheme,
   openProjectsIn,
   setAlwaysBrowser,
@@ -19,6 +20,10 @@ beforeEach(() => {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, v),
     removeItem: (k: string) => void store.delete(k),
+    get length() {
+      return store.size;
+    },
+    key: (i: number) => [...store.keys()][i] ?? null,
   });
 });
 
@@ -149,5 +154,21 @@ describe('dismissed opened documents', () => {
     expect(dismissedAt('T9')).toBeUndefined();
     expect(() => dismissOpened('T9', '2026-11-27T10:00:00Z')).not.toThrow();
     expect(dismissedAt('T9')).toBe('2026-11-27T10:00:00Z');
+  });
+});
+
+describe('pruning dismissals', () => {
+  it('removes dismissals whose key is not in the set, and nothing else', () => {
+    dismissOpened('keep', '2026-11-27T10:00:00Z');
+    dismissOpened('gone', '2026-11-27T10:00:00Z');
+    store.set('nearhost.openProjectsIn', 'browser');
+    store.set('other', 'x');
+    pruneDismissals(new Set(['keep']));
+    expect(store.has('nearhost.dismissedOpened.keep')).toBe(true);
+    expect(store.has('nearhost.dismissedOpened.gone')).toBe(false);
+    expect(store.get('nearhost.openProjectsIn')).toBe('browser');
+    expect(store.get('other')).toBe('x');
+    expect(dismissedAt('gone')).toBeUndefined();
+    expect(dismissedAt('keep')).toBe('2026-11-27T10:00:00Z');
   });
 });
