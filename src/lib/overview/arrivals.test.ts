@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { Arrivals } from './arrivals.js';
 import type { OpenedEntry } from './opened.js';
 
-const entry = (treeId: string, opened: string, path = 'a.md'): OpenedEntry => ({
-  treeId,
+const entry = (key: string, opened: string, path = 'a.md'): OpenedEntry => ({
+  key,
+  kind: 'document',
+  href: `/documents/${key}/${path}`,
   path,
   title: path,
   where: 'leto',

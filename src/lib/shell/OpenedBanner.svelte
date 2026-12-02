@@ -1,12 +1,12 @@
 <script lang="ts">
   // Something was opened for the person while the app is in front, on a networked core that opens
   // nothing in a browser of its own: a slim bar below the header says what, with Open to read it
-  // here and Not now to hide the bar (its row stays in the overview's Opened list). Only arrivals
+  // here (Open in browser for a passthrough) and Not now to hide the bar (its row stays in the overview's Opened list). Only arrivals
   // raise it: the first state the app sees is recorded quietly. The live region is always there, so
   // a screen reader announces the bar when it comes.
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
-  import { readerHref, readerTarget } from '#lib/documents/model.js';
+  import { readerTarget } from '#lib/documents/model.js';
   import { dismissedAt } from '#lib/settings.js';
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { Arrivals } from '#lib/overview/arrivals.js';
@@ -30,7 +30,7 @@
   $effect(() => {
     void dismissals.version;
     if (!arrival) return;
-    const mark = dismissedAt(arrival.treeId);
+    const mark = dismissedAt(arrival.key);
     if (mark !== undefined && time(mark) >= time(arrival.opened)) arrival = undefined;
   });
 
@@ -41,9 +41,10 @@
 
   // On the reader of that same document, the banner has nothing to say.
   const reading = $derived.by(() => {
+    if (arrival?.kind !== 'document') return false;
     const target = readerTarget(page.params.path ?? '');
     return !!arrival && page.route.id?.startsWith('/documents/') === true
-      ? target?.id === arrival.treeId && target.path === arrival.path
+      ? target?.id === arrival.key && target.path === arrival.path
       : false;
   });
   // Read as it came: going back to the overview doesn't banner a document just read.
@@ -56,17 +57,34 @@
 <div role="status" class="live">
   {#if visible}
     <div class="opened" data-opened-banner>
-      <p>{visible.requester} opened {visible.title}.</p>
+      <p>
+        {visible.requester} opened {visible.title}{visible.kind === 'passthrough'
+          ? ` on ${visible.where}`
+          : ''}.
+      </p>
       <div class="actions">
-        <!-- eslint-disable svelte/no-navigation-without-resolve -- readerHref gives the app's own path; the app is served at the root -->
-        <a
-          class="open"
-          href={readerHref(visible.treeId, visible.path)}
-          aria-label={`Open ${visible.title}`}
-          onclick={() => (arrival = undefined)}
-        >
-          Open
-        </a>
+        <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own reader path, or a passthrough's network address -->
+        {#if visible.kind === 'passthrough'}
+          <a
+            class="open"
+            href={visible.href}
+            target="_blank"
+            rel="noopener"
+            aria-label={`Open ${visible.title} in browser`}
+            onclick={() => (arrival = undefined)}
+          >
+            Open in browser
+          </a>
+        {:else}
+          <a
+            class="open"
+            href={visible.href}
+            aria-label={`Open ${visible.title}`}
+            onclick={() => (arrival = undefined)}
+          >
+            Open
+          </a>
+        {/if}
         <!-- eslint-enable svelte/no-navigation-without-resolve -->
         <button
           type="button"

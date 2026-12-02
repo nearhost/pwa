@@ -1,9 +1,10 @@
 <script lang="ts">
   // What the core opened for the person, on the overview, when the core opens nothing in a browser
-  // of its own (a networked core): each tree's newest document, with a link to read it here.
+  // of its own (a networked core): each tree's newest document, with a link to read it here, and each passthrough, with a link to
+  // open it in the browser.
   import { resolve } from '$app/paths';
   import { appState } from '#lib/state.svelte.js';
-  import { openedLabel, readerHref } from '#lib/documents/model.js';
+  import { openedLabel } from '#lib/documents/model.js';
   import { dismissedAt, dismissOpened } from '#lib/settings.js';
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { openedEntries } from './opened.js';
@@ -23,7 +24,7 @@
   <section class="opened" aria-labelledby="opened-heading">
     <h2 id="opened-heading">Opened</h2>
     <ul>
-      {#each shown as entry (entry.treeId)}
+      {#each shown as entry (entry.key)}
         <li>
           <span class="what">
             <span class="title">{entry.title}</span>
@@ -33,19 +34,25 @@
                 .join(' · ')}
             </span>
           </span>
-          <!-- eslint-disable svelte/no-navigation-without-resolve -- readerHref gives the app's own path; the app is served at the root -->
-          <a
-            class="open"
-            href={readerHref(entry.treeId, entry.path)}
-            aria-label={`Open ${entry.title}`}
-          >
-            Open
-          </a>
+          <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own reader path, or a passthrough's network address -->
+          {#if entry.kind === 'passthrough'}
+            <a
+              class="open"
+              href={entry.href}
+              target="_blank"
+              rel="noopener"
+              aria-label={`Open ${entry.title} in browser`}
+            >
+              Open in browser
+            </a>
+          {:else}
+            <a class="open" href={entry.href} aria-label={`Open ${entry.title}`}>Open</a>
+          {/if}
           <!-- eslint-enable svelte/no-navigation-without-resolve -->
           <button
             type="button"
             aria-label={`Dismiss ${entry.title}`}
-            onclick={() => dismissOpened(entry.treeId, entry.opened)}
+            onclick={() => dismissOpened(entry.key, entry.opened)}
           >
             Dismiss
           </button>

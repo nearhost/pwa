@@ -83,15 +83,15 @@ const dismissedPrefix = 'nearhost.dismissedOpened.';
 const dismissed: Record<string, string> = {};
 
 /** When the newest document of a tree was opened as of the person's last dismissal of it, if any. */
-export function dismissedAt(treeId: string): string | undefined {
-  return dismissed[treeId] ?? read(dismissedPrefix + treeId) ?? undefined;
+export function dismissedAt(key: string): string | undefined {
+  return dismissed[key] ?? read(dismissedPrefix + key) ?? undefined;
 }
 
 /** Hides what the core opened in a tree, up to the time opened, from the overview's Opened list. */
-export function dismissOpened(treeId: string, opened: string) {
-  dismissed[treeId] = opened;
+export function dismissOpened(key: string, opened: string) {
+  dismissed[key] = opened;
   try {
-    localStorage.setItem(dismissedPrefix + treeId, opened);
+    localStorage.setItem(dismissedPrefix + key, opened);
   } catch {
     // Not kept in storage; remembered above for this session.
   }

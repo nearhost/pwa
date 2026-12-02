@@ -2,6 +2,7 @@ import { expect, test, type Page } from './test.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { checkoutPlan, trees } from './fixtures.js';
 import { session as makeSession } from '../src/lib/api/testing.js';
+import type { State } from '../src/lib/api/types.js';
 
 // The overview's "Opened" list: what the core opened for the person when it opens nothing in a
 // browser of its own.
@@ -251,5 +252,80 @@ test('a document opened while it is being read raises no banner on going back', 
   await page.getByRole('link', { name: 'Nearhost' }).first().click();
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   await expect(opened(page).getByRole('listitem')).toHaveCount(2);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+// Passthroughs: an agent asked for a port preview, which the core's network address reaches.
+const passthrough = (over: Partial<NonNullable<State['passthroughs']>[number]> = {}) =>
+  ({
+    ID: 'P1',
+    Server: 'build-box',
+    Requester: 'claude-code',
+    Session: '',
+    Label: 'Storybook',
+    Remote: 6006,
+    Local: 40001,
+    Opened: '2026-11-27T13:00:00Z',
+    NetworkURL: 'https://storybook.lab.example.dev',
+    ...over,
+  }) as NonNullable<State['passthroughs']>[number];
+
+test('a passthrough is a row that opens its network address in the browser', async ({ page }) => {
+  await fakeApi(page, { state: { passthroughs: [passthrough()] }, session: { opensLinks: false } });
+  await page.goto('/');
+  const row = opened(page).getByRole('listitem');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Storybook');
+  await expect(row).toContainText('Claude Code · build-box');
+  const link = row.getByRole('link', { name: 'Open Storybook in browser' });
+  await expect(link).toHaveText('Open in browser');
+  await expect(link).toHaveAttribute('href', 'https://storybook.lab.example.dev');
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', /noopener/);
+});
+
+test('a passthrough with no network address shows nothing', async ({ page }) => {
+  await fakeApi(page, {
+    state: { passthroughs: [passthrough({ NetworkURL: '' })] },
+    session: { opensLinks: false },
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+});
+
+test('Dismiss hides a passthrough’s row', async ({ page }) => {
+  await fakeApi(page, { state: { passthroughs: [passthrough()] }, session: { opensLinks: false } });
+  await page.goto('/');
+  await opened(page).getByRole('button', { name: 'Dismiss Storybook' }).click();
+  await expect(page.getByRole('heading', { name: 'Opened' })).toHaveCount(0);
+});
+
+test('a passthrough opening while the app is in front raises the banner', async ({ page }) => {
+  const { api, reads } = await startWithOne(page);
+  const before = reads.count();
+  api.state.passthroughs = [passthrough()];
+  await api.send(
+    envelope(2, {
+      kind: 'opened',
+      opened: {
+        ID: 'P1',
+        Origin: 'build-box',
+        Requester: 'claude-code',
+        Session: '',
+        Label: 'Storybook',
+        Remote: 6006,
+        Local: 40001,
+        Opened: '2026-11-27T13:00:00Z',
+        NetworkURL: 'https://storybook.lab.example.dev',
+      },
+    }),
+  );
+  await reads.after(before);
+  await expect(banner(page)).toContainText('Claude Code opened Storybook on build-box.');
+  const link = banner(page).getByRole('link', { name: 'Open Storybook in browser' });
+  await expect(link).toHaveAttribute('href', 'https://storybook.lab.example.dev');
+  await expect(link).toHaveAttribute('target', '_blank');
+  await banner(page).getByRole('button', { name: 'Not now, Storybook' }).click();
   await expect(banner(page)).toHaveCount(0);
 });

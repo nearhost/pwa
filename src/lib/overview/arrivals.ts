@@ -14,11 +14,11 @@ export class Arrivals {
     let arrival: OpenedEntry | undefined;
     for (const entry of entries) {
       const at = time(entry.opened);
-      const before = this.seen.get(entry.treeId);
+      const before = this.seen.get(entry.key);
       if (this.started && (before === undefined || at > before)) {
         if (!arrival || at > time(arrival.opened)) arrival = entry;
       }
-      if (before === undefined || at > before) this.seen.set(entry.treeId, at);
+      if (before === undefined || at > before) this.seen.set(entry.key, at);
     }
     this.started = true;
     return arrival;
