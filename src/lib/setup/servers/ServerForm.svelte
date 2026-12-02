@@ -399,7 +399,7 @@
         {/if}
         {#if problem && problemField === 'name'}
           <div id="server-name-problem" class="shown" tabindex="-1">
-            {#if mode === 'add' && problem.code === 'setup.name-taken'}
+            {#if mode === 'add' && problem.code === 'setup.name-taken' && appState.state?.servers?.[trimmedName]}
               <ProblemNotice {problem} field="name">
                 <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment -->
                 {#snippet title()}<a class="taken-link" href={takenHref}>{trimmedName}</a> is already

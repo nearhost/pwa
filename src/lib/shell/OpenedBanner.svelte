@@ -42,8 +42,8 @@
   let before: HTMLElement | undefined;
   function took(event: FocusEvent) {
     const from = event.relatedTarget;
-    if (from instanceof HTMLElement && !(event.currentTarget as HTMLElement).contains(from)) {
-      before = from;
+    if (!(from instanceof Node && (event.currentTarget as HTMLElement).contains(from))) {
+      before = from instanceof HTMLElement ? from : undefined;
     }
   }
   async function close() {
@@ -91,6 +91,10 @@
     if (reading) arrival = undefined;
   });
   const visible = $derived(current && opensLinks === false && !reading ? current : undefined);
+  // Gone by any route: what it remembered of focus is stale.
+  $effect(() => {
+    if (!visible) before = undefined;
+  });
 </script>
 
 <div role="status" class="live">

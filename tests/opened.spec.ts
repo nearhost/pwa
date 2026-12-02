@@ -467,6 +467,49 @@ test('after Not now with the banner never focused, focus stays where it is', asy
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 });
 
+test('a banner that never took focus does not send it to where an earlier banner found it', async ({
+  page,
+}) => {
+  const { api, reads } = await startWithOne(page);
+  const anchor = page.getByRole('link', { name: 'Open checkout.md' });
+  await anchor.focus();
+  await openSecond(api, reads);
+  await expect(banner(page)).toBeVisible();
+  // The first banner takes focus from the anchor, then goes by another route (Dismiss in the list).
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .focus();
+  await opened(page).getByRole('button', { name: 'Dismiss rate-limits.html' }).click();
+  await expect(banner(page)).toHaveCount(0);
+  // A second banner arrives and is closed without ever taking focus.
+  const again = reads.count();
+  api.state.passthroughs = [passthrough()];
+  await api.send(
+    envelope(3, {
+      kind: 'opened',
+      opened: {
+        ID: 'P1',
+        Origin: 'build-box',
+        Requester: 'claude-code',
+        Session: '',
+        Label: 'Storybook',
+        Remote: 6006,
+        Local: 40001,
+        Opened: '2026-11-27T13:00:00Z',
+        NetworkURL: 'https://storybook.lab.example.dev',
+      },
+    }),
+  );
+  await reads.after(again);
+  await expect(banner(page)).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await banner(page)
+    .getByRole('button', { name: /Not now/ })
+    .evaluate((b: HTMLElement) => b.click());
+  await expect(banner(page)).toHaveCount(0);
+  await expect(anchor).not.toBeFocused();
+});
+
 test('after Open on the banner, focus returns to where it was', async ({ page }) => {
   const { api, reads } = await startWithOne(page);
   const anchor = page.getByRole('link', { name: 'Open checkout.md' });

@@ -497,7 +497,7 @@ export function createSetup(opts: SetupOptions, api: Api) {
       case route === 'POST /v1/servers': {
         const name = String(body.name ?? '').trim();
         const sshHost = String(body.sshHost ?? '').trim();
-        if (!name || !sshHost || name === 'local') {
+        if (!name || !sshHost) {
           return problem(422, 'setup.invalid', 'A server needs a name and an SSH host');
         }
         if (name === 'local' || fake.servers.some((s) => s.name === name)) {

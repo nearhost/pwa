@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   // The projects of one machine: this machine first, then each server it reaches over SSH.
   import { resolve } from '$app/paths';
   import ProjectCard from './ProjectCard.svelte';
@@ -29,14 +30,28 @@
   );
 
   // A server that is not connected can be connected: Connect when it was disconnected on purpose
-  // or never connected, Reconnect for any other state.
+  // or never connected, Reconnect for any other state (not while an attempt is under way).
   const connectable = $derived(
     !group.local &&
       serverStatus !== 'connected' &&
       serverStatus !== 'connecting' &&
-      serverStatus !== 'reconnecting',
+      // Reconnecting with a message is a failed try waiting to retry: it can be retried now.
+      (serverStatus !== 'reconnecting' || !!serverMessage),
   );
   const action = $derived(serverStatus === 'disconnected' ? 'connect' : 'reconnect');
+  let heading: HTMLElement | undefined;
+  let connectButton = $state<HTMLButtonElement>();
+  // When the button goes while it has focus (the status moved on), focus goes to the heading.
+  let hadFocus = false;
+  $effect.pre(() => {
+    void connectable;
+    const button = untrack(() => connectButton);
+    hadFocus = !!button && document.activeElement === button;
+  });
+  $effect(() => {
+    if (!connectable && hadFocus) heading?.focus();
+    hadFocus = false;
+  });
   const busy = $derived(!!serverActions.pending[group.key]);
   const error = $derived(serverError(group.key, serverStatus));
   const addProject = $derived(`${resolve('/add/project')}?server=${encodeURIComponent(group.key)}`);
@@ -44,7 +59,7 @@
 
 <section class="group" id={machineId(group.key)} aria-labelledby={headingId}>
   <div class="head">
-    <h2 id={headingId}>{group.name}</h2>
+    <h2 id={headingId} tabindex="-1" bind:this={heading}>{group.name}</h2>
     <span class="about">{about}</span>
     {#if !group.local}
       <a class="edit" href={resolve('/servers/[name]/edit', { name: group.key })}>
@@ -59,6 +74,7 @@
     <div class="connect">
       <button
         type="button"
+        bind:this={connectButton}
         aria-busy={busy}
         aria-describedby={live ? undefined : 'connection-reason'}
         disabled={!live || busy}
@@ -75,7 +91,9 @@
     <div class="none">
       <p>No projects on {group.name} yet.</p>
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve() is the path; the query names the server -->
-      <a class="add" href={addProject}>Add project</a>
+      <a class="add" href={addProject}>
+        Add project<span class="visually-hidden"> on {group.name}</span>
+      </a>
     </div>
   {/if}
   <div class="projects">
