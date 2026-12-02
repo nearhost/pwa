@@ -17,7 +17,7 @@ function pass(id: string, opened: string, over: Partial<Pass> = {}): Pass {
     Opened: opened,
     NetworkURL: `https://${id}.leto.example`,
     ...over,
-  } as Pass;
+  };
 }
 
 function tree(
@@ -64,6 +64,7 @@ describe('openedEntries', () => {
       href: '/documents/A/docs/new.md',
       path: 'docs/new.md',
       title: 'new.md',
+      inSentence: 'new.md',
       where: 'leto',
       requester: 'Claude Code',
       opened: '2026-11-27T10:00:00Z',
@@ -134,6 +135,7 @@ describe('openedEntries with passthroughs', () => {
       href: 'https://P1.leto.example',
       path: '',
       title: 'Storybook',
+      inSentence: 'Storybook',
       where: 'build-box',
       requester: 'Claude Code',
       opened: '2026-11-27T11:00:00Z',
@@ -146,6 +148,7 @@ describe('openedEntries with passthroughs', () => {
     });
     const e = openedEntries(s, 'leto', none)[0]!;
     expect(e.title).toBe('Port 6006');
+    expect(e.inSentence).toBe('port 6006');
     expect(e.where).toBe('leto');
   });
 

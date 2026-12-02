@@ -8,6 +8,7 @@ const entry = (key: string, opened: string, path = 'a.md'): OpenedEntry => ({
   href: `/documents/${key}/${path}`,
   path,
   title: path,
+  inSentence: path,
   where: 'leto',
   requester: 'Claude Code',
   opened,

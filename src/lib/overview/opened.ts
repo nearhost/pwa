@@ -14,6 +14,8 @@ export type OpenedEntry = {
   /** A document's path in its tree; empty for a passthrough. */
   path: string;
   title: string;
+  /** The title as it reads inside a sentence: an unlabelled passthrough is "port 6006". */
+  inSentence: string;
   where: string;
   requester: string;
   opened: string;
@@ -46,6 +48,7 @@ export function openedEntries(
       href: readerHref(tree.ID, newest.Path),
       path: newest.Path,
       title: titleOf(newest.Path),
+      inSentence: titleOf(newest.Path),
       where: whereOf(tree.Server, machine),
       requester: requesterName(tree.Requester),
       opened: newest.Opened,
@@ -61,6 +64,7 @@ export function openedEntries(
       href: pass.NetworkURL,
       path: '',
       title: pass.Label || `Port ${pass.Remote}`,
+      inSentence: pass.Label || `port ${pass.Remote}`,
       where: whereOf(pass.Server, machine),
       requester: requesterName(pass.Requester),
       opened: pass.Opened,

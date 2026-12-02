@@ -1,7 +1,8 @@
 <script lang="ts">
   // What the core opened for the person, on the overview, when the core opens nothing in a browser
-  // of its own (a networked core): each tree's newest document, with a link to read it here, and each passthrough, with a link to
-  // open it in the browser.
+  // of its own (a networked core): each tree's newest document (the newest five), with a link to
+  // read it here, and every passthrough, with a link to open it in the browser. A passthrough has
+  // no other list, so none is held back.
   import { resolve } from '$app/paths';
   import { appState } from '#lib/state.svelte.js';
   import { openedLabel } from '#lib/documents/model.js';
@@ -17,7 +18,12 @@
     if (appState.session?.opensLinks !== false) return [];
     return openedEntries(appState.state, machine, dismissedAt);
   });
-  const shown = $derived(entries.slice(0, limit));
+  const documents = $derived(entries.filter((e) => e.kind === 'document'));
+  // Every passthrough, and the newest documents up to the limit, newest first.
+  const shown = $derived.by(() => {
+    const keep = new Set(documents.slice(0, limit).map((e) => e.key));
+    return entries.filter((e) => e.kind === 'passthrough' || keep.has(e.key));
+  });
 </script>
 
 {#if entries.length > 0}
@@ -59,7 +65,7 @@
         </li>
       {/each}
     </ul>
-    {#if entries.length > limit}
+    {#if documents.length > limit}
       <a class="all" href={resolve('/documents')}>All documents</a>
     {/if}
   </section>

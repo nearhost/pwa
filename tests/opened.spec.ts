@@ -256,19 +256,19 @@ test('a document opened while it is being read raises no banner on going back', 
 });
 
 // Passthroughs: an agent asked for a port preview, which the core's network address reaches.
-const passthrough = (over: Partial<NonNullable<State['passthroughs']>[number]> = {}) =>
-  ({
-    ID: 'P1',
-    Server: 'build-box',
-    Requester: 'claude-code',
-    Session: '',
-    Label: 'Storybook',
-    Remote: 6006,
-    Local: 40001,
-    Opened: '2026-11-27T13:00:00Z',
-    NetworkURL: 'https://storybook.lab.example.dev',
-    ...over,
-  }) as NonNullable<State['passthroughs']>[number];
+type Pass = NonNullable<State['passthroughs']>[number];
+const passthrough = (over: Partial<Pass> = {}): Pass => ({
+  ID: 'P1',
+  Server: 'build-box',
+  Requester: 'claude-code',
+  Session: '',
+  Label: 'Storybook',
+  Remote: 6006,
+  Local: 40001,
+  Opened: '2026-11-27T13:00:00Z',
+  NetworkURL: 'https://storybook.lab.example.dev',
+  ...over,
+});
 
 test('a passthrough is a row that opens its network address in the browser', async ({ page }) => {
   await fakeApi(page, { state: { passthroughs: [passthrough()] }, session: { opensLinks: false } });
@@ -328,4 +328,83 @@ test('a passthrough opening while the app is in front raises the banner', async 
   await expect(link).toHaveAttribute('target', '_blank');
   await banner(page).getByRole('button', { name: 'Not now, Storybook' }).click();
   await expect(banner(page)).toHaveCount(0);
+});
+
+// What a passthrough envelope carries, from the state's passthrough.
+const openedEnvelope = (p: Pass) =>
+  envelope(2, {
+    kind: 'opened',
+    opened: {
+      ID: p.ID,
+      Origin: p.Server,
+      Requester: p.Requester,
+      Session: p.Session,
+      Label: p.Label,
+      Remote: p.Remote,
+      Local: p.Local,
+      Opened: p.Opened,
+      NetworkURL: p.NetworkURL,
+    },
+  });
+
+async function bannerForPassthrough(page: Page, over: Partial<Pass> = {}) {
+  const { api, reads } = await startWithOne(page);
+  const p = passthrough(over);
+  const before = reads.count();
+  api.state.passthroughs = [p];
+  await api.send(openedEnvelope(p));
+  await reads.after(before);
+  await expect(banner(page)).toBeVisible();
+  return { api, reads };
+}
+
+test('an unlabelled passthrough reads as port 6006 in the banner sentence', async ({ page }) => {
+  await bannerForPassthrough(page, { Label: '', Server: 'local' });
+  await expect(banner(page)).toContainText('Claude Code opened port 6006 on leto.');
+});
+
+test('the banner goes when its passthrough is closed', async ({ page }) => {
+  const { api, reads } = await bannerForPassthrough(page);
+  const before = reads.count();
+  api.state.passthroughs = [];
+  await api.send(envelope(3, { kind: 'config' }));
+  await reads.after(before);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('the banner’s link follows its passthrough’s new address', async ({ page }) => {
+  const { api, reads } = await bannerForPassthrough(page);
+  const before = reads.count();
+  api.state.passthroughs = [passthrough({ NetworkURL: 'https://moved.lab.example.dev' })];
+  await api.send(envelope(3, { kind: 'config' }));
+  await reads.after(before);
+  await expect(
+    banner(page).getByRole('link', { name: 'Open Storybook in browser' }),
+  ).toHaveAttribute('href', 'https://moved.lab.example.dev');
+});
+
+test('the banner goes when its passthrough loses its network address', async ({ page }) => {
+  const { api, reads } = await bannerForPassthrough(page);
+  const before = reads.count();
+  api.state.passthroughs = [passthrough({ NetworkURL: '' })];
+  await api.send(envelope(3, { kind: 'config' }));
+  await reads.after(before);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('an old passthrough is still listed beside more than five documents', async ({ page }) => {
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    ...trees[1]!,
+    ID: `M${i}`,
+    Docs: [{ Path: `d${i}.md`, Opened: `2026-11-27T1${i}:00:00Z` }],
+    Opened: `2026-11-27T1${i}:00:00Z`,
+  }));
+  await fakeApi(page, {
+    state: { documents: many, passthroughs: [passthrough({ Opened: '2026-11-20T10:00:00Z' })] },
+    session: { opensLinks: false },
+  });
+  await page.goto('/');
+  await expect(opened(page).getByRole('listitem')).toHaveCount(6);
+  await expect(opened(page).getByRole('link', { name: 'Open Storybook in browser' })).toBeVisible();
+  await expect(opened(page).getByRole('link', { name: 'All documents' })).toBeVisible();
 });

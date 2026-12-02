@@ -1,8 +1,9 @@
 <script lang="ts">
   // Something was opened for the person while the app is in front, on a networked core that opens
   // nothing in a browser of its own: a slim bar below the header says what, with Open to read it
-  // here (Open in browser for a passthrough) and Not now to hide the bar (its row stays in the overview's Opened list). Only arrivals
-  // raise it: the first state the app sees is recorded quietly. The live region is always there, so
+  // here (Open in browser for a passthrough) and Not now to hide the bar (its row stays in the
+  // overview's Opened list). What it shows follows the state: if the entry goes, is dismissed or
+  // changes its address, the bar follows. Only arrivals raise it: the first state the app sees is recorded quietly. The live region is always there, so
   // a screen reader announces the bar when it comes.
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
@@ -26,12 +27,15 @@
     if (found && opensLinks !== true && document.visibilityState === 'visible') arrival = found;
   });
 
-  // Dismissing that document's row in the overview's list clears its banner too.
-  $effect(() => {
+  // The arrival as the state has it now: gone when its entry is gone or dismissed (in the
+  // overview's list too), and showing its current address if that changed.
+  const current = $derived.by(() => {
     void dismissals.version;
-    if (!arrival) return;
-    const mark = dismissedAt(arrival.key);
-    if (mark !== undefined && time(mark) >= time(arrival.opened)) arrival = undefined;
+    const was = arrival;
+    if (!was) return undefined;
+    return openedEntries(appState.state, machine, dismissedAt).find(
+      (e) => e.key === was.key && time(e.opened) === time(was.opened),
+    );
   });
 
   // A core that opens links itself has no use for the banner: drop what was held.
@@ -41,24 +45,24 @@
 
   // On the reader of that same document, the banner has nothing to say.
   const reading = $derived.by(() => {
-    if (arrival?.kind !== 'document') return false;
+    if (current?.kind !== 'document') return false;
     const target = readerTarget(page.params.path ?? '');
-    return !!arrival && page.route.id?.startsWith('/documents/') === true
-      ? target?.id === arrival.key && target.path === arrival.path
+    return page.route.id?.startsWith('/documents/') === true
+      ? target?.id === current.key && target.path === current.path
       : false;
   });
   // Read as it came: going back to the overview doesn't banner a document just read.
   $effect(() => {
     if (reading) arrival = undefined;
   });
-  const visible = $derived(arrival && opensLinks === false && !reading ? arrival : undefined);
+  const visible = $derived(current && opensLinks === false && !reading ? current : undefined);
 </script>
 
 <div role="status" class="live">
   {#if visible}
     <div class="opened" data-opened-banner>
       <p>
-        {visible.requester} opened {visible.title}{visible.kind === 'passthrough'
+        {visible.requester} opened {visible.inSentence}{visible.kind === 'passthrough'
           ? ` on ${visible.where}`
           : ''}.
       </p>

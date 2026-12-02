@@ -82,12 +82,12 @@ export function setDocumentsTheme(theme: DocumentsTheme) {
 const dismissedPrefix = 'nearhost.dismissedOpened.';
 const dismissed: Record<string, string> = {};
 
-/** When the newest document of a tree was opened as of the person's last dismissal of it, if any. */
+/** When an entry (a tree or a passthrough) was opened as of the person's last dismissal of it. */
 export function dismissedAt(key: string): string | undefined {
   return dismissed[key] ?? read(dismissedPrefix + key) ?? undefined;
 }
 
-/** Hides what the core opened in a tree, up to the time opened, from the overview's Opened list. */
+/** Hides an entry (a tree or a passthrough), up to the time opened, from the Opened list. */
 export function dismissOpened(key: string, opened: string) {
   dismissed[key] = opened;
   try {
