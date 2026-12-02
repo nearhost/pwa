@@ -3,8 +3,9 @@
   // nothing in a browser of its own: a slim bar below the header says what, with Open to read it
   // here (Open in browser for a passthrough) and Not now to hide the bar (its row stays in the
   // overview's Opened list). What it shows follows the state: if the entry goes, is dismissed or
-  // changes its address, the bar follows. Only arrivals raise it: the first state the app sees is recorded quietly. The live region is always there, so
-  // a screen reader announces the bar when it comes.
+  // changes its address, the bar follows. Only arrivals raise it: the first state the app sees is
+  // recorded quietly. The live region is always there, so a screen reader announces the bar when it
+  // comes.
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
   import { readerTarget } from '#lib/documents/model.js';
