@@ -25,6 +25,16 @@ export interface MachineGroup {
   running: number;
 }
 
+/** The id of a machine's section on the overview: '' (this machine) is `machine-local`. */
+export function machineId(key: string): string {
+  return `machine-${key || 'local'}`;
+}
+
+/** The address fragment that lands on a machine's section; the browser decodes it to machineId. */
+export function machineHash(key: string): string {
+  return `#${encodeURIComponent(machineId(key))}`;
+}
+
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 
 /**

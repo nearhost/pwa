@@ -91,6 +91,15 @@ for (const size of sizes) {
         expect(api.requests.some((r) => r.path === '/api/v1/servers/athena/reconnect')).toBe(true);
       });
 
+      test('a server that is connecting has neither Connect nor Reconnect', async ({ page }) => {
+        const athena = { health: {} as never, status: 'connecting' as const, message: '' };
+        await fakeApi(page, { state: { servers: { athena } } });
+        await page.goto('/');
+        const group = page.locator('main').getByRole('region', { name: 'athena' });
+        await expect(group).toContainText('connecting');
+        await expect(group.getByRole('button')).toHaveCount(0);
+      });
+
       test('a connected server with projects has no Connect', async ({ page }) => {
         await fakeApi(page, { state: canvas });
         await page.goto('/');

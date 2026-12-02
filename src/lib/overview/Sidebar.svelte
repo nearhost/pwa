@@ -5,7 +5,7 @@
   import { resolve } from '$app/paths';
   import Icon from '#lib/ui/Icon.svelte';
   import { appState } from '#lib/state.svelte.js';
-  import { documentCount, groupByMachine, waitingCount } from './model.js';
+  import { documentCount, groupByMachine, machineHash, waitingCount } from './model.js';
 
   let {
     known,
@@ -74,14 +74,14 @@
     </div>
     <div class="links">
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path with a fragment -->
-      <a href={resolve('/') + '#machine-local'}>
+      <a href={resolve('/') + machineHash('')}>
         <span class="dot" data-status="connected"></span><span class="grow">{machine}</span>
         <span class="count">{localCount}</span>
       </a>
       <!-- eslint-disable svelte/no-navigation-without-resolve -- resolve's path with a fragment -->
       {#each servers as server (server.name)}
         <a
-          href={resolve('/') + `#machine-${server.name}`}
+          href={resolve('/') + machineHash(server.name)}
           class:quiet={server.status !== 'connected'}
         >
           <span class="dot" data-status={server.status}></span>

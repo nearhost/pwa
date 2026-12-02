@@ -3,7 +3,7 @@
   import { resolve } from '$app/paths';
   import ProjectCard from './ProjectCard.svelte';
   import { connectServer, serverActions, serverError } from './actions.svelte.js';
-  import type { MachineGroup } from './model.js';
+  import { machineId, type MachineGroup } from './model.js';
 
   let {
     group,
@@ -30,14 +30,19 @@
 
   // A server that is not connected can be connected: Connect when it was disconnected on purpose
   // or never connected, Reconnect for any other state.
-  const connectable = $derived(!group.local && serverStatus !== 'connected');
+  const connectable = $derived(
+    !group.local &&
+      serverStatus !== 'connected' &&
+      serverStatus !== 'connecting' &&
+      serverStatus !== 'reconnecting',
+  );
   const action = $derived(serverStatus === 'disconnected' ? 'connect' : 'reconnect');
   const busy = $derived(!!serverActions.pending[group.key]);
   const error = $derived(serverError(group.key, serverStatus));
   const addProject = $derived(`${resolve('/add/project')}?server=${encodeURIComponent(group.key)}`);
 </script>
 
-<section class="group" id={`machine-${group.key || 'local'}`} aria-labelledby={headingId}>
+<section class="group" id={machineId(group.key)} aria-labelledby={headingId}>
   <div class="head">
     <h2 id={headingId}>{group.name}</h2>
     <span class="about">{about}</span>

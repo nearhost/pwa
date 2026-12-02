@@ -8,6 +8,8 @@ import {
   documentCount,
   filterGroups,
   groupByMachine,
+  machineHash,
+  machineId,
   previewLink,
   stateLabel,
   waitingCount,
@@ -104,6 +106,15 @@ describe('groupByMachine', () => {
 
   it('has no groups when nothing is served', () => {
     expect(groupByMachine(state(1, { projects: null, sites: null }), 'leto')).toEqual([]);
+  });
+});
+
+describe('machine anchors', () => {
+  it('names this machine local and encodes a server in the fragment only', () => {
+    expect(machineId('')).toBe('machine-local');
+    expect(machineHash('')).toBe('#machine-local');
+    expect(machineId('my box')).toBe('machine-my box');
+    expect(machineHash('my box')).toBe('#machine-my%20box');
   });
 });
 

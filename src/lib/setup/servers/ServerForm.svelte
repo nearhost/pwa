@@ -24,6 +24,7 @@
   import { Wait, countdown } from '../wait.svelte.js';
   import ConnectAside from './ConnectAside.svelte';
   import { Connection, type Method } from './connect.svelte.js';
+  import { machineHash } from '#lib/overview/model.js';
   import { afterAdd, deviceOf, needsCheck, portOf } from './model.js';
 
   let { mode, initial }: { mode: 'add' | 'edit'; initial?: ServerSetup } = $props();
@@ -188,7 +189,7 @@
   }
 
   // The overview's group of the server a taken name belongs to.
-  const takenHref = $derived(`${resolve('/')}#machine-${encodeURIComponent(trimmedName)}`);
+  const takenHref = $derived(`${resolve('/')}${machineHash(trimmedName)}`);
 
   async function save() {
     if (saving || !live || checking || !trimmedName || waitLeft > 0) return;
