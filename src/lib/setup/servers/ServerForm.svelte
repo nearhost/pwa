@@ -187,6 +187,9 @@
     connection.start(sshHost, () => void save());
   }
 
+  // The overview's group of the server a taken name belongs to.
+  const takenHref = $derived(`${resolve('/')}#machine-${encodeURIComponent(trimmedName)}`);
+
   async function save() {
     if (saving || !live || checking || !trimmedName || waitLeft > 0) return;
     saving = true;
@@ -395,7 +398,15 @@
         {/if}
         {#if problem && problemField === 'name'}
           <div id="server-name-problem" class="shown" tabindex="-1">
-            <ProblemNotice {problem} field="name" />
+            {#if mode === 'add' && problem.code === 'setup.name-taken'}
+              <ProblemNotice {problem} field="name">
+                <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a fragment -->
+                {#snippet title()}<a class="taken-link" href={takenHref}>{trimmedName}</a> is already
+                  added.{/snippet}
+              </ProblemNotice>
+            {:else}
+              <ProblemNotice {problem} field="name" />
+            {/if}
             {@render wait()}
           </div>
         {/if}
@@ -511,6 +522,11 @@
 {/if}
 
 <style>
+  .taken-link {
+    color: inherit;
+    text-decoration: underline;
+  }
+
   .fields {
     display: flex;
     flex-direction: column;

@@ -2,18 +2,21 @@
   // The projects of one machine: this machine first, then each server it reaches over SSH.
   import { resolve } from '$app/paths';
   import ProjectCard from './ProjectCard.svelte';
+  import { connectServer, serverActions, serverError } from './actions.svelte.js';
   import type { MachineGroup } from './model.js';
 
   let {
     group,
     machine,
     serverStatus,
+    serverMessage,
     networked,
     live,
   }: {
     group: MachineGroup;
     machine: string;
     serverStatus?: string;
+    serverMessage?: string;
     networked: boolean;
     live: boolean;
   } = $props();
@@ -24,6 +27,14 @@
       ? `this machine · ${group.running} running`
       : `reached from ${machine} over SSH${serverStatus && serverStatus !== 'connected' ? ` · ${serverStatus}` : ''}`,
   );
+
+  // A server that is not connected can be connected: Connect when it was disconnected on purpose
+  // or never connected, Reconnect for any other state.
+  const connectable = $derived(!group.local && serverStatus !== 'connected');
+  const action = $derived(serverStatus === 'disconnected' ? 'connect' : 'reconnect');
+  const busy = $derived(!!serverActions.pending[group.key]);
+  const error = $derived(serverError(group.key, serverStatus));
+  const addProject = $derived(`${resolve('/add/project')}?server=${encodeURIComponent(group.key)}`);
 </script>
 
 <section class="group" id={`machine-${group.key || 'local'}`} aria-labelledby={headingId}>
@@ -36,6 +47,32 @@
       </a>
     {/if}
   </div>
+  {#if !group.local && serverStatus !== 'connected' && serverMessage}
+    <p class="message">{serverMessage}</p>
+  {/if}
+  {#if connectable}
+    <div class="connect">
+      <button
+        type="button"
+        aria-busy={busy}
+        aria-describedby={live ? undefined : 'connection-reason'}
+        disabled={!live || busy}
+        onclick={() => connectServer(group.key, action, serverStatus)}
+      >
+        {action === 'connect' ? 'Connect' : 'Reconnect'}<span class="visually-hidden">
+          {group.name}
+        </span>
+      </button>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+    </div>
+  {/if}
+  {#if !group.local && group.projects.length === 0}
+    <div class="none">
+      <p>No projects on {group.name} yet.</p>
+      <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve() is the path; the query names the server -->
+      <a class="add" href={addProject}>Add project</a>
+    </div>
+  {/if}
   <div class="projects">
     {#each group.projects as project (project.name)}
       <div class="item"><ProjectCard {project} {networked} {live} /></div>
@@ -91,6 +128,61 @@
     outline-offset: 2px;
   }
 
+  .message,
+  .none p {
+    margin: 0;
+    color: var(--nh-muted);
+    font-size: 14px;
+  }
+
+  .error {
+    margin: 0;
+    color: var(--pwa-failed);
+    font-size: 14px;
+  }
+
+  .connect,
+  .none {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .connect button,
+  .add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    transition: transform 150ms ease-out;
+  }
+
+  .connect button:active,
+  .add:active {
+    transform: scale(0.96);
+  }
+
+  .connect button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .connect button:focus-visible,
+  .add:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
+  }
+
   .item {
     display: grid;
   }
@@ -116,6 +208,12 @@
 
     .about {
       font-size: 13px;
+    }
+
+    .message,
+    .connect,
+    .none {
+      margin-inline: 4px;
     }
 
     .projects {

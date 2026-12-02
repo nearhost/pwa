@@ -80,6 +80,28 @@ describe('groupByMachine', () => {
     expect(local.projects[0].primary).toBeUndefined();
   });
 
+  it('has a group, with no projects, for each configured server', () => {
+    const server = { health: {} as never, status: 'disconnected' as const, message: '' };
+    const s = state(1, {
+      projects: { storefront: project('running'), api: project('running') },
+      sites: { storefront: site('storefront.test'), api: site('api.test', 'build-box') },
+      servers: { 'build-box': server, athena: server, apollo: server },
+    });
+    const groups = groupByMachine(s, 'leto');
+    expect(groups.map((g) => [g.key, g.local, g.projects.map((p) => p.name), g.running])).toEqual([
+      ['', true, ['storefront'], 1],
+      ['apollo', false, [], 0],
+      ['athena', false, [], 0],
+      ['build-box', false, ['api'], 1],
+    ]);
+  });
+
+  it('adds no local group for servers alone', () => {
+    const server = { health: {} as never, status: 'connected' as const, message: '' };
+    const s = state(1, { projects: null, sites: null, servers: { athena: server } });
+    expect(groupByMachine(s, 'leto').map((g) => g.key)).toEqual(['athena']);
+  });
+
   it('has no groups when nothing is served', () => {
     expect(groupByMachine(state(1, { projects: null, sites: null }), 'leto')).toEqual([]);
   });
