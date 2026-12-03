@@ -91,6 +91,50 @@ for (const size of sizes) {
         expect(api.requests.some((r) => r.path === '/api/v1/servers/athena/reconnect')).toBe(true);
       });
 
+      test('a server waiting to retry, with a message, can be reconnected now', async ({
+        page,
+      }) => {
+        const athena = {
+          health: {} as never,
+          status: 'reconnecting' as const,
+          message: 'ssh: connect to host athena port 22: Connection refused',
+        };
+        const api = await fakeApi(page, { state: { servers: { athena } } });
+        await page.goto('/');
+        const group = page.locator('main').getByRole('region', { name: 'athena' });
+        await group.getByRole('button', { name: 'Reconnect' }).click();
+        await expect
+          .poll(() => api.requests.some((r) => r.path === '/api/v1/servers/athena/reconnect'))
+          .toBe(true);
+      });
+
+      test('a server reconnecting with no message has no button', async ({ page }) => {
+        const athena = { health: {} as never, status: 'reconnecting' as const, message: '' };
+        await fakeApi(page, { state: { servers: { athena } } });
+        await page.goto('/');
+        const group = page.locator('main').getByRole('region', { name: 'athena' });
+        await expect(group).toContainText('reconnecting');
+        await expect(group.getByRole('button')).toHaveCount(0);
+      });
+
+      test('when Reconnect goes while it has focus, focus moves to the group heading', async ({
+        page,
+      }) => {
+        const athena = {
+          health: {} as never,
+          status: 'auth failed' as const,
+          message: 'ssh: permission denied',
+        };
+        const api = await fakeApi(page, { state: { servers: { athena } } });
+        await page.goto('/');
+        const group = page.locator('main').getByRole('region', { name: 'athena' });
+        await group.getByRole('button', { name: 'Reconnect' }).focus();
+        api.state.servers!.athena = { ...athena, status: 'connecting', message: '' };
+        await api.send(envelope(api.state.seq + 1, { kind: 'config' }));
+        await expect(group.getByRole('button')).toHaveCount(0);
+        await expect(group.getByRole('heading', { name: 'athena' })).toBeFocused();
+      });
+
       test('a server that is connecting has neither Connect nor Reconnect', async ({ page }) => {
         const athena = { health: {} as never, status: 'connecting' as const, message: '' };
         await fakeApi(page, { state: { servers: { athena } } });

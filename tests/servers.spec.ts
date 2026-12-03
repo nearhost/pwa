@@ -467,6 +467,9 @@ test.describe('adding a server', () => {
 
   test('a name that is taken shows at Name', async ({ page }) => {
     await fakeApi(page, {
+      state: {
+        servers: { 'build-box': { health: {} as never, status: 'connected', message: '' } },
+      },
       setup: {
         servers: [{ name: 'build-box', sshHost: 'other.lan' }],
         hostKeys: { 'dev@build.lan': { known: 'yes' } },
@@ -483,6 +486,18 @@ test.describe('adding a server', () => {
       '/#machine-build-box',
     );
     await expect(page).toHaveURL(/\/add\/server$/);
+  });
+
+  test('the reserved name local shows the core’s title, with no link', async ({ page }) => {
+    await fakeApi(page, { setup: { hostKeys: { 'dev@build.lan': { known: 'yes' } } } });
+    await page.goto('/add/server');
+    await field(page, 'Name').fill('local');
+    await field(page, 'Host').fill('build.lan');
+    await field(page, 'User').fill('dev');
+    await page.getByRole('button', { name: 'Add local' }).click();
+    const problem = page.locator('[data-problem="setup.name-taken"]');
+    await expect(problem).toContainText('A server called local already exists');
+    await expect(problem.getByRole('link')).toHaveCount(0);
   });
 
   test('every write waits for the connection, and says why', async ({ page }) => {
@@ -924,6 +939,9 @@ test.describe('a problem on a phone', () => {
 
   test('is scrolled into view and focused after a failed add', async ({ page }) => {
     await fakeApi(page, {
+      state: {
+        servers: { 'build-box': { health: {} as never, status: 'connected', message: '' } },
+      },
       setup: {
         servers: [{ name: 'build-box', sshHost: 'other.lan' }],
         hostKeys: { 'dev@build.lan': { known: 'yes' } },

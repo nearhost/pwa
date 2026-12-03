@@ -97,3 +97,23 @@ export function dismissOpened(key: string, opened: string) {
   }
   dismissals.version++;
 }
+
+/**
+ * Forgets the dismissals whose key isn't in `keys` (the trees and passthroughs the core still has),
+ * so they don't pile up. Other settings are left alone.
+ */
+export function pruneDismissals(keys: Set<string>) {
+  for (const key of Object.keys(dismissed)) if (!keys.has(key)) delete dismissed[key];
+  try {
+    const stale: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (name?.startsWith(dismissedPrefix) && !keys.has(name.slice(dismissedPrefix.length))) {
+        stale.push(name);
+      }
+    }
+    for (const name of stale) localStorage.removeItem(name);
+  } catch {
+    // Storage isn't there; nothing was kept.
+  }
+}
