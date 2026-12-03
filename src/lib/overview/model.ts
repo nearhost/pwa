@@ -25,14 +25,25 @@ export interface MachineGroup {
   running: number;
 }
 
+/** The id of a machine's section on the overview: '' (this machine) is `machine-local`. */
+export function machineId(key: string): string {
+  return `machine-${key || 'local'}`;
+}
+
+/** The address fragment that lands on a machine's section; the browser decodes it to machineId. */
+export function machineHash(key: string): string {
+  return `#${encodeURIComponent(machineId(key))}`;
+}
+
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 
-/** The projects by machine: this machine first (named machine), then each server by name. */
+/**
+ * The projects by machine: this machine first (named machine), then each server by name. Every
+ * configured server has a group, with no projects when it has none.
+ */
 export function groupByMachine(state: State, machine: string): MachineGroup[] {
   const groups = new Map<string, MachineGroup>();
-  for (const [name, status] of Object.entries(state.projects ?? {})) {
-    const site = state.sites?.[name];
-    const key = site?.server ?? '';
+  const groupFor = (key: string) => {
     let group = groups.get(key);
     if (!group) {
       group = {
@@ -44,6 +55,14 @@ export function groupByMachine(state: State, machine: string): MachineGroup[] {
       };
       groups.set(key, group);
     }
+    return group;
+  };
+  // Every configured server is a group, with projects or not.
+  for (const key of Object.keys(state.servers ?? {})) groupFor(key);
+  for (const [name, status] of Object.entries(state.projects ?? {})) {
+    const site = state.sites?.[name];
+    const key = site?.server ?? '';
+    const group = groupFor(key);
     const routes = site?.routes ?? [];
     group.projects.push({ name, status, routes, primary: routes[0] });
     if (status.State === 'running') group.running++;

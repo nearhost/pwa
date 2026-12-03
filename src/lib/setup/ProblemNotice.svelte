@@ -2,13 +2,17 @@
   // A problem from the core as a form shows it: the title, the detail, the lines the core quotes
   // and the steps that fix it (text, or a command to copy by eye). Next to the field it is about,
   // or at the top of the form.
+  import type { Snippet } from 'svelte';
   import type { Problem } from '#lib/api/types.js';
 
-  let { problem, field }: { problem: Problem; field?: string } = $props();
+  // A title snippet says it in the form's own words, in place of the core's title.
+  let { problem, field, title }: { problem: Problem; field?: string; title?: Snippet } = $props();
 </script>
 
 <div class="problem" role="alert" data-problem={problem.code} data-field={field}>
-  <p class="title">{problem.title}</p>
+  <p class="title">
+    {#if title}{@render title()}{:else}{problem.title}{/if}
+  </p>
   {#if problem.detail}<p class="detail">{problem.detail}</p>{/if}
   {#if problem.verbatim?.length}
     <pre class="verbatim">{problem.verbatim.join('\n')}</pre>

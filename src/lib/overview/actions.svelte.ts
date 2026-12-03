@@ -56,3 +56,53 @@ export async function startStop(name: string, action: Action, state: EngineState
     delete projectActions.pending[name];
   }
 }
+
+export type ServerAction = 'connect' | 'reconnect';
+
+export const serverActions: {
+  pending: Record<string, ServerAction>;
+  errors: Record<string, { text: string; status: string }>;
+} = $state({ pending: {}, errors: {} });
+
+/** The error of the last Connect or Reconnect of name, while the server's status is the one it was asked in. */
+export function serverError(name: string, status: string | undefined): string | undefined {
+  const error = serverActions.errors[name];
+  return error && error.status === (status ?? '') ? error.text : undefined;
+}
+
+/**
+ * Connects or reconnects a server. Busy from the ask until the core answers or fails (never
+ * longer than the time limit); the server's status then comes from the stream.
+ */
+export async function connectServer(
+  name: string,
+  action: ServerAction,
+  status: string | undefined,
+): Promise<void> {
+  if (serverActions.pending[name]) return;
+  serverActions.pending[name] = action;
+  delete serverActions.errors[name];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const client = apiClient();
+    const ask =
+      action === 'connect'
+        ? client.send('POST', '/v1/servers/{name}/connect', undefined, { name })
+        : client.send('POST', '/v1/servers/{name}/reconnect', undefined, { name });
+    const limit = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), actionLimit);
+    });
+    await Promise.race([ask, limit]);
+  } catch (error) {
+    let text: string;
+    if (error instanceof ApiError) text = error.problem.title;
+    else if (appState.connection === 'live') {
+      const machine = appState.session?.machine || 'This machine';
+      text = `${machine} hasn't answered yet. ${name} may still ${action}; its status shows here when it does.`;
+    } else text = `No answer to ${action} ${name}. Try again when the connection is back.`;
+    serverActions.errors[name] = { text, status: status ?? '' };
+  } finally {
+    clearTimeout(timer);
+    delete serverActions.pending[name];
+  }
+}

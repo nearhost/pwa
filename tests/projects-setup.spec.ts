@@ -78,7 +78,7 @@ for (const size of sizes) {
           setup: setup(),
         });
         await page.goto('/');
-        await page.locator('main').getByRole('link', { name: 'Add project' }).click();
+        await page.locator('main a[href$="/add/project"]').click();
         await expect(page).toHaveURL(/\/add\/project$/);
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('Add a project');
 
@@ -1622,7 +1622,7 @@ test.describe('the whole-branch review fixes', () => {
   }) => {
     await fakeApi(page, { setup: setup() });
     await page.goto('/');
-    await page.locator('main').getByRole('link', { name: 'Add project' }).click();
+    await page.locator('main a[href$="/add/project"]').click();
     await expect(page).toHaveURL(/\/add\/project$/);
     await chooseFolder(page, '~/Code/st', '~/Code/storefront');
     await primary(page).click();

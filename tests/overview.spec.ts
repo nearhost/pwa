@@ -37,6 +37,93 @@ for (const size of sizes) {
         await expect(main).toContainText('No project matches');
       });
 
+      test('a server with no projects is a group, and Connect connects it', async ({ page }) => {
+        const athena = { health: {} as never, status: 'disconnected' as const, message: '' };
+        const api = await fakeApi(page, { state: { servers: { athena } } });
+        let answer!: () => void;
+        api.on(
+          'POST /api/v1/servers/athena/connect',
+          () => new Promise((resolve) => (answer = () => resolve({ status: 204 }))),
+        );
+        await page.goto('/');
+        const main = page.locator('main');
+        const group = main.getByRole('region', { name: 'athena' });
+        await expect(group).toContainText('No projects on athena yet.');
+        await expect(group).toContainText('disconnected');
+        await expect(group.getByRole('link', { name: 'Add project' })).toHaveAttribute(
+          'href',
+          '/add/project?server=athena',
+        );
+        await expect(main).not.toContainText('Nothing is served');
+
+        const connect = group.getByRole('button', { name: 'Connect' });
+        await connect.click();
+        await expect(group.getByRole('button', { name: 'Connect' })).toBeDisabled();
+        expect(
+          api.requests.filter((r) => r.path === '/api/v1/servers/athena/connect'),
+        ).toHaveLength(1);
+        answer();
+        api.state.servers!.athena = { ...athena, status: 'connected' };
+        await api.send(envelope(api.state.seq + 1, { kind: 'config' }));
+        await expect(group.getByRole('button', { name: /connect/i })).toHaveCount(0);
+        await expect(group).toContainText('No projects on athena yet.');
+      });
+
+      test('a server in error shows its message and Reconnect, and a failed ask says why', async ({
+        page,
+      }) => {
+        const athena = {
+          health: {} as never,
+          status: 'auth failed' as const,
+          message: 'ssh: permission denied',
+        };
+        const api = await fakeApi(page, { state: { servers: { athena } } });
+        api.on('POST /api/v1/servers/athena/reconnect', () => ({
+          status: 409,
+          body: { error: 'x', title: 'athena is disconnected on purpose', status: 409 },
+        }));
+        await page.goto('/');
+        const group = page.locator('main').getByRole('region', { name: 'athena' });
+        await expect(group).toContainText('ssh: permission denied');
+        await group.getByRole('button', { name: 'Reconnect' }).click();
+        await expect(group.getByRole('alert')).toHaveText('athena is disconnected on purpose');
+        await expect(group.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
+        expect(api.requests.some((r) => r.path === '/api/v1/servers/athena/reconnect')).toBe(true);
+      });
+
+      test('a server that is connecting has neither Connect nor Reconnect', async ({ page }) => {
+        const athena = { health: {} as never, status: 'connecting' as const, message: '' };
+        await fakeApi(page, { state: { servers: { athena } } });
+        await page.goto('/');
+        const group = page.locator('main').getByRole('region', { name: 'athena' });
+        await expect(group).toContainText('connecting');
+        await expect(group.getByRole('button')).toHaveCount(0);
+      });
+
+      test('a connected server with projects has no Connect', async ({ page }) => {
+        await fakeApi(page, { state: canvas });
+        await page.goto('/');
+        await expect(page.locator('main').getByRole('button', { name: /connect/i })).toHaveCount(0);
+      });
+
+      if (landscape) {
+        test('the sidebar row of a server with no projects lands on its group', async ({
+          page,
+        }) => {
+          const athena = { health: {} as never, status: 'disconnected' as const, message: '' };
+          await fakeApi(page, { state: { servers: { athena } } });
+          await page.goto('/waiting');
+          await page
+            .getByRole('link', { name: /athena/ })
+            .first()
+            .click();
+          await expect(page).toHaveURL(/\/#machine-athena$/);
+          await expect(
+            page.locator('main').getByRole('region', { name: 'athena' }),
+          ).toBeInViewport();
+        });
+      }
+
       test('the sections: waiting for you with its count, documents, this machine', async ({
         page,
       }) => {

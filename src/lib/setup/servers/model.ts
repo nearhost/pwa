@@ -2,6 +2,8 @@
 // written, where a key would be made, the port field, and where the form goes once the server is
 // added.
 
+import { machineHash } from '#lib/overview/model.js';
+
 /**
  * What this device is, as the core's pairing guesses it (internal/proxy/pair.go): an iPad, also
  * one in desktop mode, which says it is a Mac but has a touch screen; a phone; else a device.
@@ -56,7 +58,7 @@ export function afterAdd(
   if (then === 'project') {
     return { path: '/add/project', search: `?${new URLSearchParams({ server: name })}` };
   }
-  return { path: '/', hash: `#machine-${name}` };
+  return { path: '/', hash: machineHash(name) };
 }
 
 /**

@@ -330,6 +330,23 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
       };
       return json(200, status);
     }
+    // A server's connection: answered 204 for a server in the state, else as the core's 404. A test
+    // changes the state itself (and sends a config envelope) to say what the connection became.
+    const connection = /^\/api\/v1\/servers\/([^/]+)\/(connect|disconnect|reconnect)$/.exec(
+      url.pathname,
+    );
+    if (fake.method === 'POST' && connection) {
+      const name = decodeURIComponent(connection[1]);
+      if (!api.state.servers?.[name]) {
+        return json(404, {
+          error: 'Unknown server',
+          title: `No server is called ${name}`,
+          status: 404,
+          code: 'control.not-found',
+        });
+      }
+      return json(204, undefined);
+    }
     // As the core's: devices are listed and unpaired only while it serves the network.
     if (url.pathname === '/api/v1/devices' || url.pathname.startsWith('/api/v1/devices/')) {
       if (!network?.on) {

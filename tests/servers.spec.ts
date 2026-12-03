@@ -476,8 +476,12 @@ test.describe('adding a server', () => {
     await fill(page);
     await page.getByRole('button', { name: 'Add build-box' }).click();
     const problem = page.locator('[data-problem="setup.name-taken"]');
-    await expect(problem).toContainText('A server called build-box already exists');
+    await expect(problem).toContainText('build-box is already added.');
     await expect(problem).toHaveAttribute('data-field', 'name');
+    await expect(problem.getByRole('link', { name: 'build-box' })).toHaveAttribute(
+      'href',
+      '/#machine-build-box',
+    );
     await expect(page).toHaveURL(/\/add\/server$/);
   });
 
@@ -934,7 +938,7 @@ test.describe('a problem on a phone', () => {
     await expect(field(page, 'Name')).not.toBeInViewport();
     await primary(page, 390).click();
     const problem = page.locator('#server-name-problem');
-    await expect(problem).toContainText('A server called build-box already exists');
+    await expect(problem).toContainText('build-box is already added.');
     await expect(problem).toBeInViewport();
     await expect(problem).toBeFocused();
   });

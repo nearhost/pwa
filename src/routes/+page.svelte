@@ -58,6 +58,7 @@
         {group}
         {machine}
         serverStatus={group.local ? undefined : appState.state.servers?.[group.key]?.status}
+        serverMessage={group.local ? undefined : appState.state.servers?.[group.key]?.message}
         {networked}
         {live}
       />
