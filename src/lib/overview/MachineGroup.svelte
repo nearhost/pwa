@@ -15,7 +15,6 @@
     live,
   }: {
     group: MachineGroup;
-    machine: string;
     serverStatus?: string;
     serverMessage?: string;
     agentNotice?: string;
