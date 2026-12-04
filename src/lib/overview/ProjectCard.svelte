@@ -340,9 +340,15 @@
       font-size: 12px;
     }
 
+    /* A long message would make one row tower over the rest: two lines, the whole in the preview. */
     .detail {
+      display: -webkit-box;
       margin-top: 0;
       font-size: 12px;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
     }
 
     .stretch {

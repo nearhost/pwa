@@ -20,7 +20,7 @@ for (const size of sizes) {
           'docs-site',
           'storefront',
         ]);
-        await expect(leto).toContainText('this machine · 2 running');
+        await expect(leto).toContainText('this machine, 2 running');
         const box = main.getByRole('region', { name: 'build-box' });
         await expect(box.getByRole('heading', { level: 3 })).toHaveText(['api', 'worker']);
         await expect(box).toContainText('waiting for port 9000 to answer');
@@ -48,7 +48,7 @@ for (const size of sizes) {
         await page.goto('/');
         const main = page.locator('main');
         const group = main.getByRole('region', { name: 'athena' });
-        await expect(group).toContainText('No projects on athena yet.');
+        await expect(group).toContainText('No projects yet.');
         await expect(group).toContainText('disconnected');
         await expect(group.getByRole('link', { name: 'Add project' })).toHaveAttribute(
           'href',
@@ -66,7 +66,7 @@ for (const size of sizes) {
         api.state.servers!.athena = { ...athena, status: 'connected' };
         await api.send(envelope(api.state.seq + 1, { kind: 'config' }));
         await expect(group.getByRole('button', { name: /connect/i })).toHaveCount(0);
-        await expect(group).toContainText('No projects on athena yet.');
+        await expect(group).toContainText('No projects yet.');
       });
 
       test('a server in error shows its message and Reconnect, and a failed ask says why', async ({
@@ -106,6 +106,34 @@ for (const size of sizes) {
         await expect
           .poll(() => api.requests.some((r) => r.path === '/api/v1/servers/athena/reconnect'))
           .toBe(true);
+      });
+
+      test('a connected server says what its agents cannot do, and its mark shows the connection', async ({
+        page,
+      }) => {
+        const title = 'hera runs Windows, which Nearhost does not support as a server';
+        const hera = {
+          health: {
+            AgentReport: { code: 'agents.windows-server', level: 'error', title },
+          } as never,
+          status: 'connected' as const,
+          message: '',
+        };
+        const athena = { health: {} as never, status: 'disconnected' as const, message: '' };
+        await fakeApi(page, { state: { servers: { hera, athena } } });
+        await page.goto('/');
+        const main = page.locator('main');
+        const group = main.getByRole('region', { name: 'hera' });
+        await expect(group).toContainText(title);
+        await expect(group).toContainText('over SSH');
+        await expect(group.getByRole('button')).toHaveCount(0);
+        await expect(main.locator('[data-link="up"]').filter({ hasText: 'hera' })).toHaveCount(1);
+        await expect(main.locator('[data-link="down"]').filter({ hasText: 'athena' })).toHaveCount(
+          1,
+        );
+        await expect(main.getByRole('region', { name: 'athena' })).toContainText(
+          'over SSH, disconnected',
+        );
       });
 
       test('a server reconnecting with no message has no button', async ({ page }) => {

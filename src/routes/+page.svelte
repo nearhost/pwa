@@ -59,6 +59,9 @@
         {machine}
         serverStatus={group.local ? undefined : appState.state.servers?.[group.key]?.status}
         serverMessage={group.local ? undefined : appState.state.servers?.[group.key]?.message}
+        agentNotice={group.local
+          ? undefined
+          : (appState.state.servers?.[group.key]?.health?.AgentReport?.title ?? undefined)}
         {networked}
         {live}
       />
@@ -150,7 +153,7 @@
 
   @media (max-width: 599px) {
     .overview {
-      gap: 14px;
+      gap: 24px;
     }
 
     h1 {
