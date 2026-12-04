@@ -8,26 +8,34 @@
 
   let {
     group,
-    machine,
     serverStatus,
     serverMessage,
+    agentNotice,
     networked,
     live,
   }: {
     group: MachineGroup;
-    machine: string;
     serverStatus?: string;
     serverMessage?: string;
+    agentNotice?: string;
     networked: boolean;
     live: boolean;
   } = $props();
 
   const headingId = $derived(`machine-${group.key || 'local'}-heading`);
-  const about = $derived(
-    group.local
-      ? `this machine · ${group.running} running`
-      : `reached from ${machine} over SSH${serverStatus && serverStatus !== 'connected' ? ` · ${serverStatus}` : ''}`,
+  // The connection as the mark's dot shows it: this machine and a connected server are up, an
+  // attempt under way is starting, refused logins failed, and a server not connected is hollow.
+  const link = $derived(
+    group.local || serverStatus === 'connected'
+      ? 'up'
+      : serverStatus === 'connecting' || serverStatus === 'reconnecting'
+        ? 'trying'
+        : serverStatus === 'auth failed'
+          ? 'failed'
+          : 'down',
   );
+  // The connection in words, after "over SSH"; a connected server needs none.
+  const linkWord = $derived(serverStatus && serverStatus !== 'connected' ? serverStatus : '');
 
   // A server that is not connected can be connected: Connect when it was disconnected on purpose
   // or never connected, Reconnect for any other state (not while an attempt is under way).
@@ -58,64 +66,120 @@
 </script>
 
 <section class="group" id={machineId(group.key)} aria-labelledby={headingId}>
-  <div class="head">
-    <h2 id={headingId} tabindex="-1" bind:this={heading}>{group.name}</h2>
-    <span class="about">{about}</span>
-    {#if !group.local}
-      <a class="edit" href={resolve('/servers/[name]/edit', { name: group.key })}>
-        Edit<span class="visually-hidden"> {group.name}</span>
-      </a>
-    {/if}
+  <div class="head" class:has-connect={connectable} data-link={link}>
+    <!-- The brand's prompt mark, its dot the machine's connection. -->
+    <svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+      <path d="M13 17l15 15-15 15" />
+      <circle cx="46" cy="44" r="7.5" />
+    </svg>
+    <div class="names">
+      <h2 id={headingId} tabindex="-1" bind:this={heading}>{group.name}</h2>
+      <p class="about">
+        {#if group.local}this machine, {group.running} running{:else}over SSH{#if linkWord}, <span
+              class="link-word"
+            >
+              {linkWord}
+            </span>{/if}{/if}
+      </p>
+    </div>
+    <div class="tools">
+      {#if connectable}
+        <button
+          type="button"
+          class="connect"
+          bind:this={connectButton}
+          aria-busy={busy}
+          aria-describedby={live ? undefined : 'connection-reason'}
+          disabled={!live || busy}
+          onclick={() => connectServer(group.key, action, serverStatus)}
+        >
+          {action === 'connect' ? 'Connect' : 'Reconnect'}<span class="visually-hidden">
+            {group.name}
+          </span>
+        </button>
+      {/if}
+      {#if !group.local}
+        <a class="edit" href={resolve('/servers/[name]/edit', { name: group.key })}>
+          Edit<span class="visually-hidden"> {group.name}</span>
+        </a>
+      {/if}
+    </div>
   </div>
   {#if !group.local && serverStatus !== 'connected' && serverMessage}
-    <p class="message">{serverMessage}</p>
+    <p class="notice" data-tone="failed">{serverMessage}</p>
+  {:else if !group.local && serverStatus === 'connected' && agentNotice}
+    <p class="notice" data-tone="warn">{agentNotice}</p>
   {/if}
-  {#if connectable}
-    <div class="connect">
-      <button
-        type="button"
-        bind:this={connectButton}
-        aria-busy={busy}
-        aria-describedby={live ? undefined : 'connection-reason'}
-        disabled={!live || busy}
-        onclick={() => connectServer(group.key, action, serverStatus)}
-      >
-        {action === 'connect' ? 'Connect' : 'Reconnect'}<span class="visually-hidden">
-          {group.name}
-        </span>
-      </button>
-      {#if error}<p class="error" role="alert">{error}</p>{/if}
-    </div>
-  {/if}
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if !group.local && group.projects.length === 0}
     <div class="none">
-      <p>No projects on {group.name} yet.</p>
+      <p>No projects yet.</p>
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve() is the path; the query names the server -->
       <a class="add" href={addProject}>
         Add project<span class="visually-hidden"> on {group.name}</span>
       </a>
     </div>
+  {:else}
+    <div class="projects">
+      {#each group.projects as project (project.name)}
+        <div class="item"><ProjectCard {project} {networked} {live} /></div>
+      {/each}
+    </div>
   {/if}
-  <div class="projects">
-    {#each group.projects as project (project.name)}
-      <div class="item"><ProjectCard {project} {networked} {live} /></div>
-    {/each}
-  </div>
 </section>
 
 <style>
   .group {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     scroll-margin-top: calc(var(--pwa-band) + 80px);
   }
 
+  /* The mark, the name over how it is reached, and the server's actions at the end. */
   .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 10px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 10px;
+  }
+
+  .mark {
+    width: 26px;
+    height: 26px;
+    align-self: start;
+    margin-top: 1px;
+  }
+
+  .mark path {
+    fill: none;
+    stroke: var(--nh-faint);
+    stroke-width: 8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .mark circle {
+    fill: var(--pwa-running);
+    transition: fill 200ms ease-out;
+  }
+
+  [data-link='trying'] .mark circle {
+    fill: var(--pwa-starting);
+  }
+
+  [data-link='failed'] .mark circle {
+    fill: var(--pwa-failed);
+  }
+
+  [data-link='down'] .mark circle {
+    fill: none;
+    stroke: var(--nh-muted);
+    stroke-width: 5.5;
+  }
+
+  .names {
+    min-width: 0;
   }
 
   h2 {
@@ -124,13 +188,54 @@
     font-family: var(--nh-font-display);
     font-size: 20px;
     font-weight: 600;
+    line-height: 1.25;
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
   }
 
   .about {
+    margin: 2px 0 0;
     color: var(--nh-muted);
     font-size: 14px;
+  }
+
+  [data-link='trying'] .link-word {
+    color: var(--pwa-starting);
+  }
+
+  [data-link='failed'] .link-word {
+    color: var(--pwa-failed);
+  }
+
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .connect {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    background: var(--nh-surface);
+    color: var(--nh-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 150ms ease-out;
+  }
+
+  .connect:active {
+    transform: scale(0.96);
+  }
+
+  .connect:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .edit {
@@ -139,23 +244,38 @@
     justify-content: center;
     min-height: 44px;
     min-width: 44px;
-    margin-block: -12px;
-    padding: 0 6px;
+    padding: 0 8px;
     color: var(--nh-accent);
     font-size: 14px;
     font-weight: 600;
+    text-decoration: none;
   }
 
-  .edit:focus-visible {
+  .connect:focus-visible,
+  .edit:focus-visible,
+  .add:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;
   }
 
-  .message,
-  .none p {
+  /* Why a server is not connected, or what its connection can't do. */
+  .notice {
     margin: 0;
-    color: var(--nh-muted);
+    padding: 10px 12px;
+    border-radius: var(--nh-radius-m);
     font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .notice[data-tone='failed'] {
+    border: 1px solid var(--pwa-failed-line);
+    color: var(--pwa-failed);
+  }
+
+  .notice[data-tone='warn'] {
+    border: 1px solid var(--pwa-warn-line);
+    background: var(--pwa-warn-bg);
+    color: var(--pwa-warn-body);
   }
 
   .error {
@@ -164,46 +284,33 @@
     font-size: 14px;
   }
 
-  .connect,
+  /* A server with nothing on it yet: one quiet line, with the way to add the first. */
   .none {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
+    justify-content: space-between;
+    gap: 4px 12px;
+    min-height: 56px;
+    padding: 4px 6px 4px 16px;
+    border: 1px dashed var(--nh-line);
+    border-radius: var(--nh-radius-l);
   }
 
-  .connect button,
+  .none p {
+    margin: 0;
+    color: var(--nh-muted);
+    font-size: 14px;
+  }
+
   .add {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
     min-height: 44px;
-    padding: 0 16px;
-    border: 1px solid var(--nh-line);
-    border-radius: var(--nh-radius-m);
-    background: var(--nh-surface);
-    color: var(--nh-text);
-    font: inherit;
+    padding: 0 10px;
+    color: var(--nh-accent);
     font-weight: 600;
     text-decoration: none;
-    cursor: pointer;
-    transition: transform 150ms ease-out;
-  }
-
-  .connect button:active,
-  .add:active {
-    transform: scale(0.96);
-  }
-
-  .connect button:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-
-  .connect button:focus-visible,
-  .add:focus-visible {
-    outline: 2px solid var(--nh-accent);
-    outline-offset: 2px;
   }
 
   .item {
@@ -218,25 +325,27 @@
 
   @media (max-width: 599px) {
     .head {
-      margin: 4px 4px 0;
+      padding-inline: 2px;
+    }
+
+    .mark {
+      width: 22px;
+      height: 22px;
+      margin-top: 0;
     }
 
     h2 {
-      font-family: var(--nh-font-body);
-      font-size: 14px;
-      font-weight: 500;
-      color: var(--nh-muted);
-      letter-spacing: 0;
+      font-size: 18px;
     }
 
     .about {
       font-size: 13px;
     }
 
-    .message,
-    .connect,
-    .none {
-      margin-inline: 4px;
+    /* Connect or Reconnect beside a long name would squeeze it: the buttons go under the name. */
+    .has-connect .tools {
+      grid-column: 2 / -1;
+      margin: 8px 0 0 -2px;
     }
 
     .projects {
