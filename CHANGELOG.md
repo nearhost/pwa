@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/nearhost/pwa/compare/build/v0.1.0...build/v0.1.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* show a running project's warning in the warning colour, with an icon ([#43](https://github.com/nearhost/pwa/issues/43)) ([84c7a7e](https://github.com/nearhost/pwa/commit/84c7a7e4748bab6247829a3a9b86a48f97c78ece))
+
 ## 0.1.0 (2026-12-04)
 
 
