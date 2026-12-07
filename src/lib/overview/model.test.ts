@@ -11,6 +11,7 @@ import {
   machineHash,
   machineId,
   previewLink,
+  runningWarning,
   stateLabel,
   waitingCount,
 } from './model.js';
@@ -272,5 +273,19 @@ describe('addressDomain', () => {
     expect(addressDomain('nearhost.lab.example.dev')).toBe('lab.example.dev');
     expect(addressDomain('localhost')).toBe('test');
     expect(addressDomain('nearhost.localhost')).toBe('localhost');
+  });
+});
+
+describe('runningWarning', () => {
+  const status = (State: string, level?: string) =>
+    ({ State, Message: 'm', ...(level ? { Problem: { level } } : {}) }) as never;
+
+  it('is true only for a running project whose problem is a warning', () => {
+    expect(runningWarning(status('running', 'warning'))).toBe(true);
+    expect(runningWarning(status('running', 'error'))).toBe(false);
+    expect(runningWarning(status('running', 'info'))).toBe(false);
+    expect(runningWarning(status('running'))).toBe(false);
+    expect(runningWarning(status('starting', 'warning'))).toBe(false);
+    expect(runningWarning(status('error', 'warning'))).toBe(false);
   });
 });

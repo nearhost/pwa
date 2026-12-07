@@ -386,6 +386,57 @@ test.describe('on a phone', () => {
           expect(await words.evaluate((el) => !!el.closest('[aria-hidden="true"]'))).toBe(false);
         }
       });
+
+      test("a running project's warning shows in the warning colour, with its icon and word", async ({
+        page,
+      }) => {
+        const hosts = 'project "storefront"\'s hosts are not resolvable: run nearhost hosts update';
+        await fakeApi(page, {
+          state: {
+            ...canvas,
+            projects: {
+              ...canvas.projects,
+              storefront: project('running', {
+                Message: hosts,
+                Problem: { level: 'warning', title: hosts },
+              }),
+              'docs-site': project('running', {
+                Message: 'serving on 4321',
+                Problem: { level: 'info', title: 'serving on 4321' },
+              }),
+              api: project('running', { Message: 'note without a problem' }),
+            },
+          },
+        });
+        await page.goto('/');
+        const main = page.locator('main');
+        const colourOf = (el: Element, token: string) => {
+          const want = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+          const probe = document.createElement('span');
+          probe.style.color = want;
+          document.body.append(probe);
+          const resolved = getComputedStyle(probe).color;
+          probe.remove();
+          return { shown: getComputedStyle(el).color, resolved };
+        };
+
+        const warned = main.getByRole('article', { name: 'storefront' }).locator('.detail');
+        await expect(warned).toContainText(hosts);
+        await expect(warned.locator('.visually-hidden')).toHaveText(/Warning:/);
+        await expect(warned.locator('svg')).toBeVisible();
+        const tone = await warned.evaluate(colourOf, '--pwa-warn-body');
+        expect(tone.shown).toBe(tone.resolved);
+        // Still running: its pill says so.
+        await expect(main.getByRole('article', { name: 'storefront' })).toContainText('Running');
+
+        for (const name of ['docs-site', 'api']) {
+          const plain = main.getByRole('article', { name }).locator('.detail');
+          await expect(plain).not.toContainText('Warning');
+          await expect(plain.locator('svg')).toHaveCount(0);
+          const muted = await plain.evaluate(colourOf, '--nh-muted');
+          expect(muted.shown).toBe(muted.resolved);
+        }
+      });
     });
   }
 });

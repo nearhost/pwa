@@ -10,6 +10,7 @@
     addressOf,
     hostOf,
     previewLink,
+    runningWarning,
     stateLabel,
     unservedReason,
     type ProjectView,
@@ -39,6 +40,7 @@
           ? `port ${project.routes[0].port}`
           : `${count} routes`),
   );
+  const warned = $derived(runningWarning(project.status) && !!project.status.Message);
   const error = $derived(actionError(project.name, state));
 </script>
 
@@ -52,7 +54,11 @@
     {:else if unserved && running}
       <div class="host unserved" id={`${id}-unserved`}>{unserved}</div>
     {/if}
-    <div class="detail" data-state={state}>{detail}</div>
+    <div class="detail" data-state={state} data-warning={warned ? '' : undefined}>
+      {#if warned}<Icon name="warning" size={14} stroke={2} /><span class="visually-hidden">
+          Warning:
+        </span>{/if}{detail}
+    </div>
   </div>
   <span class="pill" data-state={state}>
     {#if state !== 'stopped'}<StateDot {state} size={6} />{/if}{stateLabel(state)}
@@ -178,6 +184,16 @@
   .detail[data-state='starting'],
   .detail[data-state='degraded'] {
     color: var(--pwa-warn-body);
+  }
+
+  .detail[data-warning] {
+    color: var(--pwa-warn-body);
+  }
+
+  .detail[data-warning] :global(svg) {
+    display: inline-block;
+    vertical-align: -2px;
+    margin-right: 4px;
   }
 
   .detail[data-state='error'] {

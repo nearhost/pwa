@@ -8,6 +8,11 @@ export type Site = NonNullable<State['sites']>[string];
 export type SiteRoute = NonNullable<Site['routes']>[number];
 export type EngineState = ProjectStatus['State'];
 
+/** Whether a running project carries a warning-level problem: it runs, with something to know. */
+export function runningWarning(status: ProjectStatus): boolean {
+  return status.State === 'running' && status.Problem?.level === 'warning';
+}
+
 export interface ProjectView {
   name: string;
   status: ProjectStatus;
