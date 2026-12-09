@@ -24,4 +24,17 @@ describe('project logs', () => {
     for (let i = 1; i <= 5; i++) logs.take(line(i, 'shop', `line ${i}`));
     expect(logs.lines('shop')).toEqual(['line 3', 'line 4', 'line 5']);
   });
+
+  it('shows the plain line of a proxy event, and the message when there is none', () => {
+    const logs = createLogs(10);
+    const raw = '{"level":"error","logger":"http.log.access.nearhost","msg":"handled request"}';
+    const proxy = (seq: number, extra: object) =>
+      envelope(seq, {
+        event: { Time: '', Project: 'shop', Server: '', State: '', Message: raw, ...extra },
+      });
+    logs.take(proxy(1, { Plain: 'GET / 502 in 0s' }));
+    logs.take(proxy(2, {}));
+    logs.take(proxy(3, { Plain: '' }));
+    expect(logs.lines('shop')).toEqual(['GET / 502 in 0s', raw, raw]);
+  });
 });
