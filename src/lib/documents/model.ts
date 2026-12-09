@@ -1,6 +1,7 @@
 // The documents agents have had Nearhost serve: the list the state gives, the reader's paths and the
 // address the core serves each document at, /d/<tree id>/<path below the tree's root>.
 import type { State } from '#lib/api/types.js';
+import { displayPath } from '#lib/paths.js';
 import { localOrigin, requesterName } from '#lib/approvals/model.js';
 import type { DocumentsTheme } from '#lib/settings.js';
 
@@ -82,7 +83,7 @@ export function documentTrees(state: State | undefined, machine: string): TreeVi
       id: tree.ID,
       name: titleOf(tree.Root) || tree.Root,
       where: whereOf(tree.Server, machine),
-      root: tree.Root,
+      root: displayPath(tree.Root),
       requester: requesterName(tree.Requester),
       docs: tree.Docs.map((d) => ({
         path: d.Path,

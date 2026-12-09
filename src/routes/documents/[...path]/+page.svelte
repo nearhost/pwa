@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { resolve } from '$app/paths';
+  import { displayPath } from '#lib/paths.js';
   import { appState } from '#lib/state.svelte.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import Icon from '#lib/ui/Icon.svelte';
@@ -64,7 +65,7 @@
       {#if found && target}
         <span class="sub">
           <bdi>{whereOf(found.tree.Server, machine)}</bdi> ·
-          <bdi>{found.tree.Root.replace(/\/$/, '')}/{target.path}</bdi>
+          <bdi>{displayPath(`${found.tree.Root.replace(/\/$/, '')}/${target.path}`)}</bdi>
         </span>
       {/if}
     </div>

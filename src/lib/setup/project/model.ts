@@ -1,5 +1,6 @@
 // The project form's small rules: the alias the core makes from a name, the Address field, the
 // routes as the aside lists them, what the save approves, and whether a lost save landed.
+import { displayPath } from '#lib/paths.js';
 import type { ApprovalItem, SetupRoute, State } from '#lib/api/types.js';
 
 const maxLabel = 63;
@@ -90,9 +91,9 @@ export function landed(state: State, name: string, server: string): boolean {
 
 /** A folder as the form shows it: under the home folder with ~. */
 export function tilde(path: string, home: string | undefined): string {
-  if (!home) return path;
+  if (!home) return displayPath(path);
   if (path === home) return '~';
-  return path.startsWith(home + '/') ? `~${path.slice(home.length)}` : path;
+  return path.startsWith(home + '/') ? `~${path.slice(home.length)}` : displayPath(path);
 }
 
 /** Hosts set aside from routes made other than web, by port. */
