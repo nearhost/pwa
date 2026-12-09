@@ -18,7 +18,7 @@
     State,
   } from '#lib/api/types.js';
   import type { Proposal } from '#lib/approvals/model.js';
-  import { displayPath } from '#lib/paths.js';
+  import { displayPath, storedPath } from '#lib/paths.js';
   import { addressDomain } from '#lib/overview/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
@@ -178,7 +178,7 @@
   const aliasMessage = $derived(names.result.alias);
   const problemField = $derived(problem ? fieldOf(problem, 'folder') : undefined);
   const notes = $derived([...(draft?.notes ?? []), ...answerNotes]);
-  const stale = $derived(!!draft && detected !== `${server}\n${folders.text.trim()}`);
+  const stale = $derived(!!draft && detected !== `${server}\n${storedPath(folders.text.trim())}`);
 
   const dirty = $derived(
     !saved &&
@@ -226,7 +226,7 @@
 
   async function detect(text: string, force: boolean, answered = false) {
     const t = text.trim();
-    const key = `${server}\n${t}`;
+    const key = `${server}\n${storedPath(t)}`;
     if (!t) return;
     if (!live) {
       skipped = true;
