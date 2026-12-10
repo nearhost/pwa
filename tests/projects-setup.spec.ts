@@ -1757,3 +1757,48 @@ test.describe('a problem on a phone', () => {
     await expect(problem).toBeFocused();
   });
 });
+
+// A Windows server's project: stored as /C:/Users/ecs/proj, shown and typed as C:\Users\ecs\proj.
+test.describe('a Windows project path', () => {
+  const stored = '/C:/Users/ecs/proj';
+  const windows = (path?: string) =>
+    editing(
+      {
+        draft: (_server, p) => (p.startsWith('/C:/') ? storefront : {}),
+        homes: { local: '/C:/Users/ecs' },
+      },
+      path ?? stored,
+    );
+
+  test('edit shows C:\\…, saves without touching the folder, and sends the stored path', async ({
+    page,
+  }) => {
+    const api = await fakeApi(page, windows());
+    await page.goto('/projects/storefront/edit');
+    await expect(field(page, 'Folder')).toHaveValue('C:\\Users\\ecs\\proj');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    expect(posts(api, '/v1/setup/detect').map((r) => (r.body as { path: string }).path)).toEqual([
+      stored,
+    ]);
+    const save = primary(page);
+    await expect(save).toBeEnabled();
+    await found(page).getByRole('button', { name: 'Edit routes' }).click();
+    await page.getByLabel('Add a host, port 80', { exact: true }).fill('x.storefront.test');
+    await page.getByLabel('Add a host, port 80', { exact: true }).press('Enter');
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect.poll(() => puts(api).length).toBe(1);
+    expect((puts(api)[0].body as { path: string }).path).toBe(stored);
+  });
+
+  test('a typed C:\\ path is detected in the stored form', async ({ page }) => {
+    const api = await fakeApi(page, windows());
+    await page.goto('/projects/storefront/edit');
+    await expect(found(page)).toContainText('laravel/sail, from the preset');
+    await field(page, 'Folder').fill('C:\\Users\\ecs\\other');
+    await field(page, 'Folder').press('Enter');
+    await expect
+      .poll(() => posts(api, '/v1/setup/detect').map((r) => (r.body as { path: string }).path))
+      .toContain('/C:/Users/ecs/other');
+  });
+});

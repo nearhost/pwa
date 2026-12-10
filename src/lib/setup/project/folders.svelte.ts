@@ -7,6 +7,7 @@
 // core sends them.
 import { ApiError, type Client } from '#lib/api/client.js';
 import type { Folders, Problem } from '#lib/api/types.js';
+import { displayPath, storedPath } from '#lib/paths.js';
 import { apiClient } from '#lib/state.svelte.js';
 import { SvelteMap } from 'svelte/reactivity';
 import { problemOf } from '../problems.js';
@@ -17,9 +18,15 @@ import { Wait } from '../wait.svelte.js';
  * text with no slash), '~' home by name.
  */
 export function parentOf(text: string): { parent: string; prefix: string } {
+  text = storedPath(text);
   const i = text.lastIndexOf('/');
   if (i < 0) return text === '~' ? { parent: '~', prefix: '' } : { parent: '', prefix: text };
-  return { parent: text.slice(0, i) || '/', prefix: text.slice(i + 1) };
+  const parent = text.slice(0, i) || '/';
+  // A drive's own folder is /C:/, as the core lists it.
+  return {
+    parent: /^\/[A-Za-z]:$/.test(parent) ? `${parent}/` : parent,
+    prefix: text.slice(i + 1),
+  };
 }
 
 /**
@@ -27,8 +34,8 @@ export function parentOf(text: string): { parent: string; prefix: string } {
  * no slash at the end; as it is while home is not known.
  */
 export function expand(text: string, home: string | undefined): string {
-  let t = text.trim();
-  if (t.length > 1) t = t.replace(/\/+$/, '');
+  let t = storedPath(text.trim());
+  if (t.length > 1 && !/^\/[A-Za-z]:\/$/.test(t)) t = t.replace(/\/+$/, '');
   if (t.startsWith('/')) return t;
   if (home === undefined) return t;
   if (t === '' || t === '~') return home;
@@ -47,6 +54,7 @@ function pathOf(parent: string, home: string | undefined): string | undefined {
 function join(parent: string, name: string): string {
   if (parent === '') return `~/${name}`;
   if (parent === '/') return `/${name}`;
+  if (parent.endsWith('/')) return `${parent}${name}`;
   return `${parent}/${name}`;
 }
 
@@ -88,7 +96,8 @@ export class FolderList {
     const start = prefix.toLowerCase();
     return (listing.folders ?? [])
       .filter((name) => name.toLowerCase().startsWith(start))
-      .map((name) => join(parent, name));
+      .map((name) => join(parent, name))
+      .map((path) => (storedPath(this.text) !== this.text ? displayPath(path) : path));
   }
 
   /** The field changed: list its folder once typing stops. */

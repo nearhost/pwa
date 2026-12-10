@@ -18,6 +18,7 @@
     State,
   } from '#lib/api/types.js';
   import type { Proposal } from '#lib/approvals/model.js';
+  import { displayPath, storedPath } from '#lib/paths.js';
   import { addressDomain } from '#lib/overview/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
@@ -102,8 +103,8 @@
   // The address follows the name until it is typed in (or the core gave one of its own).
   let aliasFollows = $state(untrack(() => !initial || initial.alias === aliasFor(initial.name)));
   untrack(() => {
-    if (initial) folders.text = initial.path;
-    else if (proposal) folders.text = proposal.Path;
+    if (initial) folders.text = displayPath(initial.path);
+    else if (proposal) folders.text = displayPath(proposal.Path);
   });
 
   // Whether the proposal still waits: it ends when answered elsewhere, expired, or the agent is
@@ -177,11 +178,11 @@
   const aliasMessage = $derived(names.result.alias);
   const problemField = $derived(problem ? fieldOf(problem, 'folder') : undefined);
   const notes = $derived([...(draft?.notes ?? []), ...answerNotes]);
-  const stale = $derived(!!draft && detected !== `${server}\n${folders.text.trim()}`);
+  const stale = $derived(!!draft && detected !== `${server}\n${storedPath(folders.text.trim())}`);
 
   const dirty = $derived(
     !saved &&
-      (folders.text !== (initial?.path ?? proposal?.Path ?? '') ||
+      (folders.text !== displayPath(initial?.path ?? proposal?.Path ?? '') ||
         name !== (initial ? initial.name : proposal ? seededName : '') ||
         edited ||
         (mode === 'edit' && aliasText !== fieldTextOf(initial?.alias ?? '')) ||
@@ -225,7 +226,7 @@
 
   async function detect(text: string, force: boolean, answered = false) {
     const t = text.trim();
-    const key = `${server}\n${t}`;
+    const key = `${server}\n${storedPath(t)}`;
     if (!t) return;
     if (!live) {
       skipped = true;
@@ -240,7 +241,10 @@
     if (!answered) answerNotes = [];
     answerProblem = undefined;
     // The proposal's name and web port belong to its own folder, not to another one typed since.
-    const seed = proposal && folders.expanded(t) === proposal.Path ? proposal : undefined;
+    const seed =
+      proposal && [proposal.Path, displayPath(proposal.Path)].includes(folders.expanded(t))
+        ? proposal
+        : undefined;
     const mine = detector.latest + 1;
     const found = await detector.detect(
       server,
@@ -276,7 +280,8 @@
     const savedFolder =
       mode === 'edit' &&
       !!initial &&
-      (found.path === initial.path || folders.expanded(t) === initial.path);
+      (found.path === initial.path ||
+        [initial.path, displayPath(initial.path)].includes(folders.expanded(t)));
     if (savedFolder && !answered) {
       // The saved folder again: its routes stay as they are, or come back from another folder's.
       if (routesOf === initial.path) return;

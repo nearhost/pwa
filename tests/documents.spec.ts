@@ -266,3 +266,13 @@ test.describe('the reader', () => {
     ]);
   });
 });
+
+test('a Windows server’s folder shows as C:\\Users\\ecs\\proj, not the stored /C:/ form', async ({
+  page,
+}) => {
+  const winTree = { ...trees[0], ID: 'T9', Server: 'hera', Root: '/C:/Users/ecs/proj' };
+  await withDocuments(page, { documents: [winTree] });
+  await page.goto('/documents');
+  await expect(page.locator('main').getByText('C:\\Users\\ecs\\proj')).toBeVisible();
+  await expect(page.locator('main').getByText('/C:/Users')).toHaveCount(0);
+});

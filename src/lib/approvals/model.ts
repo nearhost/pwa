@@ -3,6 +3,7 @@
 // made of segments, so a screen can show what an agent wrote as text in its own bidi isolate and
 // tell it from the app's words: a string is the app's, an object is the agent's (or the config's).
 import type { State } from '#lib/api/types.js';
+import { displayPath } from '#lib/paths.js';
 import type { SiteRoute } from '#lib/overview/model.js';
 
 type Schemas = import('#lib/api/types.js').components['schemas'];
@@ -107,7 +108,7 @@ export function proposalView(p: Proposal, ctx: Context): ProposalView {
   const removed = !local && !ctx.servers.includes(p.Origin);
   const name = p.Name || baseName(p.Path);
   const fields: Field[] = [
-    { label: 'Folder', value: [mono(p.Path)] },
+    { label: 'Folder', value: [mono(displayPath(p.Path))] },
     {
       label: 'Serves',
       value: p.Web > 0 ? [mono(`port ${p.Web}`)] : ['The port it finds when it starts'],
@@ -134,12 +135,12 @@ export function proposalView(p: Proposal, ctx: Context): ProposalView {
     intro: removed
       ? [
           'An agent, working in ',
-          mono(p.Path),
+          mono(displayPath(p.Path)),
           ' on ',
           q(where),
           ', which is no longer in Nearhost, asked.',
         ]
-      : ['An agent, working in ', mono(p.Path), ' on ', q(where), ', asked.'],
+      : ['An agent, working in ', mono(displayPath(p.Path)), ' on ', q(where), ', asked.'],
     fields,
     notes,
     removed,
@@ -213,11 +214,11 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
   intro.push('.');
   const fields: Field[] = [
     { label: 'Document', value: [mono(r.Doc)] },
-    { label: 'Folder', value: [mono(r.Root)] },
+    { label: 'Folder', value: [mono(displayPath(r.Root))] },
     { label: 'On', value: [q(where)] },
   ];
   const notes: Segment[][] = [
-    ['Nearhost will serve the files in ', mono(r.Root), ', except dotfiles.'],
+    ['Nearhost will serve the files in ', mono(displayPath(r.Root)), ', except dotfiles.'],
   ];
   if (r.CanAlways) {
     notes.push(
@@ -357,7 +358,7 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
             ', which is no longer in Nearhost',
           ]
         : ['An agent wants to add ', q(name), ' on ', q(where)],
-      detail: ['From ', mono(p.Path), `${serving}. ${view.waits}`],
+      detail: ['From ', mono(displayPath(p.Path)), `${serving}. ${view.waits}`],
     };
   }
   if (a.pass) {
@@ -392,7 +393,7 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
         ' wants to show ',
         mono(baseName(r.Doc) || r.Doc),
       ],
-      detail: ['From ', mono(r.Root), `. ${waitsText(r.Expires, ctx.now)}`],
+      detail: ['From ', mono(displayPath(r.Root)), `. ${waitsText(r.Expires, ctx.now)}`],
     };
   }
   return {

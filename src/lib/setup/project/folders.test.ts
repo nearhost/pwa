@@ -71,6 +71,27 @@ describe('expand', () => {
     expect(expand('/srv/app', '/home/ecs')).toBe('/srv/app');
     expect(expand('~/Code', undefined)).toBe('~/Code');
   });
+
+  it('never joins a drive path to home, and returns it in the stored form', () => {
+    expect(expand('C:\\Users\\ecs\\proj', '/C:/Users/ecs')).toBe('/C:/Users/ecs/proj');
+    expect(expand('c:/x/', '/C:/Users/ecs')).toBe('/C:/x');
+    expect(expand('C:\\', '/C:/Users/ecs')).toBe('/C:/');
+    expect(expand('C:\\x', undefined)).toBe('/C:/x');
+    expect(expand('/C:/Users/ecs/proj', '/C:/Users/ecs')).toBe('/C:/Users/ecs/proj');
+    expect(expand('proj', '/C:/Users/ecs')).toBe('/C:/Users/ecs/proj');
+  });
+});
+
+describe('FolderList with a drive path', () => {
+  it('lists the stored folder and suggests children as typed', async () => {
+    const { calls, list } = core();
+    list.type('C:\\Users\\e');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls[0]).toMatchObject({ path: '/C:/Users' });
+    calls[0].answer(listing('/C:/Users', ['ecs', 'Public']));
+    await settle();
+    expect(list.suggestions).toEqual(['C:\\Users\\ecs']);
+  });
 });
 
 describe('FolderList', () => {

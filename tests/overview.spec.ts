@@ -111,10 +111,10 @@ for (const size of sizes) {
       test('a connected server says what its agents cannot do, and its mark shows the connection', async ({
         page,
       }) => {
-        const title = 'hera runs Windows, which Nearhost does not support as a server';
+        const title = 'hera refused the agents setup';
         const hera = {
           health: {
-            AgentReport: { code: 'agents.windows-server', level: 'error', title },
+            AgentReport: { code: 'agents.refused', level: 'error', title },
           } as never,
           status: 'connected' as const,
           message: '',
