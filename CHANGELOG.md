@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/nearhost/pwa/compare/build/v0.1.1...build/v0.2.0) (2026-12-10)
+
+
+### Features
+
+* show a Windows server's paths as C:\ in the web app ([#47](https://github.com/nearhost/pwa/issues/47)) ([ef68d3a](https://github.com/nearhost/pwa/commit/ef68d3ae002a02a8c3f3ccee28f986150da30842))
+
 ## [0.1.1](https://github.com/nearhost/pwa/compare/build/v0.1.0...build/v0.1.1) (2026-12-09)
 
 
