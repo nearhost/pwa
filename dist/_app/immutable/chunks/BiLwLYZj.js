@@ -1,0 +1,1 @@
+function e(e){let t=/^\/([A-Za-z]):(\/.*)?$/.exec(e);if(!t)return e;let n=(t[2]??``).slice(1).replaceAll(`/`,`\\`);return`${t[1].toUpperCase()}:\\${n}`}function t(e){let t=/^([A-Za-z]):([\\/].*)$/.exec(e);if(!t)return e;let n=t[2].slice(1).replaceAll(`\\`,`/`);return`/${t[1].toUpperCase()}:/${n}`}export{t as n,e as t};
