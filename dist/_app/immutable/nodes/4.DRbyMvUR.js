@@ -1,0 +1,1 @@
+import"../chunks/BnOY_U15.js";import{t as e}from"../chunks/D10yQ1sa.js";function t(t){e(t,{mode:`add`})}export{t as component};
