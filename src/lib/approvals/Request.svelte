@@ -4,7 +4,9 @@
   // expired, given up on) it says it is no longer waiting, in place; what the user answered here
   // stays on the page after the core ends the request it took.
   import { onMount, tick, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
+  import { readerHref } from '#lib/documents/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
@@ -17,6 +19,7 @@
     passView,
     proposalView,
     requesterName,
+    shownDocTarget,
     type Approval,
     type Segment,
   } from './model.js';
@@ -84,6 +87,36 @@
     result?.focus();
   }
 
+  // How long a shown document may take to appear in the state before the page stops waiting to open
+  // it and says where it is instead.
+  const readerWait = 5000;
+
+  // A document answered Show or Always opens in the reader once the core serves it, in place of
+  // this finished request, so Back goes where the person was before. A failed answer stays here,
+  // and so does every answer on a core that opens links itself: it has opened the document in a
+  // browser tab already.
+  const docShown = $derived(
+    !!shown?.doc &&
+      (answering.done === 'yes' || answering.done === 'always') &&
+      !answering.failure &&
+      appState.session?.opensLinks !== true,
+  );
+  let waitedOut = $state(false);
+  let leaving = false;
+  $effect(() => {
+    if (!docShown || waitedOut || leaving) return;
+    const target = shownDocTarget(appState.state, shown!.doc!);
+    if (!target) return;
+    leaving = true;
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- readerHref gives the app's own path; the app is served at the root
+    void goto(readerHref(target.id, target.path), { replaceState: true });
+  });
+  $effect(() => {
+    if (!docShown) return;
+    const timer = setTimeout(() => (waitedOut = true), readerWait);
+    return () => clearTimeout(timer);
+  });
+
   // A proposal is declined here; adding it is the project form's save, which accepts it.
   function decline() {
     const r = reason.trim();
@@ -149,7 +182,11 @@
     <Said segments={doneText(a, answering.done ?? '')} />
   </p>
   {@render problem()}
-  <a class="back" href={resolve('/')}>Back to the overview</a>
+  {#if a.doc && waitedOut}
+    <a class="back" href={resolve('/documents')}>Open Documents</a>
+  {:else}
+    <a class="back" href={resolve('/')}>Back to the overview</a>
+  {/if}
 {/snippet}
 
 <div class="request">

@@ -11,6 +11,7 @@ import {
   plain,
   proposalView,
   requesterName,
+  shownDocTarget,
   waitingList,
   waitsText,
   type Change,
@@ -343,5 +344,58 @@ describe('what waits', () => {
 
   it('is empty before the state', () => {
     expect(waitingList(undefined, ctx)).toEqual([]);
+  });
+});
+
+describe('shownDocTarget', () => {
+  type Tree = NonNullable<State['documents']>[number];
+  const tree = (t: Partial<Tree> = {}): Tree => ({
+    ID: 't1',
+    Server: 'local',
+    Root: '/home/ecs/Code/shop/docs',
+    Requester: 'codex',
+    RootHandle: '',
+    Docs: [{ Path: 'plans/checkout.md', Opened: inMinutes(0) }],
+    Opened: inMinutes(0),
+    Hidden: false,
+    ...t,
+  });
+  const withTrees = (...documents: Tree[]) => state(1, { documents });
+
+  it('finds the tree by server, root and path', () => {
+    expect(shownDocTarget(withTrees(tree()), doc())).toEqual({
+      id: 't1',
+      path: 'plans/checkout.md',
+    });
+  });
+
+  it('ignores the same root on another server', () => {
+    const trees = withTrees(tree({ ID: 'other', Server: 'build-box' }), tree({ ID: 'mine' }));
+    expect(shownDocTarget(trees, doc())).toEqual({ id: 'mine', path: 'plans/checkout.md' });
+    expect(shownDocTarget(withTrees(tree({ Server: 'build-box' })), doc())).toBeUndefined();
+  });
+
+  it('is undefined until the doc is in the tree', () => {
+    expect(
+      shownDocTarget(
+        withTrees(tree({ Docs: [{ Path: 'README.md', Opened: inMinutes(0) }] })),
+        doc(),
+      ),
+    ).toBeUndefined();
+    expect(shownDocTarget(withTrees(tree({ Docs: null })), doc())).toBeUndefined();
+    expect(shownDocTarget(undefined, doc())).toBeUndefined();
+  });
+
+  it('finds a document shown before', () => {
+    const before = tree({
+      Docs: [
+        { Path: 'other.md', Opened: inMinutes(-1) },
+        { Path: 'plans/checkout.md', Opened: inMinutes(-60) },
+      ],
+    });
+    expect(shownDocTarget(withTrees(before), doc())).toEqual({
+      id: 't1',
+      path: 'plans/checkout.md',
+    });
   });
 });
