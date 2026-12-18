@@ -92,9 +92,14 @@
   const readerWait = 5000;
 
   // A document answered Show or Always opens in the reader once the core serves it, in place of
-  // this finished request, so Back goes where the person was before. A failed answer stays here.
+  // this finished request, so Back goes where the person was before. A failed answer stays here,
+  // and so does every answer on a core that opens links itself: it has opened the document in a
+  // browser tab already.
   const docShown = $derived(
-    !!shown?.doc && (answering.done === 'yes' || answering.done === 'always') && !answering.failure,
+    !!shown?.doc &&
+      (answering.done === 'yes' || answering.done === 'always') &&
+      !answering.failure &&
+      appState.session?.opensLinks !== true,
   );
   let waitedOut = $state(false);
   let leaving = false;

@@ -21,7 +21,7 @@ const shownTree: Tree = {
 };
 const readerPath = '/documents/T5/plans/checkout.md';
 
-async function withRequest(page: Page, session = {}): Promise<FakeApi> {
+async function withRequest(page: Page, session = { opensLinks: false }): Promise<FakeApi> {
   const api = await fakeApi(page, {
     state: { ...canvas, approvals: [requests.doc('a3')] },
     session,
@@ -136,4 +136,18 @@ test('no opened banner over the document Show opened', async ({ page }) => {
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page).toHaveURL(readerPath);
   await expect(page.locator('[data-opened-banner]')).toHaveCount(0);
+});
+
+test('a core that opens links itself leaves the request page where it is', async ({ page }) => {
+  const api = await withRequest(page, { opensLinks: true });
+  servesOnAnswer(api);
+  await openRequest(page, api);
+  await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
+  await expect(page.locator('main').getByRole('status')).toContainText(
+    'plans/checkout.md is shown in Documents.',
+  );
+  // Give the state a moment to bring the tree, then check the page didn't move.
+  await expect(page.locator('main').getByRole('status')).toBeFocused();
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL('/approve/a3');
 });
