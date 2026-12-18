@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/nearhost/pwa/compare/build/v0.2.0...build/v0.3.0) (2026-12-18)
+
+
+### Features
+
+* Show the document opens it in the reader ([#49](https://github.com/nearhost/pwa/issues/49)) ([7ea50b7](https://github.com/nearhost/pwa/commit/7ea50b7dff4b4ae832d09cd1a4c970572b47f2a6))
+
 ## [0.2.0](https://github.com/nearhost/pwa/compare/build/v0.1.1...build/v0.2.0) (2026-12-10)
 
 
