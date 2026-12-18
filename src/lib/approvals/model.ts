@@ -432,3 +432,18 @@ export function waitingList(state: State | undefined, ctx: Context): WaitingView
 export function contextOf(state: State | undefined, machine: string, now: number): Context {
   return { machine, servers: Object.keys(state?.servers ?? {}), now };
 }
+
+/**
+ * Where the reader shows the document r asked to show, once the core serves it: the tree on r's
+ * server at r's root that holds r's document, or undefined until there is one. A document shown
+ * before is found too.
+ */
+export function shownDocTarget(
+  state: State | undefined,
+  r: DocRequest,
+): { id: string; path: string } | undefined {
+  const tree = state?.documents?.find(
+    (t) => t.Server === r.Origin && t.Root === r.Root && t.Docs?.some((d) => d.Path === r.Doc),
+  );
+  return tree && { id: tree.ID, path: r.Doc };
+}
