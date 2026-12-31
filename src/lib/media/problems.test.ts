@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import { failureOf, failureText } from './problems.js';
+
+describe('failureOf', () => {
+  it.each([
+    [404, true, 'gone'],
+    [404, false, 'gone'],
+    [200, true, 'unplayable'],
+    [206, true, 'unplayable'],
+    [503, false, 'disconnected'],
+    // Also a file that is still being written.
+    [503, true, 'unreadable'],
+    [500, true, 'unreadable'],
+    [502, true, 'unreadable'],
+    [undefined, true, 'unreadable'],
+    [undefined, false, 'unreadable'],
+  ] as const)('%s, connected: %s, is %s', (status, connected, failure) => {
+    expect(failureOf(status, connected)).toBe(failure);
+  });
+});
+
+describe('failureText', () => {
+  it('says a file is gone, and from where', () => {
+    expect(failureText('gone', 'image', 'leto')).toEqual({
+      title: 'This file isn’t there any more',
+      hint: 'It was moved or deleted on leto.',
+      retry: false,
+    });
+  });
+
+  it.each([
+    ['video', 'This device can’t play this video', 'Ask the agent for an MP4 instead.'],
+    ['audio', 'This device can’t play this sound', 'Ask the agent for an MP3 instead.'],
+    ['image', 'This device can’t show this image', 'Ask the agent for a PNG instead.'],
+  ] as const)('says what to ask for instead of %s it can’t decode', (kind, title, hint) => {
+    expect(failureText('unplayable', kind, 'leto')).toEqual({ title, hint, retry: false });
+  });
+
+  it('says which server isn’t connected', () => {
+    expect(failureText('disconnected', 'video', 'build-box')).toEqual({
+      title: 'build-box isn’t connected',
+      hint: 'Connect it to see this file.',
+      retry: false,
+    });
+  });
+
+  it('offers to try again for anything else', () => {
+    expect(failureText('unreadable', 'audio', 'leto')).toEqual({
+      title: 'Nearhost couldn’t read this file',
+      retry: true,
+    });
+  });
+});

@@ -23,7 +23,7 @@ export default defineConfig({
     {
       name: 'chromium-sw',
       testMatch:
-        /\/(approvals|documents|files|waiting|opened|machine|routes|servers|projects-setup|setup-fake)\.spec\.ts$/,
+        /\/(approvals|documents|files|collection|waiting|opened|machine|routes|servers|projects-setup|setup-fake)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], serviceWorkers: 'allow' },
     },
   ],

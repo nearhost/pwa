@@ -406,6 +406,10 @@ async function scrollThrough(page: Page) {
   }, wholly);
 }
 
+/** Safari's Tab goes to buttons too only with Option, unless its settings say otherwise. */
+const tabKey = (browserName: string, key: string) =>
+  browserName === 'webkit' ? `Alt+${key}` : key;
+
 for (const [width, height, installed] of [
   [667, 375, true],
   [844, 390, true],
@@ -418,7 +422,10 @@ for (const [width, height, installed] of [
 ] as const) {
   for (const Origin of ['local', longServer]) {
     const where = `${installed ? 'installed' : 'in a tab'} at ${width}×${height}, on ${Origin === 'local' ? 'leto' : 'a long name'}`;
-    test(`with 50 files ${where}, each answer shows with what it does`, async ({ page }) => {
+    test(`with 50 files ${where}, each answer shows with what it does`, async ({
+      page,
+      browserName,
+    }) => {
       await page.setViewportSize({ width, height });
       await openFifty(page, installed, Origin);
       await expect(answerButtons(page)).toHaveCount(3);
@@ -437,7 +444,7 @@ for (const [width, height, installed] of [
         [1, 'Tab'],
         [2, 'Tab'],
       ] as const) {
-        if (key) await page.keyboard.press(key);
+        if (key) await page.keyboard.press(tabKey(browserName, key));
         await expect(answerButtons(page).nth(i)).toBeFocused();
         await expect
           .poll(() =>
@@ -453,6 +460,7 @@ for (const [width, height, installed] of [
 
 test('at 400% zoom each answer can still be seen, and shows when it takes the focus', async ({
   page,
+  browserName,
 }) => {
   await page.setViewportSize({ width: 320, height: 256 });
   await openFifty(page, false, 'local');
@@ -460,7 +468,7 @@ test('at 400% zoom each answer can still be seen, and shows when it takes the fo
   expect([...new Set([...seen.both, ...seen.alone])].sort()).toEqual([0, 1, 2]);
   await answerButtons(page).last().focus();
   for (const i of [1, 0]) {
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press(tabKey(browserName, 'Shift+Tab'));
     await expect(answerButtons(page).nth(i)).toBeFocused();
     expect(
       await answerButtons(page)
@@ -536,12 +544,15 @@ for (const [i, name, note] of [
 }
 
 for (const Origin of ['local', longServer]) {
-  test(`Decline brings its note into view on a small phone, on ${Origin}`, async ({ page }) => {
+  test(`Decline brings its note into view on a small phone, on ${Origin}`, async ({
+    page,
+    browserName,
+  }) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await openFifty(page, true, Origin);
     await answerButtons(page).last().focus();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press(tabKey(browserName, 'Shift+Tab'));
     await expect(answerButtons(page).nth(1)).toBeFocused();
     await expect.poll(() => showsWhole(page, '[data-answers] button:focus')).toBe(true);
     await expect.poll(() => showsWhole(page, '#note-0')).toBe(true);

@@ -96,7 +96,9 @@ for (const size of sizes) {
         await link.click();
         await expect(page).toHaveURL(/\/files\/m\/C1$/);
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('Homepage hero options');
-        await expect(main(page).getByRole('listitem')).toHaveText(heroes.Files.map((f) => f.Name));
+        await expect(main(page).getByRole('listitem').locator('bdi:last-child')).toHaveText(
+          heroes.Files.map((f) => f.Name),
+        );
         await fits(page);
         await main(page).getByRole('link', { name: 'Back to files' }).click();
         await expect(page).toHaveURL(/\/files$/);
@@ -445,7 +447,9 @@ test('what an agent wrote shows what it hides, and stays apart from Nearhost’s
   await expect(main(page).getByRole('heading', { level: 2 }).locator('bdi')).toHaveText(seen);
   await main(page).getByRole('link').click();
   await expect(page.getByRole('heading', { level: 1 }).locator('bdi')).toHaveText(seen);
-  await expect(main(page).getByRole('listitem').locator('bdi')).toHaveText('x<U+200B> y.jpg');
+  await expect(main(page).getByRole('listitem').locator('bdi').last()).toHaveText(
+    'x<U+200B> y.jpg',
+  );
 });
 
 test('at 320 px the list and a collection fit, with long names', async ({ page }) => {
@@ -489,9 +493,14 @@ test('the keyboard opens a collection and scrolls a long one', async ({ page }) 
   await page.goto('/files');
   await row(page, /^Homepage hero options, 50 files/).press('Enter');
   await expect(page).toHaveURL(/\/files\/m\/C1$/);
-  await expect(main(page).getByRole('listitem')).toHaveCount(50);
+  await expect(main(page).getByRole('listitem').first()).toBeVisible();
   await main(page).getByRole('link', { name: 'Back to files' }).focus();
   await page.keyboard.press('Tab');
-  await page.keyboard.press('End');
-  await expect(main(page).getByRole('listitem').last()).toBeInViewport();
+  // More of it comes as its end nears.
+  await expect(async () => {
+    await page.keyboard.press('End');
+    await expect(main(page).getByRole('listitem').getByText('49.jpg')).toBeInViewport({
+      timeout: 200,
+    });
+  }).toPass();
 });
