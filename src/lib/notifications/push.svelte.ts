@@ -4,7 +4,7 @@
 // stream opens: at launch, when the connection comes back and when the app is shown again
 // (confirmPush, from the root layout).
 import { ApiError } from '#lib/api/client.js';
-import type { PushInfo } from '#lib/api/types.js';
+import type { PushInfo, PushSettings } from '#lib/api/types.js';
 import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
 import { apiClient, appState } from '#lib/state.svelte.js';
 import { flags, forget, setFlags, type Flags } from './stored.js';
@@ -41,6 +41,9 @@ const stepLimit = 30_000;
 // What the core said last. Held so that a tap has the key already: the permission must be asked
 // for in the tap itself.
 let info: PushInfo | undefined;
+
+/** This device's choices, as the core last said them. */
+export const pushSettings = (): PushSettings | undefined => info?.settings;
 
 // Goes up when the device signs out: a run from before it then changes nothing more.
 let signedIn = 0;

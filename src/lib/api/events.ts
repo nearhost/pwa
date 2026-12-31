@@ -41,9 +41,9 @@ export interface EventsOptions {
    * envelopes that arrive meanwhile wait, and so a burst of them costs one read. Those the new
    * state already includes still come here, after it, with inState set: the state needs nothing
    * from them, but whoever follows logs or actions does. Returning true for one of those does
-   * nothing.
+   * nothing. came is when it arrived, by Date.now(), before any wait here.
    */
-  onEnvelope(envelope: Envelope, info: { inState: boolean }): boolean | void;
+  onEnvelope(envelope: Envelope, info: { inState: boolean; came: number }): boolean | void;
   /** A reset arrived; the state is being read again. */
   onReset?(): void;
   /**
@@ -86,6 +86,10 @@ export function openEvents(opts: EventsOptions): Events {
   let attempt = 0;
   // While the state is read again, envelopes wait here.
   let held: Envelope[] | undefined;
+  // When each envelope came.
+  const cameAt = new WeakMap<Envelope, number>();
+  const give = (envelope: Envelope, inState: boolean) =>
+    opts.onEnvelope(envelope, { inState, came: cameAt.get(envelope) ?? Date.now() });
   // Each connection's number. A read or a stream from an older one is ignored when it ends.
   let generation = 0;
   let stopped = false;
@@ -156,6 +160,7 @@ export function openEvents(opts: EventsOptions): Events {
       } catch {
         return;
       }
+      cameAt.set(envelope, Date.now());
       receive(envelope);
     };
     es.onerror = () => {
@@ -188,7 +193,7 @@ export function openEvents(opts: EventsOptions): Events {
       return;
     }
     seq = envelope.seq;
-    if (opts.onEnvelope(envelope, { inState: false }) === true) void resync([]);
+    if (give(envelope, false) === true) void resync([]);
   }
 
   // Reads the state again, holding what arrives meanwhile. floor is the seq every envelope up to
@@ -216,7 +221,7 @@ export function openEvents(opts: EventsOptions): Events {
       }
       if (envelope.kind !== 'reset' && envelope.seq <= seq) {
         // In the state already, but never given out: give it out as such.
-        if (envelope.seq > floor) opts.onEnvelope(envelope, { inState: true });
+        if (envelope.seq > floor) give(envelope, true);
         continue;
       }
       // A gap the read did not close, from a state no newer than before it: reading again at

@@ -23,6 +23,10 @@ export interface FakeBrowserPush {
   endpoint(): Promise<string | null>;
   /** How often the app has asked for the permission. */
   asked(): Promise<number>;
+  /** Shows these on the device, as the service worker does with a push. */
+  deliver(...data: { id: string; approval?: string }[]): Promise<void>;
+  /** The IDs of those the device still shows. */
+  delivered(): Promise<string[]>;
 }
 
 export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<FakeBrowserPush> {
@@ -92,7 +96,21 @@ export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<
           }
         },
       );
-      define(navigator.serviceWorker, 'ready', Promise.resolve({ pushManager }));
+      const delivered = () =>
+        JSON.parse(get('delivered') ?? '[]') as { id: string; approval?: string }[];
+      const registration = {
+        pushManager,
+        getNotifications: () =>
+          Promise.resolve(
+            delivered().map((data) => ({
+              data,
+              close: () =>
+                set('delivered', JSON.stringify(delivered().filter((d) => d.id !== data.id))),
+            })),
+          ),
+      };
+      define(navigator.serviceWorker, 'ready', Promise.resolve(registration));
+      define(navigator.serviceWorker, 'getRegistration', () => Promise.resolve(registration));
     },
     {
       permission: opts.permission ?? 'default',
@@ -110,6 +128,9 @@ export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<
     refuse: (on) => set('refuse', on ? '1' : ''),
     endpoint: async () => (await get('endpoint')) || null,
     asked: async () => Number(await get('asked')),
+    deliver: (...data) => set('delivered', JSON.stringify(data)),
+    delivered: async () =>
+      (JSON.parse((await get('delivered')) ?? '[]') as { id: string }[]).map((d) => d.id),
   };
 }
 
@@ -135,6 +156,18 @@ export async function keepPushes(page: Page, pushes: object[]) {
       }),
     pushes,
   );
+}
+
+/** Stands in for the badge on the app's icon; gives what it was set to, one by one, 0 for cleared. */
+export async function watchBadge(page: Page) {
+  await page.addInitScript(() => {
+    const badges = ((window as unknown as { badges: number[] }).badges = [] as number[]);
+    const define = (name: string, value: unknown) =>
+      Object.defineProperty(navigator, name, { value, configurable: true });
+    define('setAppBadge', (n: number) => Promise.resolve(void badges.push(n)));
+    define('clearAppBadge', () => Promise.resolve(void badges.push(0)));
+  });
+  return () => page.evaluate(() => (window as unknown as { badges: number[] }).badges);
 }
 
 /**

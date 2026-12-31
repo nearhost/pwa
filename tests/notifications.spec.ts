@@ -1,8 +1,14 @@
 import { expect, test, type Page } from './test.js';
 import { schemes, sizes } from './sizes.js';
 import { envelope, fakeApi, type FakeApiOptions } from './fake-api.js';
-import { fakePush, keepPushes, watchLeaving, type FakePushOptions } from './fake-push.js';
-import { canvas, notification } from './fixtures.js';
+import {
+  fakePush,
+  keepPushes,
+  watchBadge,
+  watchLeaving,
+  type FakePushOptions,
+} from './fake-push.js';
+import { canvas, notification, project, requests } from './fixtures.js';
 
 const enable = (page: Page) => page.getByRole('button', { name: 'Enable notifications' });
 // The whole offer: its button has another name while it is turning them on.
@@ -987,6 +993,558 @@ for (const [name, viewport] of [
     });
   }
 }
+
+const banner = (page: Page, id?: string) =>
+  page.locator(id ? `[data-banner="${id}"]` : '[data-banner]');
+const saidOf = (api: Api) =>
+  api.requests
+    .filter((r) => r.path === '/api/v1/notifications/presence')
+    .map((r) => (r.body as { visible: boolean }).visible);
+const shownOf = (api: Api) =>
+  api.requests
+    .filter((r) => r.path.endsWith('/shown'))
+    .map((r) => decodeURIComponent(r.path.split('/').at(-2)!));
+
+/** One that has just come. */
+const now = (id: string, extra: Parameters<typeof notification>[2] = {}) =>
+  notification(id, 0, { delivered: 0, reason: 'pending', ...extra });
+const high = { priority: 'high' } as const;
+
+const pass = {
+  id: 'r1',
+  pass: {
+    ID: 'r1',
+    Requester: 'claude',
+    Origin: 'mini',
+    Remote: 5432,
+    Reason: 'To read the database',
+    Expires: new Date(Date.now() + 600_000).toISOString(),
+  },
+} as never;
+// Made when it comes: one that is a minute old is too late for a banner.
+const asks = () =>
+  now('request:r1', {
+    ...high,
+    title: 'claude wants to open port 5432',
+    app: undefined,
+    source: { kind: 'nearhost', name: 'leto' },
+    event: 'requests',
+    approval: 'r1',
+    link: '/approve/r1',
+  });
+
+const withChange = {
+  ...canvas,
+  projects: {
+    ...canvas.projects,
+    storefront: project('running', { Pending: requests.change }),
+  },
+};
+
+/** The app open at path on a device that takes pushes. */
+async function openAt(
+  page: Page,
+  path: string,
+  opts: FakeApiOptions = {},
+  browser: FakePushOptions = {},
+) {
+  const push = await fakePush(page, { ...browser, permission: 'granted' });
+  const badge = await watchBadge(page);
+  const api = await fakeApi(page, { state: canvas, push: {}, notifications: [], ...opts });
+  // As turned on before.
+  await page.route('**/blank', (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto('/blank');
+  await wants(page);
+  await page.goto(path);
+  await expect.poll(() => saidOf(api)).toEqual([true]);
+  let seq = api.state.seq;
+  const come = (...all: ReturnType<typeof notification>[]) =>
+    api.send(...all.map((n) => envelope(++seq, { kind: 'notification', notification: n })));
+  return { push, api, badge, come, next: () => ++seq };
+}
+
+const wants = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('nearhost-notifications', 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore('items', { keyPath: 'id' });
+          open.result.createObjectStore('flags');
+        };
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('flags', 'readwrite');
+          tx.objectStore('flags').put(true, 'wanted');
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+        };
+      }),
+  );
+
+test.describe('while the app is open', () => {
+  test('says so at once and every 30 seconds, and that it is hidden', async ({ page }) => {
+    await page.clock.install();
+    const { api } = await openAt(page, '/');
+    await page.clock.fastForward(14_000);
+    await api.heartbeat();
+    await page.clock.fastForward(17_000);
+    await expect.poll(() => saidOf(api)).toEqual([true, true]);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        get: () => 'hidden',
+        configurable: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(() => saidOf(api)).toEqual([true, true, false]);
+  });
+
+  test('says so again as it is reopened', async ({ page }) => {
+    const { api } = await openAt(page, '/');
+    await reopen(page);
+    await expect.poll(() => saidOf(api)).toEqual([true, false, true]);
+  });
+
+  test('says nothing on a device that isn’t subscribed, and shows only the list', async ({
+    page,
+  }) => {
+    await fakePush(page);
+    const api = await fakeApi(page, { state: canvas, push: {}, notifications: [] });
+    await page.goto('/notifications');
+    await expect(page.getByText('No notifications yet.')).toBeVisible();
+    await api.send(envelope(2, { kind: 'notification', notification: now('a') }));
+    await expect(rows(page)).toHaveCount(1);
+    await reopen(page);
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+    expect([...saidOf(api), ...shownOf(api)]).toEqual([]);
+  });
+
+  test('shows one that comes, tells the core, and takes no focus', async ({ page }) => {
+    const { api, come } = await openAt(page, '/', { notifications: [notification('old', 0)] });
+    await page.getByRole('link', { name: 'Nearhost', exact: true }).focus();
+    await come(now('a', { body: '\n  exited 1\nand more', title: 'Backup <b>failed</b>' }));
+    await expect(banner(page)).toHaveCount(1);
+    await expect(banner(page, 'a')).toContainText('Backup <b>failed</b>');
+    await expect(banner(page, 'a').locator('.line')).toHaveText('exited 1');
+    await expect(banner(page, 'a')).toContainText('backup on mini');
+    await expect(page.getByRole('status').filter({ has: banner(page, 'a') })).toHaveCount(1);
+    await expect.poll(() => shownOf(api)).toEqual(['a']);
+    await expect(page.getByRole('link', { name: 'Nearhost', exact: true })).toBeFocused();
+    // Its outcome, and one the list had.
+    await page.getByRole('button', { name: /^Close Backup/ }).click();
+    await expect(banner(page)).toHaveCount(0);
+    await come(now('a', { delivered: 1, reason: undefined }), notification('old', 0));
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+    expect(shownOf(api)).toEqual(['a']);
+    expect(marked(api)).toEqual([]);
+  });
+
+  test('keeps a high one, and a normal one for 8 seconds or while it is held', async ({ page }) => {
+    await page.clock.install();
+    const { api, come } = await openAt(page, '/');
+    await come(now('n'), now('h', high));
+    await expect.poll(() => shownOf(api)).toHaveLength(2);
+    await page.clock.runFor(5_000);
+    await page.getByRole('button', { name: 'Close Title n' }).focus();
+    await page.clock.runFor(9_000);
+    await expect(banner(page)).toHaveCount(2);
+    await page.getByRole('link', { name: 'Nearhost', exact: true }).focus();
+    await banner(page, 'n').hover();
+    await page.clock.runFor(9_000);
+    await expect(banner(page)).toHaveCount(2);
+    await page.mouse.move(5, 700);
+    await page.clock.runFor(3_500);
+    await expect(banner(page, 'n')).toHaveCount(0);
+    await expect(banner(page, 'h')).toBeVisible();
+  });
+
+  test('shows none that is low or muted', async ({ page }) => {
+    const { api, come } = await openAt(page, '/notifications', {
+      push: {
+        settings: {
+          off: ['problems'],
+          muted: [{ source: { kind: 'machine', name: 'mini' }, app: 'noisy' }],
+        },
+      },
+    });
+    await come(
+      now('low', { priority: 'low' }),
+      now('noisy', { app: 'noisy' }),
+      now('off', { event: 'problems', source: { kind: 'nearhost', name: 'leto' } }),
+    );
+    await expect(rows(page)).toHaveCount(3);
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+    expect(shownOf(api)).toEqual([]);
+  });
+
+  test('gives the focus back when it is closed from the keyboard', async ({ page }) => {
+    const { come } = await openAt(page, '/');
+    const home = page.getByRole('link', { name: 'Nearhost', exact: true });
+    await come(now('a', high), now('b', high));
+    await expect(banner(page)).toHaveCount(2);
+    await home.focus();
+    await page.getByRole('button', { name: 'Close Title a' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Close Title b' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(banner(page)).toHaveCount(0);
+    await expect(home).toBeFocused();
+  });
+
+  test('opens what a tap on the pushed one would, and marks it read', async ({ page }) => {
+    const { api, come } = await openAt(page, '/', {}, { browser: 'ios-app' });
+    await come(
+      now('aws', { ...high, link: signIn }),
+      now('app', { ...high, link: '/documents' }),
+      now('text', { ...high, body: 'All of it' }),
+    );
+    const open = (id: string) => page.getByRole('link', { name: `Open Title ${id}` });
+    await expect(open('aws')).toHaveAttribute('href', inSafari);
+    await expect(open('aws')).not.toHaveAttribute('target');
+    await expect(banner(page, 'aws')).toContainText('device.sso.example.com');
+    await open('app').click();
+    await expect(page).toHaveURL(/\/documents$/);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['app'] }]);
+    await open('text').click();
+    await expect(page).toHaveURL(/\/notifications\?open=text$/);
+    await expect(detail(page)).toContainText('All of it');
+    await expect(banner(page)).toHaveCount(1);
+  });
+
+  test('leaves for Safari from Open, and marks it read', async ({ page, browserName }) => {
+    const { api, come } = await openAt(page, '/', {}, { browser: 'ios-app' });
+    // The browser itself follows the link, though the click takes it away; it can't open Safari here.
+    const left: string[] = [];
+    page.on('request', (r) => {
+      if (r.isNavigationRequest()) left.push(r.url());
+    });
+    await page.route(signIn, (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+    await come(now('aws', { ...high, link: signIn }));
+    const open = page.getByRole('link', { name: 'Open Title aws' });
+    await expect(open).toHaveAttribute('href', inSafari);
+    // WebKit doesn't tell of a scheme it can't open: there the link goes to the address as it is.
+    const to = browserName === 'webkit' ? signIn : inSafari;
+    await open.evaluate((a, href) => a.setAttribute('href', href), to);
+    await open.click();
+    await expect.poll(() => left).toEqual([to]);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['aws'] }]);
+  });
+
+  test('opens a link outside the app in a new tab where that leaves it', async ({ page }) => {
+    const { come } = await openAt(page, '/');
+    await come(now('aws', { link: signIn }));
+    const open = page.getByRole('link', { name: 'Open Title aws' });
+    await expect(open).toHaveAttribute('href', signIn);
+    await expect(open).toHaveAttribute('target', '_blank');
+  });
+
+  for (const path of ['/approve/r1', '/waiting']) {
+    test(`shows no banner for a request on the screen, at ${path}`, async ({ page }) => {
+      const { api, come } = await openAt(page, path, { state: { ...canvas, approvals: [pass] } });
+      await come(asks());
+      await expect.poll(() => shownOf(api)).toEqual(['request:r1']);
+      await expect(banner(page)).toHaveCount(0);
+    });
+  }
+
+  test('shows one for a request whose row is out of view in a long list', async ({ page }) => {
+    const all = Array.from({ length: 14 }, (_, i) => ({
+      id: `r${i + 1}`,
+      pass: { ...(pass as { pass: object }).pass, ID: `r${i + 1}` },
+    })) as never[];
+    const { api, come } = await openAt(page, '/waiting', { state: { ...canvas, approvals: all } });
+    const about = (id: string) => ({
+      ...asks(),
+      id: `request:${id}`,
+      approval: id,
+      link: `/approve/${id}`,
+    });
+    await expect(page.locator('main a[href="/approve/r14"]')).not.toBeInViewport();
+    await come(about('r14'));
+    await expect(banner(page, 'request:r14')).toBeVisible();
+    await expect.poll(() => shownOf(api)).toEqual(['request:r14']);
+    await come(about('r1'));
+    await expect.poll(() => shownOf(api)).toEqual(['request:r14', 'request:r1']);
+    await expect(banner(page)).toHaveCount(1);
+  });
+
+  test('closed with the mouse, leaves the next one its time', async ({ page }) => {
+    await page.clock.install();
+    const { api, come } = await openAt(page, '/');
+    await come(now('a', high), now('b'));
+    await expect.poll(() => shownOf(api)).toHaveLength(2);
+    await page.getByRole('button', { name: 'Close Title a' }).click();
+    await expect(banner(page)).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Close Title b' })).not.toBeFocused();
+    await page.mouse.move(5, 700);
+    await page.clock.runFor(9_000);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('shows as many as fit below the bars above the page', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    const { api, come } = await openAt(page, '/');
+    // Stands in for the bars that say a new version is ready, or that notifications stopped.
+    await page.addStyleTag({
+      content: '[data-shell] > header { margin-bottom: 260px } main { min-height: 2000px }',
+    });
+    await come(now('a', high));
+    await expect.poll(() => shownOf(api)).toEqual(['a']);
+    await come(now('b', high), now('c', high));
+    await settled(page);
+    await expect(banner(page)).toHaveCount(1);
+    expect(shownOf(api)).toEqual(['a']);
+    // The app measures again on the scroll event, which comes after scrollTo has returned: one that
+    // comes before it has no place, and is left to the push.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          addEventListener('scroll', () => resolve(), { once: true });
+          scrollTo(0, 400);
+        }),
+    );
+    await come(now('d', high));
+    await expect(banner(page)).toHaveCount(2);
+  });
+
+  for (const path of ['/approve/r1', '/change/storefront', '/add/project']) {
+    test(`has none where something is decided, at ${path}`, async ({ page }) => {
+      await page.clock.install();
+      const { api, come } = await openAt(page, '/', {
+        state: { ...withChange, approvals: [pass] },
+      });
+      await come(now('h', high), now('n'));
+      await expect.poll(() => shownOf(api)).toEqual(['h', 'n']);
+      // From a page scrolled down, with the focus in a banner.
+      await page.getByRole('button', { name: 'Close Title h' }).focus();
+      await page.evaluate((to) => {
+        document.querySelector<HTMLElement>(`main a[href="${to}"]`)!.click();
+      }, path);
+      await expect(page.locator('[data-answers], [data-setup-page]')).toBeVisible();
+      await expect(page.locator('[data-banner]')).toHaveCount(0);
+      await come(now('during', high));
+      await page.clock.runFor(12_000);
+      await expect(page.locator('[data-banner]')).toHaveCount(0);
+      expect(shownOf(api)).toEqual(['h', 'n']);
+      await page.getByRole('link', { name: 'Nearhost', exact: true }).click();
+      await expect(banner(page)).toHaveCount(2);
+      await page.mouse.move(5, 700);
+      await page.clock.runFor(9_000);
+      await expect(banner(page)).toHaveCount(1);
+      await expect(banner(page, 'h')).toBeVisible();
+      expect(shownOf(api)).toEqual(['h', 'n']);
+    });
+  }
+
+  test('leaves a request to the push while its page is scrolled away from it', async ({ page }) => {
+    const { api, come } = await openAt(page, '/approve/r1', {
+      state: { ...canvas, approvals: [pass] },
+    });
+    await page.addStyleTag({ content: 'main { padding-bottom: 2000px !important }' });
+    await page.evaluate(() => scrollTo(0, 700));
+    await expect(page.locator('#request-title')).not.toBeInViewport();
+    await come(asks());
+    await settled(page);
+    await page.evaluate(() => scrollTo(0, 0));
+    await come({ ...asks(), id: 'request:again' });
+    await expect.poll(() => shownOf(api)).toEqual(['request:again']);
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+  });
+
+  test('counts a proposal as shown on the form it is open in', async ({ page }) => {
+    const { api, come } = await openAt(page, '/add/project?proposal=a1', {
+      state: { ...canvas, approvals: [requests.proposal('a1')] },
+    });
+    await expect(page.locator('[data-proposal-banner]')).toBeInViewport();
+    await come({ ...asks(), id: 'request:a1', approval: 'a1', link: '/approve/a1' });
+    await expect.poll(() => shownOf(api)).toEqual(['request:a1']);
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+  });
+
+  test('tells of none that is out of sight with the keyboard up', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { api, come } = await openAt(page, '/');
+    // A phone's keyboard takes from what is in sight, and may move it, but not from the page.
+    const sight = (offsetTop: number, height: number) =>
+      page.evaluate(
+        (now) => {
+          const it = Object.assign(new EventTarget(), now);
+          Object.defineProperty(window, 'visualViewport', { value: it, configurable: true });
+        },
+        { offsetTop, height },
+      );
+    await sight(200, 440);
+    await come(now('a', high));
+    await expect(page.locator('[data-banner]')).toHaveCount(1);
+    await expect(banner(page, 'a')).toBeHidden();
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+    expect(shownOf(api)).toEqual([]);
+    await sight(0, 440);
+    await come(now('b', high));
+    await expect(banner(page, 'b')).toBeVisible();
+    await expect.poll(() => shownOf(api)).toEqual(['b']);
+    // It opens under one that is up.
+    await page.evaluate(() => {
+      Object.assign(window.visualViewport!, { offsetTop: 300, height: 440 });
+      window.visualViewport!.dispatchEvent(new Event('resize'));
+    });
+    await expect(banner(page, 'b')).toBeHidden();
+  });
+
+  test('says where Open leads on a phone on its side, however long the sender’s name', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    const { come } = await openAt(page, '/');
+    const from = { kind: 'machine', name: `mini-${'x'.repeat(60)}` } as const;
+    await come(now('aws', { ...high, source: from, link: signIn }));
+    const host = banner(page, 'aws').getByText('device.sso.example.com');
+    await expect(host).toBeVisible();
+    const whole = await banner(page, 'aws')
+      .locator('.host')
+      .evaluate((e) => {
+        const text = e.firstElementChild!.getBoundingClientRect();
+        return text.width <= e.getBoundingClientRect().width;
+      });
+    expect(whole).toBe(true);
+    const box = (await host.boundingBox())!;
+    const open = (await page.getByRole('link', { name: 'Open Title aws' }).boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(open.x);
+  });
+
+  test('takes a request’s banner away as its page opens, or as it is answered', async ({
+    page,
+  }) => {
+    const { api, come, next } = await openAt(page, '/', {
+      state: { ...canvas, approvals: [pass] },
+    });
+    await come(asks());
+    await expect(banner(page)).toHaveCount(1);
+    await page.locator('main a[href="/approve/r1"]').click();
+    await expect(page).toHaveURL(/\/approve\/r1$/);
+    await expect(banner(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    await come({ ...asks(), id: 'request:again' });
+    await expect(banner(page)).toHaveCount(1);
+    api.state.approvals = [];
+    await api.send(envelope(next(), { kind: 'ended', id: 'r1' }));
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('has the badge follow the unread ones, and none once signed out', async ({ page }) => {
+    const { api, badge, come } = await openAt(page, '/', {
+      state: { ...canvas, unread: 1 },
+      notifications: [notification('old', 5)],
+    });
+    await expect.poll(badge).toEqual([1]);
+    await come(now('a', high));
+    await expect.poll(badge).toEqual([1, 2]);
+    await page.goto('/notifications');
+    await page.getByRole('button', { name: 'Mark all read' }).click();
+    await expect.poll(async () => (await badge()).at(-1)).toBe(0);
+    api.notifications = [now('b')];
+    await page.reload();
+    await expect.poll(async () => (await badge()).at(-1)).toBe(1);
+    api.signedOut = true;
+    await api.drop();
+    await expect(page.locator('[data-connection="signed-out"]')).toBeVisible();
+    await expect.poll(async () => (await badge()).at(-1)).toBe(0);
+  });
+
+  test('closes the delivered ones that are answered or read', async ({ page }) => {
+    const { push, api, next } = await openAt(page, '/', {
+      state: { ...canvas, approvals: [pass] },
+      notifications: [notification('a', 5), notification('b', 6)],
+    });
+    await push.deliver({ id: 'gone', approval: 'r0' }, { id: 'request:r1', approval: 'r1' });
+    await reopen(page);
+    await expect.poll(() => push.delivered()).toEqual(['request:r1']);
+    await push.deliver({ id: 'request:r1', approval: 'r1' }, { id: 'a' }, { id: 'b' });
+    await api.send(envelope(next(), { kind: 'read', ids: ['a'] }));
+    await expect.poll(() => push.delivered()).toEqual(['request:r1', 'b']);
+    api.state.approvals = [];
+    await api.send(envelope(next(), { kind: 'ended', id: 'r1' }));
+    await expect.poll(() => push.delivered()).toEqual(['b']);
+  });
+
+  test('closes a delivered one that is read and no longer in the list', async ({ page }) => {
+    const { push, api, next } = await openAt(page, '/');
+    await push.deliver({ id: 'gone' });
+    await api.send(envelope(next(), { kind: 'read', ids: ['gone'] }));
+    await expect.poll(() => push.delivered()).toEqual([]);
+  });
+});
+
+const wordy = (id: string) =>
+  now(id, {
+    ...high,
+    title: `Sign in to AWS for the nightly backup of every project ${'W'.repeat(120)}`,
+    body: 'x'.repeat(300),
+    link: `https://${'h'.repeat(60)}.example.com/`,
+  });
+
+for (const [name, viewport] of [
+  ...sizes.map((s) => [s.name, s.viewport] as const),
+  ['a 320 px screen', { width: 320, height: 640 }] as const,
+  ['a phone on its side', { width: 844, height: 390 }] as const,
+]) {
+  for (const scheme of schemes) {
+    test.describe(`banners, ${name}, ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      /** The banners are whole on the screen, over neither the header nor the sections. */
+      async function clear(page: Page) {
+        const own = (await page.locator('[role="status"]', { has: banner(page) }).boundingBox())!;
+        const header = (await page.locator('[data-shell] > header').boundingBox())!;
+        const sections = page.getByRole('navigation', { name: 'Sections' });
+        const tabs = viewport.width < 1024 ? (await sections.boundingBox())! : undefined;
+        expect(own.y).toBeGreaterThanOrEqual(header.y + header.height);
+        expect(own.y + own.height).toBeLessThanOrEqual(tabs?.y ?? viewport.height);
+        expect(own.x).toBeGreaterThanOrEqual(0);
+        expect(own.x + own.width).toBeLessThanOrEqual(viewport.width);
+        for (const what of await banner(page).locator('a, button').all()) {
+          const box = (await what.boundingBox())!;
+          expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
+          expect(Math.round(box.width)).toBeGreaterThanOrEqual(44);
+        }
+        return own;
+      }
+
+      test('they fit, and stay below the header', async ({ page }, info) => {
+        const { come } = await openAt(page, '/');
+        await come(
+          now('aws', { ...high, title: 'Sign in to AWS', body: 'For the backup', link: signIn }),
+        );
+        await expect(banner(page)).toHaveCount(1);
+        await clear(page);
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: info.outputPath('one.png') });
+        await come(wordy('long'), now('n', { title: 'Backup is done' }));
+        await expect(banner(page)).toHaveCount(viewport.height < 400 ? 1 : 3);
+        await clear(page);
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: info.outputPath('three.png') });
+        await page.evaluate(() => scrollTo(0, 400));
+        await clear(page);
+      });
+    });
+  }
+}
+
+test('a banner comes without moving where motion is reduced', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { come } = await openAt(page, '/');
+  await come(now('a'));
+  await expect(banner(page, 'a')).toHaveCSS('animation-name', 'none');
+});
 
 /** Nothing overflows sideways, and each button named is on the screen and at least 44 px high. */
 async function fits(page: Page, buttons: string[]) {

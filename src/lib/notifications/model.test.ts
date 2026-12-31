@@ -8,6 +8,7 @@ import {
   compareCreated,
   emptyHistory,
   fetched,
+  isMuted,
   markedRead,
   whenLabel,
   withStored,
@@ -42,6 +43,33 @@ describe('compareCreated', () => {
     expect(compareCreated(at(1, ':00.1Z'), at(1, ':00.12Z'))).toBeLessThan(0);
     expect(compareCreated(at(1, ':00.123456789Z'), at(1, ':00.123456788Z'))).toBeGreaterThan(0);
     expect(compareCreated('2026-12-31T12:01:00+03:00', at(1))).toBe(0);
+  });
+});
+
+describe('isMuted', () => {
+  const mini = { kind: 'machine', name: 'mini' } as const;
+  const plain = record('a', 1);
+  const backup = record('b', 1, { app: 'backup' });
+
+  it('goes by the source and the app, or all of the source', () => {
+    const app = { off: [], muted: [{ source: mini, app: 'backup' }] };
+    expect(isMuted(app, backup)).toBe(true);
+    expect(isMuted(app, plain)).toBe(false);
+    const none = { off: [], muted: [{ source: mini }] };
+    expect(isMuted(none, plain)).toBe(true);
+    expect(isMuted(none, backup)).toBe(false);
+    const all = { off: [], muted: [{ source: mini, all: true }] };
+    expect(isMuted(all, backup)).toBe(true);
+    const token = { ...plain, source: { kind: 'token', name: 'mini' } } as const;
+    expect(isMuted(all, token)).toBe(false);
+  });
+
+  it('goes by the rows of Nearhost’s own events', () => {
+    const off = { off: ['problems' as const], muted: [] };
+    expect(isMuted(off, record('a', 1, { event: 'problems' }))).toBe(true);
+    expect(isMuted(off, record('a', 1, { event: 'requests' }))).toBe(false);
+    expect(isMuted(off, plain)).toBe(false);
+    expect(isMuted(undefined, plain)).toBe(false);
   });
 });
 
@@ -193,4 +221,13 @@ describe('whenLabel', () => {
   ])('%s is %s', (at, label) => expect(whenLabel(at.toISOString(), now)).toBe(label));
 
   it('is empty for no time', () => expect(whenLabel('', now)).toBe(''));
+});
+
+describe('the set of read IDs', () => {
+  it('is another one only when an ID joins it', () => {
+    const one = markedRead(emptyHistory, ['a']);
+    expect(markedRead(one, ['a']).read).toBe(one.read);
+    expect(applied(one, envelope(1, { kind: 'read', ids: ['a'] })).read).toBe(one.read);
+    expect([...markedRead(one, ['b']).read]).toEqual(['a', 'b']);
+  });
 });

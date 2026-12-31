@@ -248,6 +248,9 @@ describe('startState', () => {
       const stopFollowing = followEnvelopes((e, { inState }) =>
         seen.push(`${e.seq} ${e.kind}${inState ? ' in state' : ''}`),
       );
+      const cameAfter: number[] = [];
+      const began = Date.now();
+      const stopTiming = followEnvelopes((_, { came }) => cameAfter.push(came - began));
       let answer!: (r: Response) => void;
       t.fake.on('GET /api/v1/state', () => new Promise<Response>((r) => (answer = r)));
       const es = FakeEventSource.last;
@@ -258,11 +261,13 @@ describe('startState', () => {
         }),
       );
       es.send(envelope(8, { kind: 'shown' }));
-      await settle();
+      await vi.advanceTimersByTimeAsync(700);
       answer(json(state(8, { projects: { shop: { ...shop, State: 'stopped' } } })));
       await settle();
+      stopTiming();
       stopFollowing();
       expect(seen).toEqual(['6 config', '7 event in state', '8 shown in state']);
+      expect(cameAfter).toEqual([0, 0, 0]);
       // The covered ones change nothing in the state, and ask for no read of their own.
       expect(appState.state?.projects?.shop?.State).toBe('stopped');
       expect(t.fake.count('GET /api/v1/state')).toBe(2);

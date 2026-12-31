@@ -1,7 +1,7 @@
 <script lang="ts">
   import '#lib/styles/app.css';
   import type { Snippet } from 'svelte';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { applyStoredAppearance } from '#lib/theme.js';
   import { watchDisplayMode } from '#lib/shell/display-mode.js';
   import Shell from '#lib/shell/Shell.svelte';
@@ -16,8 +16,16 @@
   import { isSetupRoute } from '#lib/setup/routes.js';
   import UpdateBar from '#lib/shell/UpdateBar.svelte';
   import StoppedBar from '#lib/notifications/StoppedBar.svelte';
-  import { forgetNotifications, startNotifications } from '#lib/notifications/list.svelte.js';
-  import { confirmPush } from '#lib/notifications/push.svelte.js';
+  import Banner from '#lib/notifications/Banner.svelte';
+  import { arrived, dropAnswered, startBanners } from '#lib/notifications/banners.svelte.js';
+  import { closeDelivered, showBadge } from '#lib/notifications/delivered.js';
+  import {
+    forgetNotifications,
+    notifications,
+    startNotifications,
+  } from '#lib/notifications/list.svelte.js';
+  import { sayPresence, startPresence } from '#lib/notifications/presence.js';
+  import { confirmPush, push } from '#lib/notifications/push.svelte.js';
   import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
@@ -28,17 +36,21 @@
   const stopWatching = watchDisplayMode();
   onMount(() => {
     const stopLogs = startLogs();
-    const stopNotifications = startNotifications();
+    const stopBanners = startBanners();
+    const stopNotifications = startNotifications(arrived);
     const stopState = startState(createClient());
     // At launch, when the connection is back and when the app is shown again: is this device still
     // pushed to?
     const stopPush = followStream((why) => {
       if (why === 'attached') void confirmPush();
     });
+    const stopPresence = startPresence();
     return () => {
+      stopPresence();
       stopPush();
       stopState();
       stopNotifications();
+      stopBanners();
       stopLogs();
       stopWatching();
     };
@@ -47,6 +59,36 @@
   // Signed out, the device keeps none of the notifications (what it stored goes in signOut).
   $effect(() => {
     if (appState.connection === 'signed-out') forgetNotifications();
+  });
+
+  // The core gives notifications to the open app from when this device takes pushes.
+  $effect(() => {
+    void push.state;
+    untrack(sayPresence);
+  });
+
+  // The badge on the app's icon goes with the sections'. Until the core has said, it stays.
+  const unread = $derived.by(() => {
+    if (appState.connection === 'signed-out') return 0;
+    if (!appState.state && notifications.status === 'waiting') return undefined;
+    return notifications.unread;
+  });
+  $effect(() => {
+    if (unread !== undefined) void showBadge(unread);
+  });
+
+  // With each state read, and each request that comes or ends: what says that a request waits goes
+  // once it doesn't. Only then, as an old state lacks the requests that came since.
+  $effect(() => {
+    if (!appState.state) return;
+    const waiting = new Set(appState.state.approvals?.map((a) => a.id));
+    untrack(() => dropAnswered(waiting));
+    void closeDelivered(({ approval }) => !!approval && !waiting.has(approval));
+  });
+  const read = $derived(notifications.read);
+  $effect(() => {
+    const ids = read;
+    if (ids.size > 0) void closeDelivered(({ id }) => !!id && ids.has(id));
   });
 
   // The machine and when it last answered, as this device last heard: a shell from the cache, with
@@ -119,7 +161,7 @@
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>
   {/snippet}
-  {#snippet notice()}<UpdateBar /><StoppedBar /><OpenedBanner />{/snippet}
+  {#snippet notice()}<UpdateBar /><StoppedBar /><OpenedBanner /><Banner />{/snippet}
   {#if signedOut}
     <NotPaired />
   {:else if offline}
