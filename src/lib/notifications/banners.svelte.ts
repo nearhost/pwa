@@ -39,15 +39,18 @@ interface Entry extends Banner {
 // place of another, which waits here to come back.
 let entries = $state.raw<Entry[]>([]);
 let room = $state(most);
-// Whether they lie clear of what the page may not have covered; none is shown while not.
-let clear = true;
+// Whether a request is being answered: no banner is shown over what the person decides by.
+let answering = $state(false);
+// Whether the page has them in sight, which a keyboard may take.
+let sighted = true;
 let keys = 0;
 // Whether the person is at them, so that none goes.
 let held = false;
 
 // One that is read, here or elsewhere, or replaced in the list is over.
 const current = (e: Entry) => notifications.items.some((n) => n.id === e.n.id && !n.read);
-const placed = () => entries.filter(current).slice(0, room);
+const placed = () => (answering ? [] : entries.filter(current).slice(0, room));
+const isAnswered = (path: string) => /^\/(approve|change)\//.test(path);
 
 export const banners = {
   /** Those the page is to show. */
@@ -69,14 +72,15 @@ export function startBanners(): () => void {
     keepOnly(() => false);
     held = false;
     room = most;
-    clear = true;
+    answering = false;
+    sighted = true;
   };
 }
 
-/** How many the page has room for, and whether it has a place that is clear for them. */
-export function fit(rooms: number, isClear: boolean) {
+/** How many the page has room for, and whether they are in sight there. */
+export function fit(rooms: number, areSeen: boolean) {
   room = rooms;
-  clear = isClear;
+  sighted = areSeen;
   time();
 }
 
@@ -89,9 +93,9 @@ export function arrived(n: NotificationRecord, { inState, came }: EnvelopeInfo) 
     return;
   }
   const place = placeOf(n, location.pathname, appState.state);
-  if (place === 'page') {
+  if (isAnswered(location.pathname)) {
     if (older) remove(older);
-    whenDrawn(() => void tellShown(n.id, came));
+    if (place === 'page') whenDrawn(() => isAskInView() && void tellShown(n.id, came));
   } else if (place === 'list') {
     // The page may not have its row before the next frame.
     whenDrawn(() => {
@@ -162,29 +166,47 @@ export function placeOf(
   return path === own ? 'page' : 'list';
 }
 
-/** Whether the row that leads to link is whole on the screen, with nothing of the app over it. */
-function isRowInView(link: string | undefined): boolean {
-  const row = [...document.querySelectorAll('main a')].find((a) => a.getAttribute('href') === link);
-  if (!row) return false;
-  const { top, bottom, left, right } = row.getBoundingClientRect();
-  // Out of the screen there is nothing at a point.
-  return [top + 2, bottom - 2].every((y) =>
-    [left + 20, (left + right) / 2, right - 20].every((x) =>
-      row.contains(document.elementFromPoint(x, y)),
+/** Whether all of it is where the person can see, above a keyboard that is up. */
+export function isInSight({ top, bottom }: Pick<DOMRect, 'top' | 'bottom'>): boolean {
+  const sight = window.visualViewport;
+  if (!sight) return true;
+  return top >= sight.offsetTop - 1 && bottom <= sight.offsetTop + sight.height + 1;
+}
+
+/** Whether it is whole on the screen, with nothing of the app over it. */
+function isInView(e: Element): boolean {
+  const box = e.getBoundingClientRect();
+  if (!isInSight(box)) return false;
+  // Out of the page's view there is nothing at a point.
+  return [box.top + 2, box.bottom - 2].every((y) =>
+    [box.left + 20, (box.left + box.right) / 2, box.right - 20].every((x) =>
+      e.contains(document.elementFromPoint(x, y)),
     ),
   );
+}
+
+/** Whether the row that leads to link is in view, in the list of all that wait. */
+function isRowInView(link: string | undefined): boolean {
+  const row = [...document.querySelectorAll('main a')].find((a) => a.getAttribute('href') === link);
+  return !!row && isInView(row);
+}
+
+/** Whether a request's own page has its question in view. */
+function isAskInView(): boolean {
+  const heading = document.querySelector('#request-title');
+  return !!heading && isInView(heading);
 }
 
 /** The banner of the one with id is on the page: with the next frame it is shown. */
 export function drawn(id: string) {
   const entry = placed().find((e) => e.n.id === id);
-  if (!entry || !clear) return;
+  if (!entry || !sighted) return;
   // Back in its place.
   if (entry.drawn) return time();
   // The page was frozen: it was pushed meanwhile.
   if (Date.now() - entry.came > coreWaits) return remove(entry);
   whenDrawn(() => {
-    if (entry.drawn || !clear || !placed().includes(entry)) return;
+    if (entry.drawn || !sighted || !placed().includes(entry)) return;
     entry.drawn = true;
     clearTimeout(entry.late);
     void tellShown(id, entry.came);
@@ -216,9 +238,9 @@ export function hold(on: boolean) {
 }
 
 // Has the time run of those in view, but for the high ones, and stand still of the others: while
-// the app is hidden, and of one that gave its place to a high one.
+// the app is hidden or a request is answered, and of one that gave its place to a high one.
 function time() {
-  const isStill = held || !clear || document.visibilityState !== 'visible';
+  const isStill = held || !sighted || document.visibilityState !== 'visible';
   const seen = isStill ? [] : placed();
   for (const e of entries) {
     const runs = e.drawn && !isHigh(e.n) && seen.includes(e);
@@ -245,8 +267,11 @@ export function opened(id: string) {
   dismiss(id);
 }
 
-/** Closes those whose request the person has come to: it is on the screen now. */
-export function dropOnScreen(path: string, state: State | undefined) {
+/**
+ * The page at path is open with this state: closes those whose request the person has come to, as it
+ * is on the screen now, and has the others wait while a request is answered there.
+ */
+export function onPage(path: string, state: State | undefined) {
   const come = (e: Entry) => {
     if (!entries.includes(e)) return;
     if (!e.drawn) void tellShown(e.n.id, e.came);
@@ -257,10 +282,12 @@ export function dropOnScreen(path: string, state: State | undefined) {
     // The list may scroll as it opens, so its rows are looked for in the next frame.
     if (place === 'list') whenDrawn(() => isRowInView(requestLink(e.n)) && come(e));
     else if (place === 'page') {
-      if (!e.drawn) whenDrawn(() => void tellShown(e.n.id, e.came));
+      if (!e.drawn) whenDrawn(() => isAskInView() && void tellShown(e.n.id, e.came));
       remove(e);
     }
   }
+  answering = isAnswered(path);
+  time();
 }
 
 /** Closes those about a request that isn't among the ones that wait, as the state has them. */

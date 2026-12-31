@@ -9,7 +9,7 @@ import {
   dismiss,
   drawn,
   dropAnswered,
-  dropOnScreen,
+  onPage,
   fit,
   hold,
   opened,
@@ -24,11 +24,14 @@ let core: ReturnType<typeof fakeFetch>;
 let stops: (() => void)[] = [];
 let page: EventTarget & {
   visibilityState: DocumentVisibilityState;
-  querySelector: () => unknown;
+  querySelector: (selector: string) => unknown;
   querySelectorAll: () => unknown[];
   elementFromPoint: (x: number, y: number) => unknown;
 };
-/** The rows of the list of all that wait: where each one is on a screen that shows 65 to 600. */
+/**
+ * The rows of the list of all that wait, and the heading of a request's page as '#request-title':
+ * where each one is on a screen that shows 65 to 600.
+ */
 let rows: Record<string, number>;
 let seq: number;
 
@@ -86,16 +89,17 @@ beforeEach(async () => {
   vi.useFakeTimers();
   FakeEventSource.reset();
   seq = 5;
+  const all = () =>
+    Object.entries(rows).map(([href, top]) => ({
+      href,
+      getAttribute: () => href,
+      contains: (other: { href: string } | null) => other?.href === href,
+      getBoundingClientRect: () => ({ top, bottom: top + 80, left: 20, right: 370, height: 80 }),
+    }));
   page = Object.assign(new EventTarget(), {
     visibilityState: 'visible' as const,
-    querySelector: () => null,
-    querySelectorAll: () =>
-      Object.entries(rows).map(([href, top]) => ({
-        href,
-        getAttribute: () => href,
-        contains: (other: { href: string } | null) => other?.href === href,
-        getBoundingClientRect: () => ({ top, bottom: top + 80, left: 20, right: 370, height: 80 }),
-      })),
+    querySelector: (selector: string) => all().find((e) => e.href === selector) ?? null,
+    querySelectorAll: () => all(),
     elementFromPoint: (_x: number, y: number) => {
       const at = Object.entries(rows).find(([, top]) => y >= top && y < top + 80);
       return y < 65 || y >= 600 || !at ? null : { href: at[0] };
@@ -360,7 +364,7 @@ describe('several', () => {
     expect(shown()).toEqual(['n1', 'h']);
   });
 
-  it('are not shown while the page has no place for them', async () => {
+  it('are not shown while they are out of sight, as behind the keyboard', async () => {
     await show(record('n'));
     fit(1, false);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -371,6 +375,28 @@ describe('several', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     // The core has pushed it.
     expect(ids()).toEqual([]);
+  });
+
+  it('are gone while a request is answered, and come back with the time they had left', async () => {
+    await show(record('h', high), record('n'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (const pathname of ['/approve/r1', '/change/shop']) {
+      vi.stubGlobal('location', { pathname });
+      onPage(pathname, state(5));
+      expect(ids()).toEqual([]);
+      await show(record(`during ${pathname}`, high), record('h2', { key: 'k', ...high }));
+      expect(ids()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    vi.stubGlobal('location', { pathname: '/' });
+    onPage('/', state(5));
+    expect(ids()).toEqual(['h', 'n']);
+    await back();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(ids()).toEqual(['h', 'n']);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ids()).toEqual(['h']);
+    expect(shown()).toEqual(['h', 'n']);
   });
 
   it('leave the ones being read where they are', async () => {
@@ -410,14 +436,32 @@ describe('a request on the screen', () => {
 
   it('is told of as shown, without a banner', async () => {
     vi.stubGlobal('location', { pathname: '/approve/r1' });
+    rows = { '#request-title': 100 };
     await asks('r1');
     come(request('r1'));
     expect(ids()).toEqual([]);
     expect(shown()).toEqual([]);
     await frame();
     expect(shown()).toEqual(['request:r1']);
+    // Another request, which this page says nothing of.
     await show(request('r2'));
-    expect(ids()).toEqual(['request:r2']);
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual(['request:r1']);
+  });
+
+  it.each([
+    ['scrolled away', -40, undefined],
+    ['behind the keyboard', 400, { offsetTop: 0, height: 420 }],
+    ['above what is in sight', 100, { offsetTop: 150, height: 420 }],
+  ])('is not told of while its page’s heading is %s', async (_, top, visualViewport) => {
+    vi.stubGlobal('location', { pathname: '/approve/r1' });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { visualViewport }));
+    rows = { '#request-title': top };
+    await asks('r1');
+    come(request('r1'));
+    await frame();
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual([]);
   });
 
   it('in the list of all is told of as shown when its row is in view', async () => {
@@ -445,11 +489,11 @@ describe('a request on the screen', () => {
     await frame();
     expect(shown()).toEqual(['request:r1']);
     // As the page of the list opens, or the list changes.
-    dropOnScreen('/waiting', waiting('r1'));
+    onPage('/waiting', waiting('r1'));
     await frame();
     expect(ids()).toEqual(['request:r1']);
     rows = { '/approve/r1': 300 };
-    dropOnScreen('/waiting', waiting('r1'));
+    onPage('/waiting', waiting('r1'));
     await frame();
     expect(ids()).toEqual([]);
   });

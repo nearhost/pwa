@@ -51,6 +51,7 @@ export function sayPresence() {
   // The next stream to attach says it.
   if (appState.connection !== 'live') return;
   told = true;
+  saying?.abort();
   saying = new AbortController();
   void tell(true, { signal: saying.signal });
   timer = setTimeout(sayPresence, presenceEvery);

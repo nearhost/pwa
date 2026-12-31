@@ -1033,6 +1033,14 @@ const asks = () =>
     link: '/approve/r1',
   });
 
+const withChange = {
+  ...canvas,
+  projects: {
+    ...canvas.projects,
+    storefront: project('running', { Pending: requests.change }),
+  },
+};
+
 /** The app open at path on a device that takes pushes. */
 async function openAt(
   page: Page,
@@ -1297,41 +1305,86 @@ test.describe('while the app is open', () => {
     await expect(banner(page)).toHaveCount(2);
   });
 
-  test('makes way when what is asked grows, and gives up where it has no place', async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+  for (const path of ['/approve/r1', '/change/storefront']) {
+    test(`has none over a request being answered, at ${path}`, async ({ page }) => {
+      await page.clock.install();
+      const { api, come } = await openAt(page, '/', {
+        state: { ...withChange, approvals: [pass] },
+      });
+      await come(now('h', high), now('n'));
+      await expect.poll(() => shownOf(api)).toEqual(['h', 'n']);
+      // From a page scrolled down, with the focus in a banner.
+      await page.getByRole('button', { name: 'Close Title h' }).focus();
+      await page.evaluate((to) => {
+        document.querySelector<HTMLElement>(`main a[href="${to}"]`)!.click();
+      }, path);
+      await expect(page.locator('[data-answers]')).toBeVisible();
+      await expect(page.locator('[data-banner]')).toHaveCount(0);
+      await come(now('during', high));
+      await page.clock.runFor(12_000);
+      await expect(page.locator('[data-banner]')).toHaveCount(0);
+      expect(shownOf(api)).toEqual(['h', 'n']);
+      await page.getByRole('link', { name: 'Nearhost', exact: true }).click();
+      await expect(banner(page)).toHaveCount(2);
+      await page.mouse.move(5, 700);
+      await page.clock.runFor(9_000);
+      await expect(banner(page)).toHaveCount(1);
+      await expect(banner(page, 'h')).toBeVisible();
+      expect(shownOf(api)).toEqual(['h', 'n']);
+    });
+  }
+
+  test('leaves a request to the push while its page is scrolled away from it', async ({ page }) => {
     const { api, come } = await openAt(page, '/approve/r1', {
       state: { ...canvas, approvals: [pass] },
     });
-    await expect(page.locator('[data-answers]')).toBeVisible();
-    // The answers above the bottom place, whatever the request holds.
-    const answersAt = (top: number) =>
-      page.evaluate((to) => {
-        const answers = document.querySelector<HTMLElement>('[data-answers]')!;
-        answers.style.marginTop = '0';
-        answers.style.marginTop = `${to - answers.getBoundingClientRect().top}px`;
-      }, top);
-    await answersAt(400);
-    await come(now('a', high));
-    await expect.poll(() => shownOf(api)).toEqual(['a']);
-    expect((await banner(page, 'a').boundingBox())!.y).toBeGreaterThan(600);
-    // Nothing the state says: the page alone.
-    await answersAt(690);
-    await expect(banner(page, 'a')).toBeHidden();
-    await expect(page.locator('[data-banner]')).toHaveCount(1);
-    await page.keyboard.press('Tab');
-    await expect(page.getByRole('button', { name: 'Close Title a' })).toHaveCount(0);
-    await answersAt(400);
-    await expect(banner(page, 'a')).toBeVisible();
-    await page.getByRole('button', { name: 'Close Title a' }).click();
-    await answersAt(690);
-    await come(now('b', high));
-    // The core's three seconds.
-    await expect(page.locator('[data-banner]')).toHaveCount(1);
+    await page.addStyleTag({ content: 'main { padding-bottom: 2000px !important }' });
+    await page.evaluate(() => scrollTo(0, 700));
+    await expect(page.locator('#request-title')).not.toBeInViewport();
+    await come(asks());
+    await settled(page);
+    await page.evaluate(() => scrollTo(0, 0));
+    await come({ ...asks(), id: 'request:again' });
+    await expect.poll(() => shownOf(api)).toEqual(['request:again']);
     await expect(page.locator('[data-banner]')).toHaveCount(0);
-    expect(shownOf(api)).toEqual(['a']);
   });
+
+  for (const [name, viewport, path] of [
+    ['a phone', { width: 390, height: 844 }, '/'],
+    ['a form on an iPad', { width: 834, height: 1194 }, '/add/project'],
+  ] as const) {
+    test(`tells of none that is out of sight with the keyboard up, on ${name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { api, come } = await openAt(page, path);
+      // A phone's keyboard takes from what is in sight, and may move it, but not from the page.
+      const sight = (offsetTop: number, height: number) =>
+        page.evaluate(
+          (now) => {
+            const it = Object.assign(new EventTarget(), now);
+            Object.defineProperty(window, 'visualViewport', { value: it, configurable: true });
+          },
+          { offsetTop, height },
+        );
+      await sight(200, 440);
+      await come(now('a', high));
+      await expect(page.locator('[data-banner]')).toHaveCount(1);
+      await expect(banner(page, 'a')).toBeHidden();
+      await expect(page.locator('[data-banner]')).toHaveCount(0);
+      expect(shownOf(api)).toEqual([]);
+      await sight(0, path === '/' ? 440 : viewport.height);
+      await come(now('b', high));
+      await expect(banner(page, 'b')).toBeVisible();
+      await expect.poll(() => shownOf(api)).toEqual(['b']);
+      // It opens under one that is up.
+      await page.evaluate(() => {
+        Object.assign(window.visualViewport!, { offsetTop: 300, height: 440 });
+        window.visualViewport!.dispatchEvent(new Event('resize'));
+      });
+      await expect(banner(page, 'b')).toBeHidden();
+    });
+  }
 
   test('says where Open leads on a phone on its side, however long the sender’s name', async ({
     page,
@@ -1419,14 +1472,6 @@ test.describe('while the app is open', () => {
   });
 });
 
-const withChange = {
-  ...canvas,
-  projects: {
-    ...canvas.projects,
-    storefront: project('running', { Pending: requests.change }),
-  },
-};
-
 const wordy = (id: string) =>
   now(id, {
     ...high,
@@ -1480,47 +1525,21 @@ for (const [name, viewport] of [
         await clear(page);
       });
 
-      for (const path of ['/approve/r1', '/change/storefront']) {
-        test(`they lie on neither the question nor the answers at ${path}`, async ({
-          page,
-        }, info) => {
-          const { api, come } = await openAt(page, path, {
-            state: { ...withChange, approvals: [pass] },
-          });
-          const kept = page.locator('[data-asks], [data-answers]');
-          await expect(page.locator('[data-answers]')).toBeVisible();
-          await come(wordy('first'));
-          await page.waitForTimeout(250);
-          const isUp = await banner(page).isVisible();
-          expect(shownOf(api)).toEqual(isUp ? ['first'] : []);
-          await page.screenshot({ path: info.outputPath('as-it-opens.png') });
-          // Room to scroll, so that all of the request passes both places.
-          await page.addStyleTag({ content: 'main { padding-block: 1200px !important }' });
-          await come(wordy('a'));
-          const height = await page.evaluate(() => document.documentElement.scrollHeight);
-          const places = new Set<number>();
-          for (let y = 0; y <= height - viewport.height; y += 45) {
-            await page.evaluate((to) => scrollTo(0, to), y);
-            await page.evaluate(
-              () => new Promise((r) => requestAnimationFrame(() => setTimeout(r))),
-            );
-            if (!(await banner(page).isVisible())) continue;
-            const own = await clear(page);
-            for (const one of await kept.all()) {
-              const its = (await one.boundingBox())!;
-              expect(
-                own.y + own.height <= its.y ||
-                  its.y + its.height <= own.y ||
-                  own.x + own.width <= its.x ||
-                  its.x + its.width <= own.x,
-                `clear of ${await one.textContent()}, scrolled to ${y}`,
-              ).toBe(true);
-            }
-            places.add(Math.round(own.y));
-          }
-          expect(places.size).toBeGreaterThan(1);
-        });
-      }
+      // Its primary button saves, and for an agent's proposal that is the answer.
+      test('they leave the buttons of a form free', async ({ page }, info) => {
+        const { api, come } = await openAt(page, '/add/project');
+        await come(wordy('a'));
+        await expect.poll(() => shownOf(api)).toEqual(['a']);
+        const own = (await banner(page).boundingBox())!;
+        const save = (await page
+          .locator('[data-setup-page] button.primary:visible')
+          .first()
+          .boundingBox())!;
+        expect(own.y + own.height <= save.y || save.y + save.height <= own.y).toBe(true);
+        expect(own.y).toBeGreaterThanOrEqual(65);
+        expect(own.y + own.height).toBeLessThanOrEqual(viewport.height);
+        await page.screenshot({ path: info.outputPath('form.png') });
+      });
     });
   }
 }

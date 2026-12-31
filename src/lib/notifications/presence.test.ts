@@ -113,6 +113,17 @@ describe('presence', () => {
     expect(said()).toEqual([true, false]);
   });
 
+  it('has one word on its way at a time, whatever the core takes to answer', async () => {
+    const signals: AbortSignal[] = [];
+    core.on(path, () => new Promise<Response>(() => {}));
+    await start((init) => init.signal && signals.push(init.signal));
+    sayPresence();
+    await settle();
+    expect(signals.map((s) => s.aborted)).toEqual([true, false]);
+    turn('hidden');
+    expect(signals.map((s) => s.aborted)).toEqual([true, true]);
+  });
+
   it('ends at pagehide alone too', async () => {
     await start();
     leavePage();
