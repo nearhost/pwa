@@ -1,0 +1,202 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parsePush, shown } from './payload.js';
+import { flags, keep, type Flags } from './stored.js';
+import { onPush, onTap, tapTarget } from './worker.js';
+
+vi.mock('./stored.js', () => ({ keep: vi.fn(), flags: vi.fn() }));
+
+const external = 'https://example.com/run/1';
+
+beforeEach(() => {
+  vi.mocked(keep).mockReset().mockResolvedValue();
+  vi.mocked(flags).mockReset().mockResolvedValue({ wanted: true, opens: 'direct' });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('tapTarget', () => {
+  it.each<[string, { link?: string; cut?: boolean }, string, string]>([
+    ['an app path', { link: '/approve/a1' }, '/approve/a1', '/approve/a1'],
+    ['a cut app path', { link: '/approve/a1', cut: true }, '/approve/a1', '/approve/a1'],
+    ['an external link', { link: external }, external, '/notifications?open=n1&go'],
+    ['a cut external link', { link: external, cut: true }, external, '/notifications?open=n1&go'],
+    ['no link', {}, '/notifications?open=n1', '/notifications?open=n1'],
+    ['a link left out', { cut: true }, '/notifications?open=n1&go', '/notifications?open=n1&go'],
+    [
+      'a script',
+      { link: 'javascript:alert(1)' },
+      '/notifications?open=n1',
+      '/notifications?open=n1',
+    ],
+    [
+      'another host as a path',
+      { link: '//evil.dev' },
+      '/notifications?open=n1',
+      '/notifications?open=n1',
+    ],
+  ])('sends %s on', (_, n, direct, safari) => {
+    expect(tapTarget({ id: 'n1', ...n }, 'direct')).toBe(direct);
+    expect(tapTarget({ id: 'n1', ...n }, 'safari')).toBe(safari);
+  });
+
+  it('encodes the ID', () => {
+    expect(tapTarget({ id: 'a&go#b' }, 'safari')).toBe('/notifications?open=a%26go%23b');
+  });
+});
+
+const payload = {
+  v: 1,
+  id: 'n1',
+  title: 'Backup failed',
+  body: 'backup exited 1',
+  link: external,
+  source: { kind: 'machine', name: 'mini' },
+  core: 'core-1',
+  created: '2026-12-31T09:00:00Z',
+};
+const text = JSON.stringify(payload);
+
+const registration = () => ({
+  showNotification: vi.fn<ServiceWorkerRegistration['showNotification']>().mockResolvedValue(),
+});
+
+describe('onPush', () => {
+  it('shows the notification, then keeps it', async () => {
+    const r = registration();
+    await onPush(text, r);
+    const { title, options } = shown(parsePush(text));
+    expect(r.showNotification.mock.calls).toEqual([[title, options]]);
+    expect(keep).toHaveBeenCalledExactlyOnceWith(parsePush(text));
+    expect(r.showNotification.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(keep).mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each([new Error('full'), null])('shows it when keep rejects with %s', async (reason) => {
+    vi.mocked(keep).mockRejectedValue(reason);
+    const r = registration();
+    await expect(onPush(text, r)).resolves.toBeUndefined();
+    expect(r.showNotification).toHaveBeenCalledOnce();
+  });
+
+  it('shows it at once, and gives up on a keep that never settles', async () => {
+    vi.useFakeTimers();
+    vi.mocked(keep).mockReturnValue(new Promise(() => {}));
+    const r = registration();
+    let done = false;
+    void onPush(text, r).then(() => (done = true));
+    expect(r.showNotification).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+  });
+
+  it('keeps it while showing is still going on', async () => {
+    const r = registration();
+    r.showNotification.mockReturnValue(new Promise(() => {}));
+    void onPush(text, r);
+    expect(keep).toHaveBeenCalledOnce();
+  });
+
+  it('shows the plain title when the options are refused', async () => {
+    const r = registration();
+    r.showNotification.mockRejectedValueOnce(new TypeError('renotify'));
+    await onPush(text, r);
+    expect(r.showNotification).toHaveBeenCalledTimes(2);
+    expect(r.showNotification.mock.calls[1]).toEqual(['Backup failed']);
+    expect(keep).toHaveBeenCalledOnce();
+  });
+
+  it('keeps it even when nothing can be shown, and says so', async () => {
+    const r = registration();
+    r.showNotification.mockRejectedValue(new TypeError('denied'));
+    await expect(onPush(text, r)).rejects.toThrow('denied');
+    expect(keep).toHaveBeenCalledOnce();
+  });
+
+  it('still waits for the write when nothing can be shown', async () => {
+    vi.useFakeTimers();
+    vi.mocked(keep).mockReturnValue(new Promise((resolve) => setTimeout(resolve, 100)));
+    const r = registration();
+    r.showNotification.mockRejectedValue(new TypeError('denied'));
+    let outcome = 'waiting';
+    void onPush(text, r).catch(() => (outcome = 'rejected'));
+    await vi.advanceTimersByTimeAsync(99);
+    expect(outcome).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toBe('rejected');
+  });
+
+  it('shows something for a push with no data', async () => {
+    const r = registration();
+    await onPush(undefined, r);
+    expect(r.showNotification.mock.calls[0][0]).toBe('Nearhost has a notification');
+  });
+});
+
+describe('onTap', () => {
+  const tapped = (data: unknown) => ({ data, close: vi.fn() });
+  const opener = () => vi.fn<(url: string) => Promise<unknown>>().mockResolvedValue(null);
+
+  async function opens(data: unknown): Promise<string[]> {
+    const open = opener();
+    await onTap(tapped(data), open);
+    return open.mock.calls.map(([url]) => url);
+  }
+
+  const wants = (opens: Flags['opens']) =>
+    vi.mocked(flags).mockResolvedValue({ wanted: true, opens });
+
+  it('closes the notification and opens the target', async () => {
+    const n = tapped(shown(parsePush(text)).options.data);
+    const open = opener();
+    await onTap(n, open);
+    expect(n.close).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledExactlyOnceWith(external);
+  });
+
+  it('goes by way of the notifications page where links leave by Safari', async () => {
+    wants('safari');
+    expect(await opens({ id: 'n1', link: external })).toEqual(['/notifications?open=n1&go']);
+  });
+
+  it('asks the page for a link left out of the push', async () => {
+    const data = shown(parsePush('{"id":"n1","cut":true}')).options.data;
+    expect(await opens(data)).toEqual(['/notifications?open=n1&go']);
+  });
+
+  it.each([new Error('blocked'), null])(
+    'takes the way that works everywhere when the flags fail with %s',
+    async (reason) => {
+      vi.mocked(flags).mockRejectedValue(reason);
+      expect(await opens({ id: 'n1', link: external })).toEqual(['/notifications?open=n1&go']);
+      expect(await opens({ id: 'n1', link: '/approve/a1' })).toEqual(['/approve/a1']);
+      expect(await opens({ id: 'n1' })).toEqual(['/notifications?open=n1']);
+    },
+  );
+
+  it('waits a second for the flags, no longer', async () => {
+    vi.useFakeTimers();
+    vi.mocked(flags).mockReturnValue(new Promise(() => {}));
+    const open = opener();
+    void onTap(tapped({ id: 'n1', link: external }), open);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(open).toHaveBeenCalledExactlyOnceWith('/notifications?open=n1&go');
+  });
+
+  it.each([undefined, null, 'n1', {}, { id: 7 }, { id: '' }, { link: external }])(
+    'opens the list for the data %j',
+    async (data) => {
+      expect(await opens(data)).toEqual(['/notifications']);
+    },
+  );
+
+  it('ignores a link and a cut of the wrong type', async () => {
+    expect(await opens({ id: 'n1', link: 7, cut: 'yes' })).toEqual(['/notifications?open=n1']);
+  });
+});

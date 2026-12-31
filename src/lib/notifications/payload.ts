@@ -1,6 +1,7 @@
 // What a push carries, and what of it the lock screen shows. The service worker and the pages
 // both use it, so it touches no DOM.
 import type { NotificationSource } from '../api/types.js';
+import { isSafeLink, linkHost } from './links.js';
 
 export interface PushPayload {
   v: number;
@@ -28,25 +29,6 @@ const object = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-
-/** The host of an http or https link, as the core takes one: with a host, and no user. */
-function linkHost(link: string): string | undefined {
-  if (!/^https?:\/\//i.test(link)) return undefined;
-  try {
-    const url = new URL(link);
-    return url.username || url.password ? undefined : url.host;
-  } catch {
-    return undefined;
-  }
-}
-
-// Browsers read a backslash as a slash and drop tabs and line breaks, so either could turn a path
-// into another site's address.
-function safeLink(link: string): boolean {
-  if (/[\p{Cc}\\]/u.test(link)) return false;
-  if (link.startsWith('/')) return !link.startsWith('//');
-  return linkHost(link) !== undefined;
-}
 
 // Only a source that says it is Nearhost is shown as Nearhost: nothing a sender wrote may pass
 // for a message from it. Any other without a kind and a name known here is nobody we can name.
@@ -85,7 +67,7 @@ export function parsePush(data: string | undefined): PushPayload {
     title: title?.trim() ? title : defaultTitle,
     ...(body && { body }),
     ...(p.cut === true && { cut: true }),
-    ...(link && safeLink(link) && { link }),
+    ...(link && isSafeLink(link) && { link }),
     priority: p.priority === 'low' || p.priority === 'high' ? p.priority : 'normal',
     ...(app && { app }),
     ...(key && { key }),
@@ -111,7 +93,7 @@ type ShownOptions = NotificationOptions & { renotify?: boolean };
 
 /** What showNotification is given for n. */
 export function shown(n: PushPayload): { title: string; options: ShownOptions } {
-  const { id, link, approval, source } = n;
+  const { id, link, cut, approval, source } = n;
   // Where an external link leads is named before it is tapped.
   const host = link && linkHost(link);
   const from = host ? `${sourceLabel(n)} · ${host}` : sourceLabel(n);
@@ -123,7 +105,7 @@ export function shown(n: PushPayload): { title: string; options: ShownOptions } 
       // As JSON, since any part may hold whatever would join them.
       tag: n.key ? JSON.stringify([n.core, source.kind, source.name, n.app ?? '', n.key]) : id,
       ...(n.key && { renotify: true }),
-      data: { id, link, approval },
+      data: { id, link, approval, cut },
     },
   };
 }
