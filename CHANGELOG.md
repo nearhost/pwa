@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.0](https://github.com/nearhost/pwa/compare/build/v0.3.0...build/v0.4.0) (2026-12-31)
+
+
+### Features
+
+* **notifications:** a page for them, and links that open in Safari ([#54](https://github.com/nearhost/pwa/issues/54)) ([764b87a](https://github.com/nearhost/pwa/commit/764b87aa8286b0d4c3e8e90e677783cdfb36b760))
+* **notifications:** choose what each device hears about ([#56](https://github.com/nearhost/pwa/issues/56)) ([2b88e32](https://github.com/nearhost/pwa/commit/2b88e32cba501f2ad71437d1342614bb18565ee9))
+* **notifications:** read and keep pushed notifications ([#51](https://github.com/nearhost/pwa/issues/51)) ([c280bef](https://github.com/nearhost/pwa/commit/c280bef8472cc3405b9c46c3dc8dda0876b4c188))
+* **notifications:** show pushes and open them ([#52](https://github.com/nearhost/pwa/issues/52)) ([9553e1d](https://github.com/nearhost/pwa/commit/9553e1db8c68915baf8281914ec168d04792792d))
+* **notifications:** show them in the app while it is open ([#55](https://github.com/nearhost/pwa/issues/55)) ([fec522a](https://github.com/nearhost/pwa/commit/fec522af17250fc59e219fb3527abc31ab2ed5b8))
+* **notifications:** turn push on, and renew it each time the app opens ([#53](https://github.com/nearhost/pwa/issues/53)) ([f271b3f](https://github.com/nearhost/pwa/commit/f271b3ff06d6cb0a444f428eb9305e3d5ee3f101))
+
+
+### Bug Fixes
+
+* **notifications:** the first update, signing out, and lost subscriptions ([#57](https://github.com/nearhost/pwa/issues/57)) ([c642fc9](https://github.com/nearhost/pwa/commit/c642fc9994b78607439a2c8f5a41e1ceb5d1c4a9))
+
 ## [0.3.0](https://github.com/nearhost/pwa/compare/build/v0.2.0...build/v0.3.0) (2026-12-18)
 
 
