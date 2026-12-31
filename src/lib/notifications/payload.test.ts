@@ -31,7 +31,8 @@ describe('parsePush', () => {
       expect(n.title, String(text)).toBe('Nearhost has a notification');
       expect(n.link).toBeUndefined();
       expect(n.priority).toBe('normal');
-      expect(n.source).toEqual({ kind: 'nearhost', name: '' });
+      expect(n.source).toEqual({ kind: 'machine', name: '' });
+      expect(shown(n).options.body).toBe('Unknown sender');
       expect(Date.parse(n.created)).not.toBeNaN();
       expect(n.id).toMatch(/^[0-9a-f-]{36}$/);
       ids.add(n.id);
@@ -69,7 +70,7 @@ describe('parsePush', () => {
       id: expect.any(String),
       title: 'Nearhost has a notification',
       priority: 'normal',
-      source: { kind: 'nearhost', name: '' },
+      source: { kind: 'machine', name: '' },
       core: '',
       created: expect.any(String),
     });
@@ -82,9 +83,33 @@ describe('parsePush', () => {
     expect(push({ title: '  ' }).title).toBe('Nearhost has a notification');
   });
 
-  it('names a source of a kind it doesn’t know by its name alone', () => {
-    const n = push({ source: { kind: 'core', name: 'mini' }, app: undefined });
-    expect(sourceLabel(n)).toBe('mini');
+  it('calls a sender of Nearhost’s own kind Nearhost, with or without a name', () => {
+    expect(sourceLabel(push({ source: { kind: 'nearhost', name: '' } }))).toBe('Nearhost');
+    expect(sourceLabel(push({ source: { kind: 'nearhost' } }))).toBe('Nearhost');
+    expect(sourceLabel(push({ source: { kind: 'nearhost', name: 'leto' } }))).toBe(
+      'Nearhost on leto',
+    );
+  });
+
+  it.each([
+    ['a nameless token', { kind: 'token', name: '' }],
+    ['a nameless machine', { kind: 'machine' }],
+    ['a kind it doesn’t know', { kind: 'core', name: 'Nearhost' }],
+    ['no kind', { name: 'mini' }],
+    ['no source', undefined],
+    ['a source that is no object', 'nearhost'],
+  ])('never takes %s for Nearhost', (_, source) => {
+    const n = push({ source, app: undefined });
+    expect(n.source).toEqual({ kind: 'machine', name: '' });
+    expect(sourceLabel(n)).toBe('Unknown sender');
+  });
+
+  it('names no sender for a title with no source', () => {
+    const n = parsePush('{"title":"Sign in again"}');
+    expect(shown(n)).toMatchObject({
+      title: 'Sign in again',
+      options: { body: 'Unknown sender' },
+    });
   });
 
   it('keeps http, https and app-path links', () => {
@@ -127,6 +152,8 @@ describe('sourceLabel', () => {
     ['uptime-bot', 'token', 'uptime-bot', undefined],
     ['Nearhost on leto', 'nearhost', 'leto', undefined],
     ['Nearhost', 'nearhost', '', undefined],
+    ['Unknown sender', 'machine', '', undefined],
+    ['backup from an unknown sender', 'machine', '', 'backup'],
   ] as const)('says %s', (label, kind, name, app) => {
     expect(sourceLabel({ app, source: { kind, name } })).toBe(label);
   });
@@ -157,12 +184,25 @@ describe('shown', () => {
   });
 
   it('tags by core, source, app and key, so a newer one replaces it', () => {
-    expect(shown(full).options.tag).toBe('core-1:machine/mini:disk-check:backup');
-    expect(shown({ ...full, app: undefined }).options.tag).toBe('core-1:machine/mini::backup');
+    expect(shown(full).options.tag).toBe('["core-1","machine","mini","disk-check","backup"]');
+    expect(shown({ ...full, app: undefined }).options.tag).toBe(
+      '["core-1","machine","mini","","backup"]',
+    );
+  });
+
+  it('gives no two senders one tag, whatever their parts hold', () => {
+    expect(shown({ ...full, app: 'a:b', key: 'c' }).options.tag).not.toBe(
+      shown({ ...full, app: 'a', key: 'b:c' }).options.tag,
+    );
   });
 
   it('tags by ID without a key', () => {
     expect(shown({ ...full, key: undefined }).options.tag).toBe('n1');
+  });
+
+  it('sounds again for a replacement, and only where there is a key', () => {
+    expect(shown(full).options.renotify).toBe(true);
+    expect(shown({ ...full, key: undefined }).options).not.toHaveProperty('renotify');
   });
 
   it('carries what a tap needs', () => {

@@ -48,13 +48,16 @@ function safeLink(link: string): boolean {
   return linkHost(link) !== undefined;
 }
 
+// Only a source that says it is Nearhost is shown as Nearhost: nothing a sender wrote may pass
+// for a message from it. Any other without a kind and a name known here is nobody we can name.
 function parseSource(value: unknown): NotificationSource {
   const source = object(value);
-  const name = text(source.name);
-  if (!name) return { kind: 'nearhost', name: '' };
-  // A kind a newer core added is shown by its name, as a machine is.
   const { kind } = source;
-  return { kind: kind === 'nearhost' || kind === 'token' ? kind : 'machine', name };
+  const name = text(source.name) ?? '';
+  // The core's test push gives no name.
+  if (kind === 'nearhost') return { kind, name };
+  if ((kind === 'machine' || kind === 'token') && name) return { kind, name };
+  return { kind: 'machine', name: '' };
 }
 
 /**
@@ -98,12 +101,16 @@ export function parsePush(data: string | undefined): PushPayload {
 export function sourceLabel({ app, source }: Pick<PushPayload, 'app' | 'source'>): string {
   const { kind, name } = source;
   if (kind === 'nearhost') return name ? `Nearhost on ${name}` : 'Nearhost';
+  if (!name) return app ? `${app} from an unknown sender` : 'Unknown sender';
   if (!app) return name;
   return `${app} ${kind === 'token' ? 'via' : 'on'} ${name}`;
 }
 
+// renotify is not in TypeScript's NotificationOptions.
+type ShownOptions = NotificationOptions & { renotify?: boolean };
+
 /** What showNotification is given for n. */
-export function shown(n: PushPayload): { title: string; options: NotificationOptions } {
+export function shown(n: PushPayload): { title: string; options: ShownOptions } {
   const { id, link, approval, source } = n;
   // Where an external link leads is named before it is tapped.
   const host = link && linkHost(link);
@@ -112,8 +119,10 @@ export function shown(n: PushPayload): { title: string; options: NotificationOpt
     title: n.title,
     options: {
       body: n.body ? `${n.body}\n${from}` : from,
-      // A notification with the same tag takes the old one's place.
-      tag: n.key ? `${n.core}:${source.kind}/${source.name}:${n.app ?? ''}:${n.key}` : id,
+      // A notification with the same tag takes the old one's place, and renotify has it heard.
+      // As JSON, since any part may hold whatever would join them.
+      tag: n.key ? JSON.stringify([n.core, source.kind, source.name, n.app ?? '', n.key]) : id,
+      ...(n.key && { renotify: true }),
       data: { id, link, approval },
     },
   };

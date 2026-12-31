@@ -39,7 +39,8 @@ async function transaction<T>(
       const tx = db.transaction(stores, mode);
       const result = body(tx);
       tx.oncomplete = () => resolve(result());
-      tx.onabort = () => reject(tx.error);
+      // An abort that no request's failure caused has no error of its own.
+      tx.onabort = () => reject(tx.error ?? new Error('the transaction was aborted'));
     });
   } finally {
     db.close();

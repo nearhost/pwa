@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
-import { IDBFactory } from 'fake-indexeddb';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parsePush } from './payload.js';
 import { allStored, flags, forget, keep, setFlags, stored } from './stored.js';
 
@@ -35,6 +35,15 @@ describe('kept notifications', () => {
     expect(ids).toHaveLength(100);
     expect(ids[0]).toBe('n100');
     expect(ids.at(-1)).toBe('n1');
+  });
+
+  it('keeps the newest 100 of those kept at once', async () => {
+    for (let m = 0; m < 100; m++) await keep(note(`n${m}`, minute(m)));
+    // Ten newer ones and one older than all, together.
+    const added = [-1, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109];
+    await Promise.all(added.map((m) => keep(note(`n${m}`, minute(m)))));
+    const ids = (await allStored()).map((n) => n.id);
+    expect(ids).toEqual(Array.from({ length: 100 }, (_, i) => `n${109 - i}`));
   });
 
   it('keeps one record for an ID', async () => {
@@ -92,5 +101,33 @@ describe('the database', () => {
     });
     expect([...db.objectStoreNames]).toEqual(['flags', 'items']);
     db.close();
+  });
+});
+
+describe('a failure', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('rejects with an Error when the transaction is aborted without one', async () => {
+    const get = IDBObjectStore.prototype.get;
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore,
+      key,
+    ) {
+      const request = get.call(this, key);
+      this.transaction.abort();
+      return request;
+    });
+    await expect(stored('a')).rejects.toBeInstanceOf(Error);
+  });
+
+  it('rejects with an Error when the database can’t be opened', async () => {
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.open('nearhost-notifications', 2);
+      request.onsuccess = () => {
+        request.result.close();
+        resolve();
+      };
+    });
+    await expect(keep(note('a'))).rejects.toBeInstanceOf(Error);
   });
 });
