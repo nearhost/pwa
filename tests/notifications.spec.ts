@@ -79,6 +79,23 @@ test.describe('the overview’s offer', () => {
     await enable(page).click();
     await expect(page.getByText(blocked)).toBeVisible();
     await expect(enable(page)).toHaveCount(0);
+    await expect(page.locator('[data-enable-notifications] [role="status"]')).toBeFocused();
+  });
+
+  test('declined after the core missed it, they don’t turn on later', async ({ page }) => {
+    const { push, api } = await start(page);
+    api.on('PUT /api/v1/push/subscription', () => ({
+      status: 500,
+      body: { error: 'x', title: 'The disk is full', status: 500 },
+    }));
+    await page.goto('/');
+    await enable(page).click();
+    await expect(page.getByText(/The disk is full/)).toBeVisible();
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect.poll(() => push.endpoint()).toBeNull();
+    await page.reload();
+    await settled(page);
+    expect(await push.endpoint()).toBeNull();
   });
 
   test('waits visibly, and says why when the core refuses', async ({ page }) => {
@@ -142,6 +159,27 @@ test.describe('keeping them on', () => {
     await expect.poll(() => api.push.sent.length).toBe(before + 1);
   });
 
+  test('renews a lost subscription when the app is reopened', async ({ page }) => {
+    const { push, api } = await turnedOn(page);
+    await push.lose();
+    const statuses = await watchConnection(page);
+    await reopen(page);
+    await expect.poll(() => api.push.info?.endpoint).toBe('https://push.example.com/2');
+    // The stream was back within the grace, so the connection never stopped saying live.
+    expect(await api.streams()).toBe(2);
+    expect(await statuses()).toEqual([]);
+  });
+
+  test('notices when the app is reopened that they are no longer blocked', async ({ page }) => {
+    const { push } = await start(page, { permission: 'denied' });
+    await page.goto('/');
+    await expect(page.getByText(blocked)).toBeVisible();
+    await push.permit('default');
+    await reopen(page);
+    await expect(enable(page)).toBeVisible();
+    await expect(page.getByText(blocked)).toHaveCount(0);
+  });
+
   test('says on every screen that they stopped, and turns them on again', async ({ page }) => {
     const { push, api } = await turnedOn(page);
     await push.lose();
@@ -163,6 +201,7 @@ test.describe('keeping them on', () => {
     await again(page).click();
     await expect(stopped(page)).toHaveCount(0);
     expect(api.push.sent).toHaveLength(before + 1);
+    await expect(page.locator('main h1')).toBeFocused();
   });
 
   test('says they are blocked when turning on again can’t help', async ({ page }) => {
@@ -237,6 +276,31 @@ test('both fit a 320 px screen', async ({ page }) => {
   await expect(page.getByText(blocked)).toBeVisible();
   await fits(page, ['Turn on again']);
 });
+
+/** Leaves the app for another and comes back to it, as far as the page can tell. */
+async function reopen(page: Page) {
+  await page.evaluate(() => {
+    let state = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { get: () => state, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    state = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+
+/** Records what the connection says from now on. */
+async function watchConnection(page: Page) {
+  const seen = await page.evaluateHandle(() => {
+    const said: string[] = [];
+    const line = document.querySelector('[data-connection]')!;
+    new MutationObserver(() => said.push(line.getAttribute('data-connection')!)).observe(line, {
+      attributes: true,
+      attributeFilter: ['data-connection'],
+    });
+    return said;
+  });
+  return () => seen.jsonValue();
+}
 
 /** Nothing overflows sideways, and each button named is on the screen and at least 44 px high. */
 async function fits(page: Page, buttons: string[]) {

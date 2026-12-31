@@ -7,8 +7,9 @@ import type { PushInfo } from '#lib/api/types.js';
 import { notificationsOffered } from '#lib/settings.js';
 import { signOut, startState } from '#lib/state.svelte.js';
 import { parsePush } from './payload.js';
+import * as store from './stored.js';
 import { allStored, flags, keep, setFlags } from './stored.js';
-import { confirmPush, forgetPush, push, turnOff, turnOn } from './push.svelte.js';
+import { confirmPush, declinePush, forgetPush, push, turnOff, turnOn } from './push.svelte.js';
 
 const key = new Uint8Array([4, 250, 255, 1, 2]);
 const publicKey = 'BPr_AQI';
@@ -46,6 +47,8 @@ const browser = {
   subscribe: vi.fn<(o: PushSubscriptionOptionsInit) => Promise<Subscription>>(),
 };
 const sent = { endpoint: 'https://push.example.com/new', auth: 'au', p256dh: 'dh' };
+
+vi.mock('./stored.js', { spy: true });
 
 let core: ReturnType<typeof fakeFetch>;
 let stop: () => void;
@@ -115,6 +118,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   stop();
   vi.unstubAllGlobals();
 });
@@ -359,7 +363,65 @@ describe('turnOn', () => {
     core.on('PUT /api/v1/push/subscription', done);
     await confirmPush();
     expect(push).toEqual({ state: 'on', error: '' });
+    expect(notificationsOffered()).toBe(true);
   });
+
+  it('uses the key the core gave last, not the one at the tap', async () => {
+    await confirmPush();
+    let allow!: (p: NotificationPermission) => void;
+    browser.requestPermission.mockReturnValue(new Promise((r) => (allow = r)));
+    const turning = turnOn();
+    core.on('GET /api/v1/push', () => json(info({ publicKey: 'BAk' })));
+    await confirmPush();
+    browser.permission = 'granted';
+    allow('granted');
+    await turning;
+    const { applicationServerKey } = browser.subscribe.mock.calls[0][0];
+    expect([...(applicationServerKey as Uint8Array)]).toEqual([4, 9]);
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new TypeError('Not now, says the browser'))],
+    [
+      'throws',
+      () => {
+        throw new TypeError('Not now, says the browser');
+      },
+    ],
+  ])('says why when asking for the permission %s', async (_, ask) => {
+    browser.requestPermission.mockImplementation(ask);
+    await confirmPush();
+    await expect(turnOn()).resolves.toBeUndefined();
+    expect(push.state).toBe('off');
+    expect(push.error).toContain('Not now, says the browser');
+  });
+});
+
+describe('declinePush', () => {
+  it('sends nothing when they were never wanted', async () => {
+    await confirmPush();
+    await declinePush();
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'stops a turn on that the core missed from finishing later (unsubscribing fails: %s)',
+    async (fails) => {
+      const away = () => {
+        throw new TypeError('Failed to fetch');
+      };
+      core.on('PUT /api/v1/push/subscription', away);
+      core.on('DELETE /api/v1/push/subscription', away);
+      await confirmPush();
+      await turnOn();
+      if (fails) browser.subscription!.unsubscribe.mockRejectedValue(new Error('no'));
+      await declinePush();
+      expect((await flags()).wanted).toBe(false);
+      core.on('PUT /api/v1/push/subscription', done);
+      await confirmPush();
+      expect(push.state).toBe('off');
+    },
+  );
 });
 
 describe('turnOff', () => {
@@ -393,6 +455,93 @@ describe('turnOff', () => {
     expect(push.state).toBe('on');
     expect(push.error).toContain('Broken');
     expect((await flags()).wanted).toBe(true);
+  });
+});
+
+describe('a step that never settles', () => {
+  const never = () => new Promise<never>(() => {});
+  const registration = () => navigator.serviceWorker.ready;
+
+  /** Runs what hangs until its limit, then a confirmation, which must still get its turn. */
+  async function hangs(run: () => Promise<void>, mend: () => void) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const hung = run();
+    // Until the step is waited for, then past its limit.
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    const next = confirmPush();
+    mend();
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await hung;
+    const { state, error } = push;
+    await next;
+    return { state, error };
+  }
+
+  it('storage, reading at launch', async () => {
+    vi.mocked(store.flags).mockImplementationOnce(never);
+    await hangs(confirmPush, () => {});
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+
+  it('storage, writing in turnOn', async () => {
+    await confirmPush();
+    vi.mocked(store.setFlags).mockImplementationOnce(never);
+    const hung = await hangs(turnOn, () => {});
+    expect(hung.error).toContain("storage didn't answer");
+    expect(core.count('GET /api/v1/push')).toBe(2);
+    expect(push.state).toBe('off');
+  });
+
+  it('storage, writing in turnOff', async () => {
+    await confirmPush();
+    await turnOn();
+    vi.mocked(store.setFlags).mockImplementationOnce(never);
+    await hangs(turnOff, () => {});
+    expect(push.state).toBe('on');
+  });
+
+  it('the service worker, which is an error and not stopped', async () => {
+    await wasOn();
+    const ready = registration();
+    device({ serviceWorker: { ready: never() } });
+    const hung = await hangs(confirmPush, () => device({ serviceWorker: { ready } }));
+    expect(hung.state).toBe('loading');
+    expect(hung.error).toContain("isn't fully installed yet");
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('subscribing', async () => {
+    await wasOn();
+    browser.subscribe.mockImplementationOnce(never);
+    const hung = await hangs(confirmPush, () => {});
+    expect(hung.state).toBe('loading');
+    expect(hung.error).toContain("didn't answer");
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+});
+
+describe('what only failed for now', () => {
+  it.each(['getSubscription', 'ready'])('is an error, not stopped: %s', async (step) => {
+    await wasOn(new Subscription('https://push.example.com/had'));
+    await confirmPush();
+    const failing = () => Promise.reject(new DOMException('Busy', 'AbortError'));
+    const ready = navigator.serviceWorker.ready;
+    device({
+      serviceWorker: {
+        get ready() {
+          return step === 'ready'
+            ? failing()
+            : Promise.resolve({ pushManager: { getSubscription: failing } });
+        },
+      },
+    });
+    await confirmPush();
+    expect(push.state).toBe('on');
+    expect(push.error).toContain('Busy');
+    device({ serviceWorker: { ready } });
+    await confirmPush();
+    expect(push).toEqual({ state: 'on', error: '' });
   });
 });
 
@@ -460,11 +609,38 @@ describe('signing out', () => {
     const turning = turnOn();
     await vi.waitFor(() => expect(browser.subscribe).toHaveBeenCalled());
     signOut();
-    subscribed(new Subscription(sent.endpoint));
+    const made = new Subscription(sent.endpoint);
+    subscribed(made);
     await turning;
+    expect(made.unsubscribe).toHaveBeenCalledOnce();
     await nothingKept();
     expect(push).toEqual({ state: 'loading', error: '' });
     expect(writes()).toEqual([]);
+  });
+
+  it('subscribes to nothing after it', async () => {
+    await wasOn();
+    let found!: (s: null) => void;
+    const getSubscription = vi.fn(() => new Promise<null>((r) => (found = r)));
+    device({
+      serviceWorker: {
+        ready: Promise.resolve({ pushManager: { getSubscription, subscribe: browser.subscribe } }),
+      },
+    });
+    const confirming = confirmPush();
+    await vi.waitFor(() => expect(getSubscription).toHaveBeenCalled());
+    signOut();
+    found(null);
+    await confirming;
+    expect(browser.subscribe).not.toHaveBeenCalled();
+  });
+
+  it('unsubscribes what was just made when the core answers it with a 401', async () => {
+    await confirmPush();
+    core.on('PUT /api/v1/push/subscription', () => problem(401, 'proxy.api-sign-in'));
+    await turnOn();
+    expect(browser.subscription).toBeUndefined();
+    expect(push).toEqual({ state: 'loading', error: '' });
   });
 
   it('is not held up by storage that fails', async () => {

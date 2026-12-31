@@ -1,10 +1,11 @@
 // Whether this device is pushed notifications: turning that on and off, and keeping it on. The
 // browser can lose a subscription without a word, while its push service still takes pushes for it,
-// so the core can't see that. The app therefore checks its own and sends it again at each launch
-// and each time the connection comes back (confirmPush, from the root layout).
+// so the core can't see that. The app therefore checks its own and sends it again each time its
+// stream opens: at launch, when the connection comes back and when the app is shown again
+// (confirmPush, from the root layout).
 import { ApiError } from '#lib/api/client.js';
 import type { PushInfo } from '#lib/api/types.js';
-import { setNotificationsOffered } from '#lib/settings.js';
+import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
 import { apiClient, appState } from '#lib/state.svelte.js';
 import { flags, forget, setFlags, type Flags } from './stored.js';
 
@@ -49,6 +50,9 @@ let last: Promise<void> = Promise.resolve();
 // The confirmation that hasn't begun, which any further one joins.
 let queued: Promise<void> | undefined;
 
+// A subscription the run under way made. Signed out before it ends, it is ended too.
+let made: PushSubscription | undefined;
+
 type Run = (current: () => boolean) => Promise<void>;
 
 /** Runs body after the ones before it. A failure body doesn't handle is told as `failed`. */
@@ -56,11 +60,13 @@ function inTurn(failed: string, body: Run, since = signedIn): Promise<void> {
   const current = () => since === signedIn;
   last = last.then(async () => {
     if (!current()) return;
+    made = undefined;
     try {
       await body(current);
     } catch (error) {
       if (current()) push.error = because(failed, error);
     }
+    if (made && !current()) drop(made);
   });
   return last;
 }
@@ -93,15 +99,17 @@ async function confirm(current: () => boolean): Promise<void> {
   if (!read.available) return become('not-networked');
   if (!hasPush()) return become(isIOSTab() ? 'needs-home-screen' : 'unsupported');
 
-  const { wanted } = await flags();
+  const { wanted } = await storage(flags());
   if (!current()) return;
   if (!wanted) return become(Notification.permission === 'denied' ? 'denied' : 'off');
   if (Notification.permission !== 'granted') return become('stopped');
 
   let subscription: PushSubscription;
   try {
-    subscription = await subscribe(read.publicKey);
-  } catch {
+    subscription = await subscribe(read.publicKey, current);
+  } catch (error) {
+    // Anything else failed only for now: the state stays, and the next confirmation tries again.
+    if (!(error instanceof SubscribeRefused)) throw error;
     if (current()) become('stopped');
     return;
   }
@@ -115,7 +123,7 @@ async function confirm(current: () => boolean): Promise<void> {
     become(read.endpoint === subscription.endpoint ? 'on' : 'off');
     throw error;
   }
-  if (current()) become('on');
+  if (current()) turnedOn();
 }
 
 /**
@@ -125,23 +133,30 @@ async function confirm(current: () => boolean): Promise<void> {
  */
 export async function turnOn(): Promise<void> {
   if (!info?.available || !hasPush()) return;
-  const { publicKey } = info;
   const since = signedIn;
+  const failed = "Couldn't turn on notifications";
   push.error = '';
-  const permission = await Notification.requestPermission();
+  let permission: NotificationPermission;
+  try {
+    permission = await Notification.requestPermission();
+  } catch (error) {
+    if (since === signedIn) push.error = because(failed, error);
+    return;
+  }
   await inTurn(
-    "Couldn't turn on notifications",
+    failed,
     async (current) => {
       if (permission === 'denied') {
         // Stopped, its bar is where this was tapped, so that is where the reason goes.
         if (push.state === 'stopped') push.error = blocked;
         else become('denied');
       }
-      if (permission !== 'granted') return;
-      const subscription = await subscribe(publicKey);
+      // What the core says now: a confirmation may have read it again since the tap.
+      if (permission !== 'granted' || !info?.available) return;
+      const subscription = await subscribe(info.publicKey, current);
       if (!current()) return;
       // Before the core is told: if it can't be, the next confirmation tells it.
-      await setFlags({ wanted: true, opens: opens() });
+      await storage(setFlags({ wanted: true, opens: opens() }));
       if (!current()) return;
       try {
         await tell(subscription);
@@ -149,9 +164,7 @@ export async function turnOn(): Promise<void> {
         if (!current() || refused(error)) return;
         throw error;
       }
-      if (!current()) return;
-      become('on');
-      setNotificationsOffered();
+      if (current()) turnedOn();
     },
     since,
   );
@@ -159,26 +172,40 @@ export async function turnOn(): Promise<void> {
 
 /** Turns them off. The core keeps the device's settings. */
 export function turnOff(): Promise<void> {
+  return inTurn("Couldn't turn off notifications", off);
+}
+
+/**
+ * Declines the offer of them. A turning on that didn't get through to the core is given up, or the
+ * next confirmation would finish it.
+ */
+export function declinePush(): Promise<void> {
   return inTurn("Couldn't turn off notifications", async (current) => {
-    // First, so that an app closed half-way doesn't renew them at its next launch.
-    await setFlags({ wanted: false });
-    if (!current()) return;
-    const unsubscribed = await unsubscribe().then(
-      () => true,
-      () => false,
-    );
-    if (!current()) return;
-    try {
-      await answered(apiClient().send('DELETE', '/v1/push/subscription'));
-    } catch (error) {
-      if (!current() || refused(error)) return;
-      // Either side alone ends them.
-      if (unsubscribed) become('off');
-      else await setFlags({ wanted: true });
-      throw error;
-    }
-    if (current()) become('off');
+    const { wanted } = await storage(flags());
+    if (wanted && current()) await off(current);
   });
+}
+
+async function off(current: () => boolean): Promise<void> {
+  const wasOn = push.state === 'on';
+  // First, so that an app closed half-way doesn't renew them at its next launch.
+  await storage(setFlags({ wanted: false }));
+  if (!current()) return;
+  const unsubscribed = await unsubscribe().then(
+    () => true,
+    () => false,
+  );
+  if (!current()) return;
+  try {
+    await answered(apiClient().send('DELETE', '/v1/push/subscription'));
+  } catch (error) {
+    if (!current() || refused(error)) return;
+    // Either side alone ends them. With neither they are still on, if they were.
+    if (unsubscribed) become('off');
+    else if (wasOn) await storage(setFlags({ wanted: true }));
+    throw error;
+  }
+  if (current()) become('off');
 }
 
 /**
@@ -200,6 +227,12 @@ export async function forgetPush(): Promise<void> {
 function become(state: PushState) {
   push.state = state;
   push.error = '';
+}
+
+/** They are on, so the overview's offer of them has been taken, whichever run got this far. */
+function turnedOn() {
+  become('on');
+  if (!notificationsOffered()) setNotificationsOffered();
 }
 
 /** Takes the answers that say what this device or core can't do, rather than that it failed. */
@@ -227,6 +260,8 @@ async function limited<T>(promise: Promise<T>, message: string): Promise<T> {
     clearTimeout(timer);
   }
 }
+
+const storage = <T>(promise: Promise<T>) => limited(promise, "this device's storage didn't answer");
 
 /** The core's answer; no answer at all says so in words rather than the browser's. */
 async function answered<T>(request: Promise<T>): Promise<T> {
@@ -258,14 +293,40 @@ async function pushManager(): Promise<PushManager> {
 
 const noAnswer = "the browser didn't answer";
 
-/** The subscription made with publicKey: the one there is, or a new one. */
-async function subscribe(publicKey: string): Promise<PushSubscription> {
+/** The browser itself refused to subscribe, so this device can't take pushes. */
+class SubscribeRefused extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+/**
+ * The subscription made with publicKey: the one there is, or a new one. Once signed out it makes
+ * none, and a new one that comes too late is ended.
+ */
+async function subscribe(publicKey: string, current: () => boolean): Promise<PushSubscription> {
   const key = bytes(publicKey);
   const manager = await pushManager();
   const had = await limited(manager.getSubscription(), noAnswer);
   if (had && madeWith(had, key)) return had;
   if (had) await limited(had.unsubscribe(), noAnswer);
-  return limited(manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }), noAnswer);
+  if (!current()) throw new Error('signed out');
+  const making = manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).then(
+    (subscription) => {
+      if (current()) made = subscription;
+      else drop(subscription);
+      return subscription;
+    },
+    (error: unknown) => {
+      throw new SubscribeRefused(error);
+    },
+  );
+  return limited(making, noAnswer);
+}
+
+function drop(subscription: PushSubscription) {
+  // The core has forgotten the device by then, so nothing is lost if this fails.
+  subscription.unsubscribe().catch(() => {});
 }
 
 async function unsubscribe(): Promise<void> {

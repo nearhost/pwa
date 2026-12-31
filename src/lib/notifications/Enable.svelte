@@ -4,9 +4,10 @@
   // say, nor until the core has given the key a tap needs, so there is no button to tap too early.
   // Stopped ones have their own bar (StoppedBar). With `once` it is the overview's one offer: Not
   // now, or turning them on, ends it on this device for good.
+  import { tick } from 'svelte';
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
-  import { blocked, push, turnOn } from './push.svelte.js';
+  import { blocked, declinePush, push, turnOn } from './push.svelte.js';
 
   let {
     once = false,
@@ -18,11 +19,16 @@
   } = $props();
 
   let turning = $state(false);
+  let what = $state<HTMLElement>();
 
   const offered = $derived.by(() => {
     void dismissals.version;
     return once && notificationsOffered();
   });
+  const shown = $derived(
+    !offered &&
+      (push.state === 'off' || push.state === 'denied' || push.state === 'needs-home-screen'),
+  );
 
   async function enable() {
     if (turning) return;
@@ -33,18 +39,26 @@
     } finally {
       turning = false;
     }
-    if (push.state === 'on') onclose?.();
+    await tick();
+    if (!shown) {
+      // Unless the person has gone on to something else meanwhile.
+      if (document.activeElement === document.body) onclose?.();
+      return;
+    }
+    // The button has gone, and what is said in its place is the answer to the tap.
+    if (push.state !== 'off') what?.focus();
   }
 
   function dismiss() {
     setNotificationsOffered();
+    void declinePush();
     onclose?.();
   }
 </script>
 
-{#if !offered && (push.state === 'off' || push.state === 'denied' || push.state === 'needs-home-screen')}
+{#if shown}
   <div class="enable" data-enable-notifications>
-    <div class="what" role="status">
+    <div class="what" role="status" tabindex="-1" bind:this={what}>
       {#if push.state === 'needs-home-screen'}
         <p>
           To get notifications here, add Nearhost to your Home Screen: tap Share, then Add to Home
@@ -133,6 +147,7 @@
     color: var(--nh-muted);
   }
 
+  .what:focus-visible,
   button:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;

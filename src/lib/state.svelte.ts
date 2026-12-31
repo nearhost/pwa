@@ -45,6 +45,34 @@ export function followEnvelopes(follower: Follower): () => void {
   return () => void followers.delete(follower);
 }
 
+type StreamFollower = (why: 'attached' | 'reset') => void;
+
+// eslint-disable-next-line svelte/prefer-svelte-reactivity
+const streamFollowers = new Set<StreamFollower>();
+// Whether the running state's stream is open now.
+let isAttached: (() => boolean) | undefined;
+
+function tellStream(follower: StreamFollower, why: 'attached' | 'reset') {
+  try {
+    follower(why);
+  } catch (error) {
+    console.error('a follower of the event stream failed', error);
+  }
+}
+
+/**
+ * Tells follower of the stream itself: 'attached' each time one has opened (the first, one after a
+ * drop, and one that took over as the app was shown again, where the connection says live
+ * throughout), and 'reset' when the core said that its numbers start again. A stream that is open
+ * already is told at once. A follower that throws is logged and skipped. Until the returned
+ * function is called.
+ */
+export function followStream(follower: StreamFollower): () => void {
+  streamFollowers.add(follower);
+  if (isAttached?.()) tellStream(follower, 'attached');
+  return () => void streamFollowers.delete(follower);
+}
+
 let current: Client | undefined;
 // Ends the running state's stream and reads, leaving what it has.
 let endState: (() => void) | undefined;
@@ -140,6 +168,12 @@ export function startState(
       }
       return again;
     },
+    onAttached() {
+      for (const follower of streamFollowers) tellStream(follower, 'attached');
+    },
+    onReset() {
+      for (const follower of streamFollowers) tellStream(follower, 'reset');
+    },
     // A heartbeat is the core answering too; the layout keeps it at most once a minute.
     onHeartbeat: answered,
     onStatus(status) {
@@ -151,6 +185,7 @@ export function startState(
     },
   });
   retryState = events.retry;
+  isAttached = events.attached;
 
   return () => {
     controller.abort();
@@ -158,6 +193,7 @@ export function startState(
     if (current === client) {
       endState = undefined;
       retryState = undefined;
+      isAttached = undefined;
     }
   };
 }

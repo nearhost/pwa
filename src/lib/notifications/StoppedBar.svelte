@@ -2,9 +2,29 @@
   // Notifications were on, and this device can no longer take them: a slim bar below the header, on
   // every screen, with Turn on again. It stays until they are on again, or off for good. The live
   // region is always there, so a screen reader announces the bar when it comes.
+  import { tick } from 'svelte';
   import { push, turnOn } from './push.svelte.js';
 
   let turning = $state(false);
+  let bar = $state<HTMLElement>();
+
+  // Where focus was before the bar took it, so it can go back there when the bar goes; or to the
+  // page's heading, if it was nowhere. If the bar doesn't have it, it stays where it is.
+  let before: HTMLElement | undefined;
+  function took(event: FocusEvent) {
+    before = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : undefined;
+  }
+  $effect.pre(() => {
+    if (push.state !== 'stopped' && bar?.contains(document.activeElement)) void giveBack();
+  });
+  async function giveBack() {
+    const back = before;
+    await tick();
+    if (back?.isConnected) return back.focus();
+    const heading = document.querySelector<HTMLElement>('main h1');
+    if (heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+    heading?.focus();
+  }
 
   async function again() {
     if (turning) return;
@@ -20,7 +40,7 @@
 
 <div role="status" class="live">
   {#if push.state === 'stopped'}
-    <div class="stopped" data-push-stopped>
+    <div class="stopped" data-push-stopped bind:this={bar} onfocusin={took}>
       <div class="what">
         <p>Notifications stopped on this device.</p>
         {#if push.error}<p class="error">{push.error}</p>{/if}

@@ -46,6 +46,11 @@ export interface EventsOptions {
   onEnvelope(envelope: Envelope, info: { inState: boolean }): boolean | void;
   /** A reset arrived; the state is being read again. */
   onReset?(): void;
+  /**
+   * A stream has opened: the first, one after a drop, and one that quietly took over after a wake,
+   * for which onStatus says nothing new.
+   */
+  onAttached?(): void;
   /** The current stream carried the core's heartbeat: the core answered. */
   onHeartbeat?(): void;
   onStatus?(status: Connection): void;
@@ -64,6 +69,8 @@ export interface Events {
    * signed out or aborted.
    */
   retry(): void;
+  /** Whether a stream is open now. */
+  attached(): boolean;
 }
 
 export function openEvents(opts: EventsOptions): Events {
@@ -71,6 +78,8 @@ export function openEvents(opts: EventsOptions): Events {
   const Source = opts.EventSource ?? globalThis.EventSource;
   let seq = 0;
   let source: EventSourceLike | undefined;
+  // Whether source has opened.
+  let opened = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Fires when the stream has been silent for silenceLimit.
   let silence: ReturnType<typeof setTimeout> | undefined;
@@ -123,12 +132,15 @@ export function openEvents(opts: EventsOptions): Events {
     }
     const es = new Source(client.url(`/v1/events?after=${seq}`));
     source = es;
+    opened = false;
     heard();
     es.onopen = () => {
       if (source !== es) return;
       heard();
       attempt = 0;
+      opened = true;
       status('live');
+      opts.onAttached?.();
     };
     es.addEventListener('heartbeat', () => {
       if (source !== es) return;
@@ -286,5 +298,5 @@ export function openEvents(opts: EventsOptions): Events {
 
   status('connecting');
   void connect();
-  return { retry: () => reconnect(true) };
+  return { retry: () => reconnect(true), attached: () => !!source && opened };
 }

@@ -10,7 +10,14 @@ import {
   state,
 } from '#lib/api/testing.js';
 import type { State } from '#lib/api/types.js';
-import { appState, followEnvelopes, retry, signOut, startState } from './state.svelte.js';
+import {
+  appState,
+  followEnvelopes,
+  followStream,
+  retry,
+  signOut,
+  startState,
+} from './state.svelte.js';
 
 async function settle() {
   for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -537,6 +544,78 @@ describe('followers', () => {
     // The config's read still happened, and the stream is still live.
     expect(t.fake.count('GET /api/v1/state')).toBe(2);
     expect(appState.state?.clients).toBe(4);
+    expect(appState.connection).toBe('live');
+  });
+});
+
+describe('followStream', () => {
+  const following: (() => void)[] = [];
+  afterEach(() => {
+    for (const end of following.splice(0)) end();
+    vi.restoreAllMocks();
+  });
+  const follow = (follower: (why: 'attached' | 'reset') => void) => {
+    const end = followStream(follower);
+    following.push(end);
+    return end;
+  };
+
+  it('tells of each stream that opens and each reset, never of a heartbeat', async () => {
+    const seen: string[] = [];
+    const end = follow((why) => seen.push(`${why} ${appState.connection}`));
+    const t = setup();
+    stops.push(t.stop);
+    await settle();
+    expect(seen).toEqual([]);
+    FakeEventSource.last.open();
+    FakeEventSource.last.heartbeat();
+    expect(seen).toEqual(['attached live']);
+    FakeEventSource.last.send({ seq: 1, kind: 'reset' });
+    await settle();
+    expect(seen).toEqual(['attached live', 'reset live']);
+    FakeEventSource.last.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    FakeEventSource.last.open();
+    expect(seen).toEqual(['attached live', 'reset live', 'attached live']);
+    end();
+    FakeEventSource.last.send({ seq: 1, kind: 'reset' });
+    expect(seen).toHaveLength(3);
+  });
+
+  it('tells a follower that comes later at once, while a stream is attached', async () => {
+    const t = setup();
+    stops.push(t.stop);
+    await settle();
+    const early = vi.fn();
+    follow(early);
+    expect(early).not.toHaveBeenCalled();
+    FakeEventSource.last.open();
+    const late = vi.fn();
+    follow(late);
+    expect(late.mock.calls).toEqual([['attached']]);
+    expect(early).toHaveBeenCalledTimes(1);
+    signOut();
+    const after = vi.fn();
+    follow(after);
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  it('logs and skips a follower that throws', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t = setup();
+    stops.push(t.stop);
+    await settle();
+    const broken = () => {
+      throw new Error('a screen with a bug');
+    };
+    const good = vi.fn();
+    follow(broken);
+    follow(good);
+    FakeEventSource.last.open();
+    expect(good).toHaveBeenCalledOnce();
+    expect(() => follow(broken)).not.toThrow();
+    expect(logged).toHaveBeenCalledTimes(2);
     expect(appState.connection).toBe('live');
   });
 });

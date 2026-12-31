@@ -6,7 +6,7 @@
   import { watchDisplayMode } from '#lib/shell/display-mode.js';
   import Shell from '#lib/shell/Shell.svelte';
   import { createClient } from '#lib/api/client.js';
-  import { appState, startState } from '#lib/state.svelte.js';
+  import { appState, followStream, startState } from '#lib/state.svelte.js';
   import { startLogs } from '#lib/preview/logs.svelte.js';
   import { page } from '$app/state';
   import Sidebar from '#lib/overview/Sidebar.svelte';
@@ -28,16 +28,17 @@
   onMount(() => {
     const stopLogs = startLogs();
     const stopState = startState(createClient());
+    // At launch, when the connection is back and when the app is shown again: is this device still
+    // pushed to?
+    const stopPush = followStream((why) => {
+      if (why === 'attached') void confirmPush();
+    });
     return () => {
+      stopPush();
       stopState();
       stopLogs();
       stopWatching();
     };
-  });
-
-  // At launch and each time the connection is back, once live: is this device still pushed to?
-  $effect(() => {
-    if (appState.connection === 'live') void confirmPush();
   });
 
   // The machine and when it last answered, as this device last heard: a shell from the cache, with
