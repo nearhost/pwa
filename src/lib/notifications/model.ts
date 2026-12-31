@@ -70,7 +70,8 @@ export function isMuted(settings: PushSettings | undefined, n: NotificationRecor
 
 /** h with these read. */
 export function markedRead(h: History, ids: Iterable<string>): History {
-  const read = new Set([...h.read, ...ids]);
+  const news = [...ids].filter((id) => !h.read.has(id));
+  const read = news.length > 0 ? new Set([...h.read, ...news]) : h.read;
   return {
     read,
     items: h.items.map((n) => (!n.read && read.has(n.id) ? { ...n, read: true } : n)),

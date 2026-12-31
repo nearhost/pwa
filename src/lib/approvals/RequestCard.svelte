@@ -1,7 +1,8 @@
 <script lang="ts">
   // The card a request is answered in, as the canvas's Approve: the request's icon, its question
   // as the page's heading, who asked and from where, then what it holds and the answers. The
-  // shared parts inside (fields, notes, answers, what came of it) are styled here.
+  // shared parts inside (fields, notes, answers, what came of it) are styled here. No banner covers
+  // data-asks and data-answers (see Banner.svelte).
   import type { Snippet } from 'svelte';
   import Icon, { type IconName } from '#lib/ui/Icon.svelte';
   import Said from './Said.svelte';
@@ -29,7 +30,7 @@
 </script>
 
 <section class="card" data-request-card aria-labelledby="request-title">
-  <div class="top">
+  <div class="top" data-asks>
     <span class="badge" data-tone={tone}><Icon name={icon} size={22} stroke={2} /></span>
     <div class="what">
       <svelte:element this={`h${level}`} id="request-title" class="title">

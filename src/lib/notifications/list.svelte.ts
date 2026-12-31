@@ -42,6 +42,10 @@ export const notifications = {
     if (status === 'waiting') return Math.max(0, (appState.state?.unread ?? 0) - history.read.size);
     return history.items.filter((n) => !n.read).length;
   },
+  /** The IDs of those known to be read, listed or not: another set only when one joins it. */
+  get read(): ReadonlySet<string> {
+    return history.read;
+  },
   get status(): ListStatus {
     return status;
   },
@@ -75,9 +79,6 @@ const untold = new Set<string>();
 // Every ID that has come, on the stream or in an answer: an envelope with one of them is no news.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing renders it
 const seen = new Set<string>();
-
-/** Whether the one with id is known to be read, listed or not. */
-export const isRead = (id: string): boolean => history.read.has(id);
 
 /**
  * Follows the core's notifications until the returned function is called. onNew is told of each one

@@ -27,10 +27,13 @@ function turn(visibility: DocumentVisibilityState) {
 }
 const leavePage = () => (window as unknown as EventTarget).dispatchEvent(new Event('pagehide'));
 
-async function start() {
+async function start(sent?: (init: RequestInit) => void) {
   const client = createClient({
     fetch: (input, init) => {
-      if (init?.method === 'POST') kept.push(init.keepalive);
+      if (init?.method === 'POST') {
+        kept.push(init.keepalive);
+        sent?.(init);
+      }
       return core.fetch(input, init);
     },
   });
@@ -97,6 +100,17 @@ describe('presence', () => {
     await vi.advanceTimersByTimeAsync(35_000);
     expect(said()).toEqual([true, false]);
     expect(kept).toEqual([undefined, true]);
+  });
+
+  it('takes back a word still on its way before it says that the app is hidden', async () => {
+    let signal: AbortSignal | null | undefined;
+    core.on(path, () => new Promise<Response>(() => {}));
+    await start((init) => (signal ??= init.signal));
+    expect(signal?.aborted).toBe(false);
+    turn('hidden');
+    expect(signal?.aborted).toBe(true);
+    await settle();
+    expect(said()).toEqual([true, false]);
   });
 
   it('ends at pagehide alone too', async () => {

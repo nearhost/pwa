@@ -2,7 +2,7 @@
 // three seconds to say that it showed one, and otherwise pushes it. So one is told of as shown only
 // once it is drawn on a page in view; whenever that is in doubt nothing is said, and the push comes.
 import type { NotificationRecord, State } from '#lib/api/types.js';
-import { apiClient, appState } from '#lib/state.svelte.js';
+import { apiClient, appState, type EnvelopeInfo } from '#lib/state.svelte.js';
 import { markRead, notifications } from './list.svelte.js';
 import { isMuted, sameSubject } from './model.js';
 import { push, pushSettings } from './push.svelte.js';
@@ -27,24 +27,32 @@ interface Entry extends Banner {
   /** When it came, by this device's clock. */
   came: number;
   drawn: boolean;
+  /** Takes it away when it isn't drawn in time. */
+  late?: ReturnType<typeof setTimeout>;
   /** How long it still stays, as of since. */
   left: number;
   since: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
+// The high ones first, then as they came. More than there is room for only when a high one took the
+// place of another, which waits here to come back.
 let entries = $state.raw<Entry[]>([]);
+let room = $state(most);
+// Whether they lie clear of what the page may not have covered; none is shown while not.
+let clear = true;
 let keys = 0;
 // Whether the person is at them, so that none goes.
 let held = false;
 
 // One that is read, here or elsewhere, or replaced in the list is over.
 const current = (e: Entry) => notifications.items.some((n) => n.id === e.n.id && !n.read);
+const placed = () => entries.filter(current).slice(0, room);
 
 export const banners = {
-  /** The high ones first, then as they came. */
+  /** Those the page is to show. */
   get items(): Banner[] {
-    return entries.filter(current);
+    return placed();
   },
 };
 
@@ -53,93 +61,134 @@ export function startBanners(): () => void {
   const onVisibility = () => {
     // The core pushes these at once.
     if (document.visibilityState === 'hidden') keepOnly((e) => e.drawn);
+    time();
   };
   document.addEventListener('visibilitychange', onVisibility);
   return () => {
     document.removeEventListener('visibilitychange', onVisibility);
     keepOnly(() => false);
     held = false;
+    room = most;
+    clear = true;
   };
 }
 
-/** Takes one that has just come (see startNotifications). */
-export function arrived(n: NotificationRecord, { inState }: { inState: boolean }) {
-  keepOnly((e) => current(e) || sameSubject(e.n, n));
-  const at = entries.findIndex((e) => sameSubject(e.n, n));
-  const older = entries[at] as Entry | undefined;
-  if (!isWanted(n, inState)) {
-    if (older) remove(older);
-    return;
-  }
-  const came = Date.now();
-  if (onScreen(n, location.pathname, appState.state)) {
-    if (older) remove(older);
-    whenDrawn(() => void tellShown(n.id, came));
-    return;
-  }
-  const entry: Entry = { key: older?.key ?? ++keys, n, came, drawn: false, left: stays, since: 0 };
-  if (older) {
-    clearTimeout(older.timer);
-    entries = entries.with(at, entry);
-    return;
-  }
-  if (entries.length >= most) {
-    // The oldest that isn't high gives up its place, unless the person is at them. Without a
-    // place this one isn't shown, so the core pushes it.
-    const gives = held ? undefined : entries.find((e) => !isHigh(e));
-    if (!gives) return;
-    remove(gives);
-  }
-  const place = isHigh(entry) ? entries.filter(isHigh).length : entries.length;
-  entries = entries.toSpliced(place, 0, entry);
+/** How many the page has room for, and whether it has a place that is clear for them. */
+export function fit(rooms: number, isClear: boolean) {
+  room = rooms;
+  clear = isClear;
+  time();
 }
 
-const isHigh = (e: Entry) => e.n.priority === 'high';
+/** Takes one that has just come (see startNotifications). */
+export function arrived(n: NotificationRecord, { inState, came }: EnvelopeInfo) {
+  keepOnly((e) => current(e) || sameSubject(e.n, n));
+  const older = entries.find((e) => sameSubject(e.n, n));
+  if (!isWanted(n, inState, came)) {
+    if (older) remove(older);
+    return;
+  }
+  const place = placeOf(n, location.pathname, appState.state);
+  if (place === 'page') {
+    if (older) remove(older);
+    whenDrawn(() => void tellShown(n.id, came));
+  } else if (place === 'list') {
+    // The page may not have its row before the next frame.
+    whenDrawn(() => {
+      if (!isRowInView(requestLink(n))) return raise(n, came);
+      keepOnly((e) => !sameSubject(e.n, n));
+      void tellShown(n.id, came);
+    });
+  } else raise(n, came);
+}
 
-function isWanted(n: NotificationRecord, inState: boolean): boolean {
+function raise(n: NotificationRecord, came: number) {
+  if (!notifications.items.some((i) => i.id === n.id && !i.read)) return;
+  const older = entries.find((e) => sameSubject(e.n, n));
+  // Without a place it isn't shown, so the core pushes it. One that is shown keeps its place, but
+  // for a high one, and from that too while the person is at them.
+  if (!older && placed().length >= room) {
+    if (held || !isHigh(n) || placed().every((e) => isHigh(e.n))) return;
+  }
+  const entry: Entry = { key: older?.key ?? ++keys, n, came, drawn: false, left: stays, since: 0 };
+  entry.late = setTimeout(() => remove(entry), came + coreWaits - Date.now());
+  if (older) stop(older);
+  const all = older ? entries.with(entries.indexOf(older), entry) : [...entries, entry];
+  entries = [...all.filter((e) => isHigh(e.n)), ...all.filter((e) => !isHigh(e.n))];
+  time();
+}
+
+const isHigh = (n: NotificationRecord) => n.priority === 'high';
+
+function isWanted(n: NotificationRecord, inState: boolean, came: number): boolean {
   if (push.state !== 'on' || document.visibilityState !== 'visible') return false;
   if (n.read || n.priority === 'low') return false;
   if (n.reason === 'muted' || isMuted(pushSettings(), n)) return false;
   // Behind a dialog it would be neither seen nor in reach.
   if (document.querySelector('dialog[open]')) return false;
-  // One that waited for a state read after a reset is late: past the core's wait it was pushed.
-  return Date.now() - Date.parse(n.created) <= (inState ? coreWaits : stale);
+  // One that waited for a state read is late: past the core's wait it was pushed. After a reset
+  // it may have waited at the core too.
+  const now = Date.now();
+  if (now - came > coreWaits) return false;
+  return now - Date.parse(n.created) <= (inState ? coreWaits : stale);
+}
+
+/** The address of the request that n is about, if it is about one. */
+function requestLink(n: Pick<NotificationRecord, 'approval' | 'event' | 'link'>) {
+  if (n.approval) return `/approve/${encodeURIComponent(n.approval)}`;
+  // A project's change has no approval.
+  return n.event === 'requests' ? n.link : undefined;
 }
 
 /**
- * Whether the page at path shows the request that n is about: its own page, or the list of all that
- * wait. Only once the state has the request, as before that neither page does.
+ * Where the page at path has the request that n is about: it is the request's own page, or the list
+ * of all that wait, where its row may be out of view. Only once the state has the request, as before
+ * that neither page does.
  */
-export function onScreen(
+export function placeOf(
   n: Pick<NotificationRecord, 'approval' | 'event' | 'link'>,
   path: string,
   state: State | undefined,
-): boolean {
-  const isAt = (own: string) => path === '/waiting' || path === own;
-  if (n.approval) {
-    return (
-      isAt(`/approve/${encodeURIComponent(n.approval)}`) &&
-      !!state?.approvals?.some((a) => a.id === n.approval)
-    );
-  }
-  // A project's change has no approval: the project says that it waits.
-  if (n.event !== 'requests' || !n.link || !isAt(n.link)) return false;
-  return Object.entries(state?.projects ?? {}).some(
-    ([name, project]) => project.Pending && n.link === `/change/${encodeURIComponent(name)}`,
+): 'page' | 'list' | undefined {
+  const own = requestLink(n);
+  if (!own || (path !== own && path !== '/waiting')) return undefined;
+  const waits = n.approval
+    ? state?.approvals?.some((a) => a.id === n.approval)
+    : // The project says that its change waits.
+      Object.entries(state?.projects ?? {}).some(
+        ([name, project]) => project.Pending && own === `/change/${encodeURIComponent(name)}`,
+      );
+  if (!waits) return undefined;
+  return path === own ? 'page' : 'list';
+}
+
+/** Whether the row that leads to link is whole on the screen, with nothing of the app over it. */
+function isRowInView(link: string | undefined): boolean {
+  const row = [...document.querySelectorAll('main a')].find((a) => a.getAttribute('href') === link);
+  if (!row) return false;
+  const { top, bottom, left, right } = row.getBoundingClientRect();
+  // Out of the screen there is nothing at a point.
+  return [top + 2, bottom - 2].every((y) =>
+    [left + 20, (left + right) / 2, right - 20].every((x) =>
+      row.contains(document.elementFromPoint(x, y)),
+    ),
   );
 }
 
 /** The banner of the one with id is on the page: with the next frame it is shown. */
 export function drawn(id: string) {
-  const entry = entries.find((e) => e.n.id === id);
-  if (!entry || entry.drawn) return;
-  // The page had no room for it, or was frozen: it was pushed meanwhile.
+  const entry = placed().find((e) => e.n.id === id);
+  if (!entry || !clear) return;
+  // Back in its place.
+  if (entry.drawn) return time();
+  // The page was frozen: it was pushed meanwhile.
   if (Date.now() - entry.came > coreWaits) return remove(entry);
   whenDrawn(() => {
-    if (entry.drawn || !entries.includes(entry)) return;
+    if (entry.drawn || !clear || !placed().includes(entry)) return;
     entry.drawn = true;
+    clearTimeout(entry.late);
     void tellShown(id, entry.came);
-    count(entry);
+    time();
   });
 }
 
@@ -162,22 +211,27 @@ async function tellShown(id: string, came: number): Promise<void> {
 
 /** Has the time of all stand still while the person is at them. */
 export function hold(on: boolean) {
-  if (on === held) return;
   held = on;
+  time();
+}
+
+// Has the time run of those in view, but for the high ones, and stand still of the others: while
+// the app is hidden, and of one that gave its place to a high one.
+function time() {
+  const isStill = held || !clear || document.visibilityState !== 'visible';
+  const seen = isStill ? [] : placed();
   for (const e of entries) {
-    if (!on) count(e);
-    else if (e.timer) {
+    const runs = e.drawn && !isHigh(e.n) && seen.includes(e);
+    if (runs === !!e.timer) continue;
+    if (runs) {
+      e.since = Date.now();
+      e.timer = setTimeout(() => remove(e), e.left);
+    } else {
       clearTimeout(e.timer);
       e.timer = undefined;
       e.left -= Date.now() - e.since;
     }
   }
-}
-
-function count(e: Entry) {
-  if (held || !e.drawn || e.timer || isHigh(e)) return;
-  e.since = Date.now();
-  e.timer = setTimeout(() => remove(e), e.left);
 }
 
 /** Closes the banner of the one with id, which stays unread. */
@@ -193,9 +247,19 @@ export function opened(id: string) {
 
 /** Closes those whose request the person has come to: it is on the screen now. */
 export function dropOnScreen(path: string, state: State | undefined) {
-  for (const e of entries.filter((e) => onScreen(e.n, path, state))) {
-    if (!e.drawn) whenDrawn(() => void tellShown(e.n.id, e.came));
+  const come = (e: Entry) => {
+    if (!entries.includes(e)) return;
+    if (!e.drawn) void tellShown(e.n.id, e.came);
     remove(e);
+  };
+  for (const e of entries) {
+    const place = placeOf(e.n, path, state);
+    // The list may scroll as it opens, so its rows are looked for in the next frame.
+    if (place === 'list') whenDrawn(() => isRowInView(requestLink(e.n)) && come(e));
+    else if (place === 'page') {
+      if (!e.drawn) whenDrawn(() => void tellShown(e.n.id, e.came));
+      remove(e);
+    }
   }
 }
 
@@ -209,6 +273,11 @@ const remove = (entry: Entry) => keepOnly((e) => e !== entry);
 function keepOnly(keep: (e: Entry) => boolean) {
   const kept = entries.filter(keep);
   if (kept.length === entries.length) return;
-  for (const e of entries) if (!kept.includes(e)) clearTimeout(e.timer);
+  for (const e of entries) if (!kept.includes(e)) stop(e);
   entries = kept;
+}
+
+function stop(e: Entry) {
+  clearTimeout(e.late);
+  clearTimeout(e.timer);
 }

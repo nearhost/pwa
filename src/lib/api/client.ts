@@ -137,10 +137,10 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
     path: string,
     body: unknown,
     csrf: string,
-    { keepalive }: Partial<SendOptions> = {},
+    options?: SendOptions,
   ) {
     return request(method, path, {
-      keepalive,
+      ...options,
       headers: { 'X-Nearhost-CSRF': csrf, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });

@@ -222,3 +222,12 @@ describe('whenLabel', () => {
 
   it('is empty for no time', () => expect(whenLabel('', now)).toBe(''));
 });
+
+describe('the set of read IDs', () => {
+  it('is another one only when an ID joins it', () => {
+    const one = markedRead(emptyHistory, ['a']);
+    expect(markedRead(one, ['a']).read).toBe(one.read);
+    expect(applied(one, envelope(1, { kind: 'read', ids: ['a'] })).read).toBe(one.read);
+    expect([...markedRead(one, ['b']).read]).toEqual(['a', 'b']);
+  });
+});

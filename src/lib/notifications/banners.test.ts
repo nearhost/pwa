@@ -9,9 +9,11 @@ import {
   dismiss,
   drawn,
   dropAnswered,
+  dropOnScreen,
+  fit,
   hold,
-  onScreen,
   opened,
+  placeOf,
   startBanners,
 } from './banners.svelte.js';
 import { forgetNotifications, markRead, startNotifications } from './list.svelte.js';
@@ -20,7 +22,14 @@ import { push } from './push.svelte.js';
 const path = 'GET /api/v1/notifications';
 let core: ReturnType<typeof fakeFetch>;
 let stops: (() => void)[] = [];
-let page: EventTarget & { visibilityState: DocumentVisibilityState; querySelector: () => unknown };
+let page: EventTarget & {
+  visibilityState: DocumentVisibilityState;
+  querySelector: () => unknown;
+  querySelectorAll: () => unknown[];
+  elementFromPoint: (x: number, y: number) => unknown;
+};
+/** The rows of the list of all that wait: where each one is on a screen that shows 65 to 600. */
+let rows: Record<string, number>;
 let seq: number;
 
 const record = (id: string, over: Partial<NotificationRecord> = {}): NotificationRecord => ({
@@ -67,10 +76,11 @@ async function show(...all: NotificationRecord[]) {
   }
 }
 
-function hide() {
-  page.visibilityState = 'hidden';
+function turn(visibility: DocumentVisibilityState) {
+  page.visibilityState = visibility;
   page.dispatchEvent(new Event('visibilitychange'));
 }
+const hide = () => turn('hidden');
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -79,7 +89,19 @@ beforeEach(async () => {
   page = Object.assign(new EventTarget(), {
     visibilityState: 'visible' as const,
     querySelector: () => null,
+    querySelectorAll: () =>
+      Object.entries(rows).map(([href, top]) => ({
+        href,
+        getAttribute: () => href,
+        contains: (other: { href: string } | null) => other?.href === href,
+        getBoundingClientRect: () => ({ top, bottom: top + 80, left: 20, right: 370, height: 80 }),
+      })),
+    elementFromPoint: (_x: number, y: number) => {
+      const at = Object.entries(rows).find(([, top]) => y >= top && y < top + 80);
+      return y < 65 || y >= 600 || !at ? null : { href: at[0] };
+    },
   });
+  rows = {};
   vi.stubGlobal('document', page);
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('location', { pathname: '/' });
@@ -206,6 +228,19 @@ describe('a banner', () => {
     expect(ids()).toEqual(['new']);
   });
 
+  it('that waited here past the core’s three seconds is not raised, whatever the clocks say', async () => {
+    let answer!: (r: Response) => void;
+    core.on('GET /api/v1/state', () => new Promise<Response>((r) => (answer = r)));
+    FakeEventSource.last.send(envelope(++seq, { kind: 'config' }));
+    await settle();
+    // The core's clock is ahead.
+    come(record('a', { created: new Date(Date.now() + 60_000).toISOString() }));
+    await vi.advanceTimersByTimeAsync(3_100);
+    answer(json(state(seq)));
+    await settle();
+    expect(ids()).toEqual([]);
+  });
+
   it('goes when it is read on another device, or here', async () => {
     await show(record('a', { priority: 'high' }), record('b', { priority: 'high' }));
     FakeEventSource.last.send(envelope(++seq, { kind: 'read', ids: ['a'] }));
@@ -256,22 +291,86 @@ describe('how long one stays', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(ids()).toEqual([]);
   });
+
+  it('stands still while the app is hidden, as on a locked phone', async () => {
+    await show(record('a'));
+    hide();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ids()).toEqual(['a']);
+    turn('visible');
+    await vi.advanceTimersByTimeAsync(7_900);
+    expect(ids()).toEqual(['a']);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ids()).toEqual([]);
+  });
 });
 
 describe('several', () => {
+  /** What the page does as a banner comes back into view. */
+  const back = async () => {
+    for (const b of banners.items) drawn(b.n.id);
+    await frame();
+  };
+
   const high = { priority: 'high' } as const;
 
-  it('are three at most: a normal one gives up its place, a high one never', async () => {
+  it('are three at most: a normal one that is shown keeps its place from another', async () => {
     await show(record('n1'), record('h1', high), record('n2'));
     expect(ids()).toEqual(['h1', 'n1', 'n2']);
+    // No place, so no /shown: the core pushes it.
     await show(record('n3'));
-    expect(ids()).toEqual(['h1', 'n2', 'n3']);
-    await show(record('h2', high), record('h3', high));
+    expect(ids()).toEqual(['h1', 'n1', 'n2']);
+    expect(shown()).toEqual(['n1', 'h1', 'n2']);
+  });
+
+  it('give way to a high one, and come back with the time they had left', async () => {
+    await show(record('n1'), record('n2'), record('n3'));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await show(record('h1', high));
+    expect(ids()).toEqual(['h1', 'n1', 'n2']);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(ids()).toEqual(['h1', 'n3']);
+    dismiss('h1');
+    await back();
+    expect(ids()).toEqual(['n3']);
+    // Five of its eight seconds are left. The core is not told a second time.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(ids()).toEqual(['n3']);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual(['n1', 'n2', 'n3', 'h1']);
+  });
+
+  it('never have a high one make way', async () => {
+    await show(record('h1', high), record('h2', high), record('h3', high));
+    await show(record('n'), record('h4', high));
     expect(ids()).toEqual(['h1', 'h2', 'h3']);
-    // No place, so no /shown for these: the core pushes them.
-    await show(record('n4'), record('h4', high));
-    expect(ids()).toEqual(['h1', 'h2', 'h3']);
-    expect(shown()).toEqual(['n1', 'h1', 'n2', 'n3', 'h2', 'h3']);
+    expect(shown()).toEqual(['h1', 'h2', 'h3']);
+  });
+
+  it('are only as many as the page has room for', async () => {
+    fit(1, true);
+    await show(record('n1'), record('n2'));
+    expect(ids()).toEqual(['n1']);
+    await show(record('h', high));
+    expect(ids()).toEqual(['h']);
+    await vi.advanceTimersByTimeAsync(60_000);
+    dismiss('h');
+    expect(ids()).toEqual(['n1']);
+    expect(shown()).toEqual(['n1', 'h']);
+  });
+
+  it('are not shown while the page has no place for them', async () => {
+    await show(record('n'));
+    fit(1, false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ids()).toEqual(['n']);
+    dismiss('n');
+    await show(record('h', high));
+    expect(shown()).toEqual(['n']);
+    await vi.advanceTimersByTimeAsync(3_000);
+    // The core has pushed it.
+    expect(ids()).toEqual([]);
   });
 
   it('leave the ones being read where they are', async () => {
@@ -285,8 +384,9 @@ describe('several', () => {
     await show(record('a1', { key: 'a', ...high }), record('b', high));
     const { key } = banners.items[0];
     await show(record('a2', { key: 'a' }));
-    expect(ids()).toEqual(['a2', 'b']);
-    expect(banners.items[0].key).toBe(key);
+    // After the high ones, as it isn't one.
+    expect(ids()).toEqual(['b', 'a2']);
+    expect(banners.items[1].key).toBe(key);
     expect(shown()).toEqual(['a1', 'b', 'a2']);
     await vi.advanceTimersByTimeAsync(8_000);
     expect(ids()).toEqual(['b']);
@@ -320,8 +420,43 @@ describe('a request on the screen', () => {
     expect(ids()).toEqual(['request:r2']);
   });
 
+  it('in the list of all is told of as shown when its row is in view', async () => {
+    vi.stubGlobal('location', { pathname: '/waiting' });
+    rows = { '/approve/r1': 200 };
+    await asks('r1');
+    await show(request('r1'));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual(['request:r1']);
+  });
+
+  it.each([
+    ['below the fold', 580],
+    ['under the header', 30],
+    ['not there', undefined],
+  ])('in the list of all has a banner when its row is %s', async (_, top) => {
+    vi.stubGlobal('location', { pathname: '/waiting' });
+    if (top !== undefined) rows = { '/approve/r1': top };
+    await asks('r1');
+    come(request('r1'));
+    await frame();
+    expect(ids()).toEqual(['request:r1']);
+    expect(shown()).toEqual([]);
+    drawn('request:r1');
+    await frame();
+    expect(shown()).toEqual(['request:r1']);
+    // As the page of the list opens, or the list changes.
+    dropOnScreen('/waiting', waiting('r1'));
+    await frame();
+    expect(ids()).toEqual(['request:r1']);
+    rows = { '/approve/r1': 300 };
+    dropOnScreen('/waiting', waiting('r1'));
+    await frame();
+    expect(ids()).toEqual([]);
+  });
+
   it('is not told of when the app is hidden before the next frame', async () => {
     vi.stubGlobal('location', { pathname: '/waiting' });
+    rows = { '/approve/r1': 200 };
     await asks('r1');
     come(request('r1'));
     hide();
@@ -331,22 +466,22 @@ describe('a request on the screen', () => {
 
   it('is its own page or the list of all, once the state has it', () => {
     const n = request('r1');
-    expect(onScreen(n, '/approve/r1', waiting('r1'))).toBe(true);
-    expect(onScreen(n, '/waiting', waiting('r1'))).toBe(true);
-    expect(onScreen(n, '/approve/r2', waiting('r1'))).toBe(false);
-    expect(onScreen(n, '/', waiting('r1'))).toBe(false);
-    expect(onScreen(n, '/waiting', state(5))).toBe(false);
-    expect(onScreen(n, '/waiting', undefined)).toBe(false);
-    expect(onScreen(record('a'), '/waiting', waiting('r1'))).toBe(false);
+    expect(placeOf(n, '/approve/r1', waiting('r1'))).toBe('page');
+    expect(placeOf(n, '/waiting', waiting('r1'))).toBe('list');
+    expect(placeOf(n, '/approve/r2', waiting('r1'))).toBeUndefined();
+    expect(placeOf(n, '/', waiting('r1'))).toBeUndefined();
+    expect(placeOf(n, '/waiting', state(5))).toBeUndefined();
+    expect(placeOf(n, '/waiting', undefined)).toBeUndefined();
+    expect(placeOf(record('a'), '/waiting', waiting('r1'))).toBeUndefined();
   });
 
   it('is a project’s change too', () => {
     const n = record('c', { event: 'requests', link: '/change/shop' });
     const pending = state(5, { projects: { shop: { Pending: {} } } } as unknown as Partial<State>);
-    expect(onScreen(n, '/change/shop', pending)).toBe(true);
-    expect(onScreen(n, '/waiting', pending)).toBe(true);
-    expect(onScreen(n, '/change/blog', pending)).toBe(false);
-    expect(onScreen(n, '/change/shop', state(5))).toBe(false);
+    expect(placeOf(n, '/change/shop', pending)).toBe('page');
+    expect(placeOf(n, '/waiting', pending)).toBe('list');
+    expect(placeOf(n, '/change/blog', pending)).toBeUndefined();
+    expect(placeOf(n, '/change/shop', state(5))).toBeUndefined();
   });
 
   it('takes its banner away once it is answered', async () => {

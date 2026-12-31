@@ -8,7 +8,7 @@ import {
   watchLeaving,
   type FakePushOptions,
 } from './fake-push.js';
-import { canvas, notification } from './fixtures.js';
+import { canvas, notification, project, requests } from './fixtures.js';
 
 const enable = (page: Page) => page.getByRole('button', { name: 'Enable notifications' });
 // The whole offer: its button has another name while it is turning them on.
@@ -1021,15 +1021,17 @@ const pass = {
     Expires: new Date(Date.now() + 600_000).toISOString(),
   },
 } as never;
-const asks = now('request:r1', {
-  ...high,
-  title: 'claude wants to open port 5432',
-  app: undefined,
-  source: { kind: 'nearhost', name: 'leto' },
-  event: 'requests',
-  approval: 'r1',
-  link: '/approve/r1',
-});
+// Made when it comes: one that is a minute old is too late for a banner.
+const asks = () =>
+  now('request:r1', {
+    ...high,
+    title: 'claude wants to open port 5432',
+    app: undefined,
+    source: { kind: 'nearhost', name: 'leto' },
+    event: 'requests',
+    approval: 'r1',
+    link: '/approve/r1',
+  });
 
 /** The app open at path on a device that takes pushes. */
 async function openAt(
@@ -1207,6 +1209,25 @@ test.describe('while the app is open', () => {
     await expect(banner(page)).toHaveCount(1);
   });
 
+  test('leaves for Safari from Open, and marks it read', async ({ page, browserName }) => {
+    const { api, come } = await openAt(page, '/', {}, { browser: 'ios-app' });
+    // The browser itself follows the link, though the click takes it away; it can't open Safari here.
+    const left: string[] = [];
+    page.on('request', (r) => {
+      if (r.isNavigationRequest()) left.push(r.url());
+    });
+    await page.route(signIn, (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+    await come(now('aws', { ...high, link: signIn }));
+    const open = page.getByRole('link', { name: 'Open Title aws' });
+    await expect(open).toHaveAttribute('href', inSafari);
+    // WebKit doesn't tell of a scheme it can't open: there the link goes to the address as it is.
+    const to = browserName === 'webkit' ? signIn : inSafari;
+    await open.evaluate((a, href) => a.setAttribute('href', href), to);
+    await open.click();
+    await expect.poll(() => left).toEqual([to]);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['aws'] }]);
+  });
+
   test('opens a link outside the app in a new tab where that leaves it', async ({ page }) => {
     const { come } = await openAt(page, '/');
     await come(now('aws', { link: signIn }));
@@ -1218,11 +1239,120 @@ test.describe('while the app is open', () => {
   for (const path of ['/approve/r1', '/waiting']) {
     test(`shows no banner for a request on the screen, at ${path}`, async ({ page }) => {
       const { api, come } = await openAt(page, path, { state: { ...canvas, approvals: [pass] } });
-      await come(asks);
+      await come(asks());
       await expect.poll(() => shownOf(api)).toEqual(['request:r1']);
       await expect(banner(page)).toHaveCount(0);
     });
   }
+
+  test('shows one for a request whose row is out of view in a long list', async ({ page }) => {
+    const all = Array.from({ length: 14 }, (_, i) => ({
+      id: `r${i + 1}`,
+      pass: { ...(pass as { pass: object }).pass, ID: `r${i + 1}` },
+    })) as never[];
+    const { api, come } = await openAt(page, '/waiting', { state: { ...canvas, approvals: all } });
+    const about = (id: string) => ({
+      ...asks(),
+      id: `request:${id}`,
+      approval: id,
+      link: `/approve/${id}`,
+    });
+    await expect(page.locator('main a[href="/approve/r14"]')).not.toBeInViewport();
+    await come(about('r14'));
+    await expect(banner(page, 'request:r14')).toBeVisible();
+    await expect.poll(() => shownOf(api)).toEqual(['request:r14']);
+    await come(about('r1'));
+    await expect.poll(() => shownOf(api)).toEqual(['request:r14', 'request:r1']);
+    await expect(banner(page)).toHaveCount(1);
+  });
+
+  test('closed with the mouse, leaves the next one its time', async ({ page }) => {
+    await page.clock.install();
+    const { api, come } = await openAt(page, '/');
+    await come(now('a', high), now('b'));
+    await expect.poll(() => shownOf(api)).toHaveLength(2);
+    await page.getByRole('button', { name: 'Close Title a' }).click();
+    await expect(banner(page)).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Close Title b' })).not.toBeFocused();
+    await page.mouse.move(5, 700);
+    await page.clock.runFor(9_000);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('shows as many as fit below the bars above the page', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    const { api, come } = await openAt(page, '/');
+    // Stands in for the bars that say a new version is ready, or that notifications stopped.
+    await page.addStyleTag({
+      content: '[data-shell] > header { margin-bottom: 260px } main { min-height: 2000px }',
+    });
+    await come(now('a', high));
+    await expect.poll(() => shownOf(api)).toEqual(['a']);
+    await come(now('b', high), now('c', high));
+    await settled(page);
+    await expect(banner(page)).toHaveCount(1);
+    expect(shownOf(api)).toEqual(['a']);
+    await page.evaluate(() => scrollTo(0, 400));
+    await come(now('d', high));
+    await expect(banner(page)).toHaveCount(2);
+  });
+
+  test('makes way when what is asked grows, and gives up where it has no place', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { api, come } = await openAt(page, '/approve/r1', {
+      state: { ...canvas, approvals: [pass] },
+    });
+    await expect(page.locator('[data-answers]')).toBeVisible();
+    // The answers above the bottom place, whatever the request holds.
+    const answersAt = (top: number) =>
+      page.evaluate((to) => {
+        const answers = document.querySelector<HTMLElement>('[data-answers]')!;
+        answers.style.marginTop = '0';
+        answers.style.marginTop = `${to - answers.getBoundingClientRect().top}px`;
+      }, top);
+    await answersAt(400);
+    await come(now('a', high));
+    await expect.poll(() => shownOf(api)).toEqual(['a']);
+    expect((await banner(page, 'a').boundingBox())!.y).toBeGreaterThan(600);
+    // Nothing the state says: the page alone.
+    await answersAt(690);
+    await expect(banner(page, 'a')).toBeHidden();
+    await expect(page.locator('[data-banner]')).toHaveCount(1);
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Close Title a' })).toHaveCount(0);
+    await answersAt(400);
+    await expect(banner(page, 'a')).toBeVisible();
+    await page.getByRole('button', { name: 'Close Title a' }).click();
+    await answersAt(690);
+    await come(now('b', high));
+    // The core's three seconds.
+    await expect(page.locator('[data-banner]')).toHaveCount(1);
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+    expect(shownOf(api)).toEqual(['a']);
+  });
+
+  test('says where Open leads on a phone on its side, however long the sender’s name', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    const { come } = await openAt(page, '/');
+    const from = { kind: 'machine', name: `mini-${'x'.repeat(60)}` } as const;
+    await come(now('aws', { ...high, source: from, link: signIn }));
+    const host = banner(page, 'aws').getByText('device.sso.example.com');
+    await expect(host).toBeVisible();
+    const whole = await banner(page, 'aws')
+      .locator('.host')
+      .evaluate((e) => {
+        const text = e.firstElementChild!.getBoundingClientRect();
+        return text.width <= e.getBoundingClientRect().width;
+      });
+    expect(whole).toBe(true);
+    const box = (await host.boundingBox())!;
+    const open = (await page.getByRole('link', { name: 'Open Title aws' }).boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(open.x);
+  });
 
   test('takes a request’s banner away as its page opens, or as it is answered', async ({
     page,
@@ -1230,7 +1360,7 @@ test.describe('while the app is open', () => {
     const { api, come, next } = await openAt(page, '/', {
       state: { ...canvas, approvals: [pass] },
     });
-    await come(asks);
+    await come(asks());
     await expect(banner(page)).toHaveCount(1);
     await page.locator('main a[href="/approve/r1"]').click();
     await expect(page).toHaveURL(/\/approve\/r1$/);
@@ -1238,7 +1368,7 @@ test.describe('while the app is open', () => {
     await page.goBack();
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await expect(banner(page)).toHaveCount(0);
-    await come({ ...asks, id: 'request:again' });
+    await come({ ...asks(), id: 'request:again' });
     await expect(banner(page)).toHaveCount(1);
     api.state.approvals = [];
     await api.send(envelope(next(), { kind: 'ended', id: 'r1' }));
@@ -1280,7 +1410,22 @@ test.describe('while the app is open', () => {
     await api.send(envelope(next(), { kind: 'ended', id: 'r1' }));
     await expect.poll(() => push.delivered()).toEqual(['b']);
   });
+
+  test('closes a delivered one that is read and no longer in the list', async ({ page }) => {
+    const { push, api, next } = await openAt(page, '/');
+    await push.deliver({ id: 'gone' });
+    await api.send(envelope(next(), { kind: 'read', ids: ['gone'] }));
+    await expect.poll(() => push.delivered()).toEqual([]);
+  });
 });
+
+const withChange = {
+  ...canvas,
+  projects: {
+    ...canvas.projects,
+    storefront: project('running', { Pending: requests.change }),
+  },
+};
 
 const wordy = (id: string) =>
   now(id, {
@@ -1335,34 +1480,47 @@ for (const [name, viewport] of [
         await clear(page);
       });
 
-      test('they never lie on a request’s answers', async ({ page }, info) => {
-        const { come } = await openAt(page, '/approve/r1', {
-          state: { ...canvas, approvals: [pass] },
+      for (const path of ['/approve/r1', '/change/storefront']) {
+        test(`they lie on neither the question nor the answers at ${path}`, async ({
+          page,
+        }, info) => {
+          const { api, come } = await openAt(page, path, {
+            state: { ...withChange, approvals: [pass] },
+          });
+          const kept = page.locator('[data-asks], [data-answers]');
+          await expect(page.locator('[data-answers]')).toBeVisible();
+          await come(wordy('first'));
+          await page.waitForTimeout(250);
+          const isUp = await banner(page).isVisible();
+          expect(shownOf(api)).toEqual(isUp ? ['first'] : []);
+          await page.screenshot({ path: info.outputPath('as-it-opens.png') });
+          // Room to scroll, so that all of the request passes both places.
+          await page.addStyleTag({ content: 'main { padding-block: 1200px !important }' });
+          await come(wordy('a'));
+          const height = await page.evaluate(() => document.documentElement.scrollHeight);
+          const places = new Set<number>();
+          for (let y = 0; y <= height - viewport.height; y += 45) {
+            await page.evaluate((to) => scrollTo(0, to), y);
+            await page.evaluate(
+              () => new Promise((r) => requestAnimationFrame(() => setTimeout(r))),
+            );
+            if (!(await banner(page).isVisible())) continue;
+            const own = await clear(page);
+            for (const one of await kept.all()) {
+              const its = (await one.boundingBox())!;
+              expect(
+                own.y + own.height <= its.y ||
+                  its.y + its.height <= own.y ||
+                  own.x + own.width <= its.x ||
+                  its.x + its.width <= own.x,
+                `clear of ${await one.textContent()}, scrolled to ${y}`,
+              ).toBe(true);
+            }
+            places.add(Math.round(own.y));
+          }
+          expect(places.size).toBeGreaterThan(1);
         });
-        await expect(page.locator('[data-answers]')).toBeVisible();
-        // Room to scroll, so that the answers pass both places.
-        await page.addStyleTag({ content: 'main { padding-block: 1200px !important }' });
-        await come(wordy('a'), wordy('b'));
-        await expect(banner(page)).toHaveCount(1);
-        const height = await page.evaluate(() => document.documentElement.scrollHeight);
-        const places = new Set<number>();
-        for (let y = 0; y <= height - viewport.height; y += 45) {
-          await page.evaluate((to) => scrollTo(0, to), y);
-          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
-          const own = await clear(page);
-          const answers = (await page.locator('[data-answers]').boundingBox())!;
-          expect(
-            own.y + own.height <= answers.y ||
-              answers.y + answers.height <= own.y ||
-              own.x + own.width <= answers.x ||
-              answers.x + answers.width <= own.x,
-            `clear of the answers, scrolled to ${y}`,
-          ).toBe(true);
-          places.add(Math.round(own.y));
-          if (places.size === 2) await page.screenshot({ path: info.outputPath('answers.png') });
-        }
-        expect(places.size).toBeGreaterThan(1);
-      });
+      }
     });
   }
 }

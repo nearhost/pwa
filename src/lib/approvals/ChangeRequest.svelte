@@ -55,7 +55,7 @@
 </script>
 
 <div class="change">
-  <h1>Change to <bdi>{name}</bdi></h1>
+  <h1 data-asks>Change to <bdi>{name}</bdi></h1>
   {#if answering.done}
     <RequestCard
       icon="check"

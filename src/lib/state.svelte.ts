@@ -26,6 +26,8 @@ export const appState: AppState = $state({ connection: 'connecting' });
 export interface EnvelopeInfo {
   /** The state already included it when it came, so it changed nothing there. */
   inState: boolean;
+  /** When it came, in this device's time: before now when it waited for the state to be read. */
+  came: number;
 }
 
 type Follower = (envelope: Envelope, info: EnvelopeInfo) => void;

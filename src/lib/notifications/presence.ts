@@ -1,6 +1,7 @@
 // Tells the core whether the app is open and in view on this device, so that it gives the app a
 // notification to show before it pushes it. The core believes that for 45 seconds, which covers a
 // phone that freezes the page without a word. Only a device that is pushed to says it.
+import type { SendOptions } from '#lib/api/types.js';
 import { apiClient, appState, followStream } from '#lib/state.svelte.js';
 import { push } from './push.svelte.js';
 
@@ -10,6 +11,9 @@ export const presenceEvery = 30_000;
 let timer: ReturnType<typeof setTimeout> | undefined;
 // Whether the core was told that it is in view, and not since that it isn't.
 let told = false;
+// Ends the last word that the app is in view, if it is still on its way: it could reach the core
+// after the word that it isn't.
+let saying: AbortController | undefined;
 
 /** Says it as the stream attaches and while the app stays in view, until the returned function is called. */
 export function startPresence(): () => void {
@@ -47,7 +51,8 @@ export function sayPresence() {
   // The next stream to attach says it.
   if (appState.connection !== 'live') return;
   told = true;
-  void tell(true);
+  saying = new AbortController();
+  void tell(true, { signal: saying.signal });
   timer = setTimeout(sayPresence, presenceEvery);
 }
 
@@ -55,13 +60,13 @@ function gone() {
   clearTimeout(timer);
   if (!told) return;
   told = false;
-  void tell(false);
+  saying?.abort();
+  // The page may be gone before the answer.
+  void tell(false, { keepalive: true });
 }
 
-async function tell(visible: boolean): Promise<void> {
+async function tell(visible: boolean, options: SendOptions): Promise<void> {
   try {
-    // The page may be gone before the answer.
-    const options = visible ? undefined : { keepalive: true };
     await apiClient().send('POST', '/v1/notifications/presence', { visible }, options);
   } catch {
     // Not told, the core pushes, which is right for an app it can't hear.

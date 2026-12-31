@@ -1,16 +1,25 @@
 <script lang="ts">
   // The notifications that come while the app is open, over the page: below the header on the right,
-  // or across a phone. They take no focus and move nothing on the page. Where they would lie on a
-  // request's answers they go to the bottom instead, above the sections; there is one at a time on
-  // the pages with answers, so that one of the two places is always clear. The live region is always
-  // there, so a screen reader hears each one as it comes. The title and text are a sender's: text
-  // only.
-  import { tick, untrack } from 'svelte';
+  // or across a phone; or at the bottom, above the sections. They take no focus and move nothing on
+  // the page. Where a request is answered there is one at a time, and it covers neither what is
+  // asked nor the answers: it is shown only where it lies clear of both, and otherwise not at all,
+  // so that the core pushes it. The live region is always there, so a screen reader hears each one
+  // as it comes. The title and text are a sender's: text only.
+  import { flushSync, tick } from 'svelte';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
   import Icon from '#lib/ui/Icon.svelte';
-  import { banners, dismiss, drawn, dropOnScreen, hold, most, opened } from './banners.svelte.js';
+  import {
+    banners,
+    dismiss,
+    drawn,
+    dropOnScreen,
+    fit,
+    hold,
+    most,
+    opened,
+  } from './banners.svelte.js';
   import { isAppPath, linkHost, wayOut } from './links.js';
   import { sourceLabel } from './payload.js';
   import { opens } from './push.svelte.js';
@@ -20,31 +29,38 @@
   const answersHere = $derived(
     page.route.id === '/approve/[id]' || page.route.id === '/change/[name]',
   );
-  // The header, the sections and the installed app's insets take up to 261px, and each banner 126.
-  let height = $state(0);
-  const room = $derived(
-    answersHere ? 1 : Math.min(most, Math.max(1, Math.floor((height - 261) / 126))),
-  );
-  const items = $derived(banners.items.slice(0, room));
+  const items = $derived(banners.items);
+  const isUp = $derived(items.length > 0);
 
   $effect(() => dropOnScreen(page.url.pathname, appState.state));
 
-  // After the page has them.
-  $effect(() => {
-    for (const { n } of items) untrack(() => drawn(n.id));
-  });
-
   // ---- where they are
 
+  let height = $state(0);
+  let anchor = $state<HTMLElement>();
   let stack = $state<HTMLElement>();
   let low = $state(false);
+  let hasPlace = $state(true);
+  let placedAt = '';
+
+  // The bars above may push the place down, and the sections and the inset end it. With 126px for
+  // each, and some of the page left in view.
+  function rooms(): number {
+    if (answersHere || !anchor) return 1;
+    const tabs = document.querySelector('[data-shell] > nav')?.getBoundingClientRect();
+    const end = tabs?.height ? tabs.top : innerHeight;
+    const all = end - anchor.getBoundingClientRect().top - 8 - 40;
+    return Math.min(most, Math.max(1, Math.floor(all / 126)));
+  }
 
   function covers(): boolean {
     if (!stack) return false;
     const own = stack.getBoundingClientRect();
-    const answers = document.querySelectorAll('[data-answers], [data-setup-header] button');
-    return [...answers].some((answer) => {
-      const its = answer.getBoundingClientRect();
+    const kept = document.querySelectorAll(
+      '[data-asks], [data-answers], [data-setup-header] button',
+    );
+    return [...kept].some((one) => {
+      const its = one.getBoundingClientRect();
       return (
         its.height > 0 &&
         its.top < own.bottom + 8 &&
@@ -55,23 +71,60 @@
     });
   }
 
-  async function place() {
-    if (!covers()) return;
-    low = !low;
-    await tick();
-    // No better there.
-    if (covers()) low = !low;
+  // Called before a frame is painted, so that nobody sees one move or lie on what is kept clear.
+  function place() {
+    if (!isUp) return;
+    watch();
+    fit(rooms(), hasPlace);
+    flushSync();
+    const first = low;
+    const isClear = [first, !first].some((at) => {
+      low = at;
+      flushSync();
+      return !covers();
+    });
+    if (!isClear) low = first;
+    // Elsewhere it may stay on a button, which scrolls out from under it.
+    hasPlace = isClear || !answersHere;
+    if (!hasPlace) {
+      if (stack?.contains(document.activeElement)) before?.focus({ preventScroll: true });
+      hovered = focused = false;
+    }
+    flushSync();
+    fit(rooms(), hasPlace);
+    for (const { n } of items) drawn(n.id);
   }
 
-  // Before the next frame, so that nobody sees it move.
+  // Once the page has them, and as the page changes under them.
   $effect(() => {
-    if (items.length === 0) {
-      low = false;
-      return;
-    }
-    void [page.url.pathname, appState.state, height];
-    const frame = requestAnimationFrame(() => void place());
+    void [appState.state, height];
+    const path = page.url.pathname;
+    // A new one starts at the top, and where a request is answered at the bottom.
+    if (!isUp || path !== placedAt) low = answersHere;
+    if (!isUp) hasPlace = true;
+    placedAt = path;
+    if (items.length === 0) return;
+    const frame = requestAnimationFrame(place);
     return () => cancelAnimationFrame(frame);
+  });
+
+  // The page's content may change its height by itself, as when an answer fails.
+  let sizes: ResizeObserver | undefined;
+  let watched: Element[] = [];
+  function watch() {
+    for (const one of document.querySelectorAll('main, [data-request-card]')) {
+      if (watched.includes(one)) continue;
+      watched.push(one);
+      sizes?.observe(one);
+    }
+  }
+  $effect(() => {
+    if (!isUp) return;
+    sizes = new ResizeObserver(place);
+    return () => {
+      sizes?.disconnect();
+      watched = [];
+    };
   });
 
   // ---- while the person is at them
@@ -98,13 +151,13 @@
     focused = to instanceof Node && !!stack?.contains(to);
   }
 
-  async function close(id: string, button: HTMLElement) {
-    // Safari doesn't focus a button it clicks: then there is nothing to give back.
-    const had = document.activeElement === button;
+  async function close(id: string, isKey: boolean) {
     const back = before;
     dismiss(id);
+    // The focus would have the next one stay, which someone who closed this with a pointer has
+    // not asked for.
+    if (!isKey) return;
     await tick();
-    if (!had) return;
     const next = stack?.querySelector<HTMLElement>('button') ?? back;
     if (next?.isConnected) next.focus();
     before = back;
@@ -123,12 +176,13 @@
   }
 </script>
 
-<svelte:window bind:innerHeight={height} onscroll={() => items.length > 0 && void place()} />
+<svelte:window bind:innerHeight={height} onscroll={place} />
 
-<div class="anchor">
+<div class="anchor" bind:this={anchor}>
   <div
     class="stack"
     class:low
+    class:away={!hasPlace}
     role="status"
     aria-atomic="false"
     bind:this={stack}
@@ -145,9 +199,12 @@
           <p class="title"><bdi>{n.title}</bdi></p>
           {#if line}<p class="line" dir="auto">{line}</p>{/if}
           <p class="from">
-            {#if n.priority === 'high'}<span class="high">High ·&nbsp;</span>{/if}<bdi>
-              {sourceLabel(n)}
-            </bdi>{#if host}&nbsp;· {host}{/if}
+            <span class="source">
+              {#if n.priority === 'high'}<span class="high">High ·&nbsp;</span>{/if}<bdi>
+                {sourceLabel(n)}
+              </bdi>{#if host}<span>&nbsp;·&nbsp;</span>{/if}
+            </span>
+            {#if host}<span class="host"><bdi dir="ltr">{host}</bdi></span>{/if}
           </p>
         </div>
         <!-- eslint-disable svelte/no-navigation-without-resolve -- the app's own path, checked, or another site's address -->
@@ -165,7 +222,7 @@
         <button
           type="button"
           aria-label={`Close ${n.title}`}
-          onclick={(e) => close(n.id, e.currentTarget)}
+          onclick={(e) => close(n.id, e.detail === 0)}
         >
           <Icon name="close" size={18} stroke={2} />
         </button>
@@ -200,6 +257,10 @@
     top: auto;
     right: calc(var(--nh-gutter) + env(safe-area-inset-right, 0px));
     bottom: calc(62px + var(--pwa-inset-bottom));
+  }
+
+  .stack.away {
+    visibility: hidden;
   }
 
   .banner {
@@ -242,8 +303,7 @@
     white-space: nowrap;
   }
 
-  .title,
-  .from {
+  .title {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -257,9 +317,35 @@
     font-weight: 600;
   }
 
+  /* The host says where Open leads: it gets a line of its own when both don't fit in one, and what
+     is still too long loses its start, not the domain at its end. */
   .from {
+    display: flex;
+    flex-wrap: wrap;
     color: var(--nh-muted);
     font-size: 13px;
+  }
+
+  .source {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .source > span {
+    flex: none;
+  }
+
+  .source bdi,
+  .host {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .host {
+    max-width: 100%;
+    direction: rtl;
   }
 
   .high {
@@ -307,10 +393,19 @@
 
   /* On a phone on its side: low enough that a request's answers fit between the two places. */
   @media (max-height: 499px) {
-    .title,
-    .from {
+    .title {
       display: block;
       white-space: nowrap;
+    }
+
+    /* The source is what gets shorter, down to the start of it. */
+    .from {
+      flex-wrap: nowrap;
+    }
+
+    .host {
+      flex: none;
+      max-width: calc(100% - 72px);
     }
 
     .line {
