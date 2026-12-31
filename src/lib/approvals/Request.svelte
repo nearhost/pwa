@@ -12,6 +12,7 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import { followFit, type Fit } from './fit.js';
   import MediaFiles from './MediaFiles.svelte';
   import RequestCard from './RequestCard.svelte';
   import Said from './Said.svelte';
@@ -26,6 +27,7 @@
     requesterName,
     shownDocTarget,
     type Approval,
+    type RequestView,
     type Segment,
   } from './model.js';
 
@@ -61,7 +63,13 @@
 
   const answering = new Answering(() => ({ connection: appState.connection, machine }));
   let result: HTMLElement | undefined = $state();
-  let notesHeight = $state(0);
+
+  // Media's notes and answers, and how they fit in the window.
+  let decide: HTMLElement | undefined = $state();
+  let fit: Fit = $state.raw({ stick: false, clear: '' });
+  $effect(() => {
+    if (decide) return followFit(decide, (f) => (fit = f));
+  });
 
   const shown = $derived(current ?? kept);
   const mode = $derived(
@@ -69,7 +77,8 @@
       ? 'done'
       : answering.failure?.kind === 'ended'
         ? 'gone'
-        : current
+        : // The core may say it ended before it answers the answer sent here, which ended it.
+          current || (kept && answering.busy)
           ? 'open'
           : appState.state
             ? 'gone'
@@ -84,7 +93,8 @@
   );
   const busy = $derived(!!answering.busy);
   const off = $derived(!live || busy);
-  const describedBy = $derived(live ? undefined : 'connection-reason');
+  const offReason = $derived(live ? [] : ['connection-reason']);
+  const describedBy = $derived(offReason[0]);
 
   // Sends an answer, then takes the focus to what came of it, so it is read out and seen.
   async function send(a: string, ask: () => Promise<unknown>) {
@@ -132,7 +142,8 @@
   );
   $effect(() => {
     if (!collection || leaving) return;
-    if (!answering.done || answering.failure || appState.session?.opensLinks === true) return;
+    if (answering.done !== 'yes' && answering.done !== 'always') return;
+    if (answering.failure || appState.session?.opensLinks === true) return;
     leaving = true;
     openFiles(collection, true);
   });
@@ -191,22 +202,24 @@
     if (!r) return ['Answered.'];
     const who = q(requesterName(r.Requester));
     const where = q(originName(r.Origin, ctx));
+    // Taken as Always allow, and saved as it.
+    const always = said === 'always' && !answering.failure;
     if (said === 'no') return ['Declined. ', who, ' was told no.'];
     if (a.pass) {
       const opened: Segment[] = [`Port ${a.pass.Remote} is open on ${machine}.`];
-      return said === 'always'
+      return always
         ? [...opened, ' ', who, ' on ', where, ' can open more without asking.']
         : opened;
     }
     if (a.media) {
       const files = mediaShown(a.media);
-      return said === 'always' && !answering.failure
+      return always
         ? [...files, ' ', who, ' on ', where, ' can show images, video and audio without asking.']
         : files;
     }
     const doc = a.doc!;
     const shownDoc: Segment[] = [{ text: doc.Doc, mono: true }, ' is shown in Files.'];
-    return said === 'always'
+    return always
       ? [...shownDoc, ' ', who, ' can show documents from this folder without asking.']
       : shownDoc;
   }
@@ -250,9 +263,17 @@
   {/if}
 {/snippet}
 
-<!-- The three answers of a request that isn't a proposal. -->
-{#snippet answers(kind: Kind, a: Approval, yes: string, canAlways: boolean)}
+{#snippet noteAt(v: RequestView, i: number)}
+  <p class="note" id={`note-${i}`} data-note><Said segments={v.notes[i]} /></p>
+{/snippet}
+
+<!-- The three answers of a request that isn't a proposal, each described by its notes: the last is
+  what Always allow does, which goes above that answer when apart. -->
+{#snippet answers(kind: Kind, a: Approval, yes: string, v: RequestView, apart = false)}
   {@const r = (a.pass ?? a.doc ?? a.media)!}
+  {@const last = v.notes.length - 1}
+  {@const ids = v.notes.map((_, i) => `note-${i}`)}
+  {@const once = [...offReason, ...(v.canAlways ? ids.slice(0, last) : ids)].join(' ') || undefined}
   <div class="answers" data-answers>
     <div class="row">
       <button
@@ -260,7 +281,7 @@
         class="primary"
         disabled={off}
         aria-busy={answering.busy === 'yes'}
-        aria-describedby={describedBy}
+        aria-describedby={once}
         onclick={() => answer(kind, 'yes')}
       >
         {yes}
@@ -269,19 +290,20 @@
         type="button"
         disabled={off}
         aria-busy={answering.busy === 'no'}
-        aria-describedby={describedBy}
+        aria-describedby={once}
         onclick={() => answer(kind, 'no')}
       >
         Decline
       </button>
     </div>
-    {#if canAlways}
+    {#if v.canAlways}
+      {#if apart}{@render noteAt(v, last)}{/if}
       <button
         type="button"
         class="always"
         disabled={off}
         aria-busy={answering.busy === 'always'}
-        aria-describedby={describedBy}
+        aria-describedby={[...offReason, ids[last]].join(' ')}
         onclick={() => answer(kind, 'always')}
       >
         <!-- One element, or each part would be a flex item of the button's own. -->
@@ -370,15 +392,15 @@
             <dd dir="auto"><Said segments={field.value} /></dd>
           {/each}
         </dl>
-        {#each v.notes as note, i (i)}
-          <p class="note"><Said segments={note} /></p>
+        {#each v.notes as note, i (note)}
+          {@render noteAt(v, i)}
         {/each}
         {@render problem()}
         {@render answers(
           kind,
           shown,
           shown.pass ? `Open port ${shown.pass.Remote}` : 'Show the document',
-          v.canAlways,
+          v,
         )}
       {/if}
     </RequestCard>
@@ -395,19 +417,25 @@
       {:else}
         <ConnectionNotice waits="answering" />
         <MediaFiles files={v.files} folder={v.folder} />
-        <!-- The list may be long: while an answer is in view, so is what it does. -->
-        <div class="decide" style:--notes-height={`${notesHeight}px`}>
-          <div class="notes" bind:offsetHeight={notesHeight}>
-            {#each v.notes as note, i (i)}
-              <p class="note"><Said segments={note} /></p>
-            {/each}
-          </div>
-          {@render problem()}
+        {@render problem()}
+        <!-- The list may be long: while an answer is in view, so is what it does. Only the notes
+          move between the two layouts, so an answer keeps the focus. -->
+        <div class="decide" class:stick={fit.stick} style={fit.clear} bind:this={decide}>
+          {#if fit.stick}
+            <div class="notes">
+              {#each v.notes as note, i (note)}
+                {@render noteAt(v, i)}
+              {/each}
+            </div>
+          {:else}
+            {@render noteAt(v, 0)}
+          {/if}
           {@render answers(
             'media',
             shown,
             v.files.length === 1 ? 'Show the file' : 'Show the files',
-            v.canAlways,
+            v,
+            !fit.stick,
           )}
         </div>
       {/if}
@@ -433,9 +461,26 @@
     color: var(--nh-muted);
   }
 
+  /* Each note close above its answer, and drawn tighter: there is little room. */
   .decide {
     display: flex;
     flex-direction: column;
+    gap: 6px;
+  }
+
+  .decide:not(.stick) :global(.note) {
+    padding-block: 6px;
+  }
+
+  .decide:not(.stick) :global(.answers .note) {
+    margin: 6px 0 -4px;
+  }
+
+  .decide:not(.stick) :global(.answers button.always) {
+    padding-block: 4px;
+  }
+
+  .decide.stick {
     /* The card's own gap, which differs with the width. */
     gap: inherit;
     /* The notes are over the answers here, and under the header still. */
@@ -454,12 +499,16 @@
     background: var(--nh-surface);
   }
 
-  /* What takes the focus is scrolled out from under them. */
-  .decide :global(:is(button, .problem)) {
-    scroll-margin-top: calc(var(--pwa-band) + 65px + var(--notes-height) + 8px);
+  /* An answer that takes the focus is scrolled clear of the bars and the notes. */
+  .decide :global(button) {
+    scroll-margin: var(--clear-top) 0 var(--clear-bottom);
   }
 
-  .request :global([tabindex='-1']:focus) {
+  .decide :global(button.always) {
+    scroll-margin-top: var(--clear-top-always);
+  }
+
+  .request :global([tabindex='-1']:focus:not(li)) {
     outline: none;
   }
 </style>

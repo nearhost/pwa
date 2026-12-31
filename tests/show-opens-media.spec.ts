@@ -88,6 +88,7 @@ test('six files show four, then the rest with the focus on the fifth', async ({ 
   await more.press('Enter');
   await expect(rows(page)).toHaveText(heroes.Files.map((f) => f.Name));
   await expect(rows(page).nth(4)).toBeFocused();
+  await expect(rows(page).nth(4)).toHaveCSS('outline-style', 'solid');
   await expect(more).toHaveCount(0);
   await expect(main(page).locator('[data-answers] button')).toHaveText([
     'Show the files',
@@ -350,66 +351,261 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
-// Wherever the page is scrolled to, an answer in view has what it does in view with it.
-for (const [width, height, Origin] of [
-  [1280, 720, 'local'],
-  [390, 844, 'local'],
-  [320, 568, 'build-box-in-the-back-room-of-the-studio'],
-  [844, 390, 'local'],
-] as const) {
-  test(`with 50 files at ${width}×${height}, what an answer does is in view with it`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width, height });
-    await withRequest(page, { Origin, Files: numbered(50) });
-    await page.goto(page1);
-    await button(page, 'Show 46 more').click();
-    await expect(rows(page)).toHaveCount(50);
-    const seen = await page.evaluate(async () => {
-      const within = (el: Element) => {
-        const { left, right, top, bottom, width, height } = el.getBoundingClientRect();
-        // Points down the element, none of them under the header, the sections or anything else.
-        return [0.02, 0.25, 0.5, 0.75, 0.98].map((f) => {
-          const hit = document.elementFromPoint((left + right) / 2, top + height * f);
-          return width > 0 && bottom > top && !!hit && (el === hit || el.contains(hit));
-        });
-      };
-      const find = (sel: string, text: string) =>
-        [...document.querySelectorAll(sel)].find((e) => e.textContent!.trim().startsWith(text))!;
-      const serves = find('.note', 'Nearhost will serve these 50 files');
-      const always = find('.note', 'Always allow lets');
-      const buttons = [...document.querySelectorAll('[data-answers] button')];
-      const bad: string[] = [];
-      const inView = new Set<string>();
-      for (let y = 0; ; y += 20) {
-        window.scrollTo(0, y);
-        await new Promise((r) => requestAnimationFrame(r));
-        for (const b of buttons) {
-          if (!within(b)[2]) continue;
-          const name = b.textContent!.trim();
-          inView.add(name);
-          for (const note of [serves, always]) {
-            if (!within(note).every(Boolean)) bad.push(`${name} at ${y} without its note`);
-          }
-        }
-        if (y > document.documentElement.scrollHeight) break;
-      }
-      return { bad, inView: inView.size };
+const longServer = 'build-box-in-the-back-room-of-the-studio';
+
+/** Opens the request with its 50 files listed, in a tab or as the installed app. */
+async function openFifty(page: Page, installed: boolean, Origin: string) {
+  if (installed) {
+    // As tests/shell.spec.ts does: the app asks matchMedia whether it is installed.
+    await page.addInitScript(() => {
+      const real = window.matchMedia.bind(window);
+      window.matchMedia = (query: string) =>
+        /display-mode:\s*standalone/.test(query)
+          ? Object.defineProperties(real('all'), {
+              matches: { value: true },
+              media: { value: query },
+            })
+          : real(query);
     });
-    expect(seen.bad).toEqual([]);
-    expect(seen.inView).toBe(3);
-    // By keyboard too: the answer that has the focus isn't under the notes.
-    const buttons = main(page).locator('[data-answers] button');
-    await buttons.last().focus();
-    for (const i of [1, 0]) {
-      await page.keyboard.press('Shift+Tab');
-      await expect(buttons.nth(i)).toBeFocused();
-      expect(
-        await buttons.nth(i).evaluate((b) => {
-          const { left, right, top, bottom } = b.getBoundingClientRect();
-          return b.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
-        }),
-      ).toBe(true);
-    }
-  });
+  }
+  const api = await withRequest(page, { Origin, Files: numbered(50) });
+  await page.goto(page1);
+  await button(page, 'Show 46 more').click();
+  await expect(rows(page)).toHaveCount(50);
+  return api;
 }
+
+const answerButtons = (page: Page) => main(page).locator('[data-answers] button');
+
+/** Whether all of el shows: nothing over it, and none of it outside the window. */
+const wholly = `(el) => {
+  const r = el.getBoundingClientRect();
+  return [0.02, 0.25, 0.5, 0.75, 0.98].every((f) => {
+    const hit = document.elementFromPoint((r.left + r.right) / 2, r.top + r.height * f);
+    return !!hit && el.contains(hit);
+  });
+}`;
+
+/** Scrolls through the page: which answers were wholly in view with their own note, and without. */
+async function scrollThrough(page: Page) {
+  return page.evaluate(async (source) => {
+    const shows = eval(source) as (el: Element) => boolean;
+    const buttons = [...document.querySelectorAll('[data-answers] button')];
+    const both = new Set<number>();
+    const alone = new Set<number>();
+    for (let y = 0; y <= document.documentElement.scrollHeight; y += 5) {
+      window.scrollTo(0, y);
+      await new Promise((r) => requestAnimationFrame(r));
+      buttons.forEach((b, i) => {
+        if (!shows(b)) return;
+        const id = b.getAttribute('aria-describedby')!.split(' ').at(-1)!;
+        (shows(document.getElementById(id)!) ? both : alone).add(i);
+      });
+    }
+    return { both: [...both].sort(), alone: [...alone].sort() };
+  }, wholly);
+}
+
+for (const [width, height, installed] of [
+  [667, 375, true],
+  [844, 390, true],
+  [932, 430, true],
+  [320, 568, true],
+  [375, 667, true],
+  [390, 844, true],
+  [667, 375, false],
+  [1280, 720, false],
+] as const) {
+  for (const Origin of ['local', longServer]) {
+    const where = `${installed ? 'installed' : 'in a tab'} at ${width}×${height}, on ${Origin === 'local' ? 'leto' : 'a long name'}`;
+    test(`with 50 files ${where}, each answer shows with what it does`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await openFifty(page, installed, Origin);
+      await expect(answerButtons(page)).toHaveCount(3);
+      const seen = await scrollThrough(page);
+      expect(seen.both).toEqual([0, 1, 2]);
+      // Where the notes stick, no answer is ever in view without its note.
+      if ((await main(page).locator('.decide.stick').count()) > 0) expect(seen.alone).toEqual([]);
+
+      // By keyboard, back from the end and forward from the list.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await answerButtons(page).last().focus();
+      for (const [i, key] of [
+        [2, ''],
+        [1, 'Shift+Tab'],
+        [0, 'Shift+Tab'],
+        [1, 'Tab'],
+        [2, 'Tab'],
+      ] as const) {
+        if (key) await page.keyboard.press(key);
+        await expect(answerButtons(page).nth(i)).toBeFocused();
+        await expect
+          .poll(() =>
+            answerButtons(page)
+              .nth(i)
+              .evaluate((el, source) => (eval(source) as (el: Element) => boolean)(el), wholly),
+          )
+          .toBe(true);
+      }
+    });
+  }
+}
+
+test('at 400% zoom each answer can still be seen, and shows when it takes the focus', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 256 });
+  await openFifty(page, false, 'local');
+  const seen = await scrollThrough(page);
+  expect([...new Set([...seen.both, ...seen.alone])].sort()).toEqual([0, 1, 2]);
+  await answerButtons(page).last().focus();
+  for (const i of [1, 0]) {
+    await page.keyboard.press('Shift+Tab');
+    await expect(answerButtons(page).nth(i)).toBeFocused();
+    expect(
+      await answerButtons(page)
+        .nth(i)
+        .evaluate((el, source) => (eval(source) as (el: Element) => boolean)(el), wholly),
+    ).toBe(true);
+  }
+});
+
+test('the notes stick only while they fit, and an answer keeps the focus as that changes', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openFifty(page, true, 'local');
+  const sticks = main(page).locator('.decide.stick');
+  const texts = () =>
+    main(page).locator('.decide').locator('[data-note], button').allTextContents();
+  await expect(sticks).toHaveCount(1);
+  expect((await texts()).map((t) => t.trim().slice(0, 12))).toEqual([
+    'Nearhost wil',
+    'Always allow',
+    'Show the fil',
+    'Decline',
+    'Always allow',
+  ]);
+  const always = answerButtons(page).last();
+  await always.focus();
+
+  // The phone turned on its side: each note is above its own answer.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(sticks).toHaveCount(0);
+  await expect(always).toBeFocused();
+  expect((await texts()).map((t) => t.trim().slice(0, 12))).toEqual([
+    'Nearhost wil',
+    'Show the fil',
+    'Decline',
+    'Always allow',
+    'Always allow',
+  ]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(sticks).toHaveCount(1);
+  await expect(always).toBeFocused();
+
+  // Larger text does the same with the window as it was.
+  const larger = await page.addStyleTag({ content: '.note { font-size: 40px !important }' });
+  await expect(sticks).toHaveCount(0);
+  await expect(always).toBeFocused();
+  await larger.evaluate((el) => (el as Element).remove());
+  await expect(sticks).toHaveCount(1);
+});
+
+test('no size of window makes the notes go back and forth', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const api = await withRequest(page, { Files: numbered(1), Origin: longServer });
+  await page.goto(page1);
+  await expect(answerButtons(page)).toHaveCount(3);
+  expect(api.requests.length).toBeGreaterThan(0);
+  const changes = async () =>
+    page.evaluate(async () => {
+      const decide = document.querySelector('.decide')!;
+      let n = 0;
+      const seen = new MutationObserver((all) => (n += all.length));
+      seen.observe(decide, { attributes: true, attributeFilter: ['class'] });
+      for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+      seen.disconnect();
+      return n;
+    });
+  for (let height = 320; height <= 760; height += 20) {
+    await page.setViewportSize({ width: 390, height });
+    expect(await changes(), `at ${height}`).toBeLessThanOrEqual(1);
+  }
+});
+
+test('each answer is described by what it does', async ({ page }) => {
+  await withRequest(page);
+  await page.goto(page1);
+  const serves = 'Nearhost will serve these 6 files and nothing else in the folder.';
+  await expect(button(page, 'Show the files')).toHaveAccessibleDescription(serves);
+  await expect(button(page, 'Decline')).toHaveAccessibleDescription(serves);
+  await expect(
+    button(page, 'Always allow Claude Code to show media on leto'),
+  ).toHaveAccessibleDescription(/^Always allow lets Claude Code on leto show any image/);
+});
+
+test('Always allow on a core that opens links itself says what it may do now', async ({ page }) => {
+  const api = await withRequest(page, {}, { opensLinks: true });
+  servesOnAnswer(api);
+  await openRequest(page, api);
+  await button(page, 'Always allow Claude Code to show media on leto').click();
+  await expect(main(page).getByRole('status')).toHaveText(
+    'Homepage hero options is shown in Files. Claude Code on leto can show images, video and audio without asking.',
+  );
+  await expect(page).toHaveURL(page1);
+});
+
+test('a double tap on an answer sends one', async ({ page }) => {
+  const api = await withRequest(page);
+  servesOnAnswer(api);
+  await openRequest(page, api);
+  await button(page, 'Show the files').dblclick();
+  await expect(page).toHaveURL(collectionPage);
+  expect(answers(api)).toEqual([{ answer: 'yes' }]);
+});
+
+test('files that aren’t served aren’t opening after a reload', async ({ page }) => {
+  const api = await withRequest(page);
+  servesOnAnswer(api, { late: true });
+  await openRequest(page, api);
+  await button(page, 'Show the files').click();
+  await expect(main(page).getByText('Opening…')).toBeVisible();
+  await page.reload();
+  // Well inside the five seconds that Opening… lasts.
+  await expect(main(page).getByText(notServed)).toBeVisible({ timeout: 2500 });
+  await expect(main(page).getByText('Opening…')).toHaveCount(0);
+});
+
+test('a request that ends before its answer is answered stays until it is', async ({ page }) => {
+  const api = await withRequest(page);
+  let release: (() => void) | undefined;
+  api.on(`POST ${answerPath}`, () => {
+    api.state.approvals = [];
+    return new Promise((resolve) => {
+      release = () => resolve({ body: { collection: '' } });
+    });
+  });
+  await openRequest(page, api);
+  const saw = await watchFor(page, 'no longer waiting');
+  await button(page, 'Decline').click();
+  await expect.poll(() => release !== undefined).toBe(true);
+  await api.send(envelope(5, { kind: 'ended', id: 'm1' }));
+  await page.waitForTimeout(300);
+  await expect(main(page).getByRole('heading', { level: 1 })).toHaveText('Show 6 files?');
+  await expect(main(page).getByText('Sending…')).toBeVisible();
+  release!();
+  await expect(main(page).getByRole('status')).toHaveText('Declined. Claude Code was told no.');
+  expect(await saw()).toBe(false);
+});
+
+test('a request answered elsewhere says so', async ({ page }) => {
+  const api = await withRequest(page);
+  await openRequest(page, api);
+  api.state.approvals = [];
+  await api.send(envelope(5, { kind: 'ended', id: 'm1' }));
+  await expect(main(page).getByRole('heading', { level: 1 })).toHaveText(
+    'This request is no longer waiting',
+  );
+  await expect(main(page)).toContainText('it was answered elsewhere');
+});

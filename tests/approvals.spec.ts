@@ -413,3 +413,34 @@ for (const width of [320, 390]) {
     });
   }
 }
+
+// Always allow that couldn't be saved still answered the request, but nothing says it will last.
+for (const { kind, approval, route, name, done } of [
+  {
+    kind: 'passthrough',
+    approval: requests.pass('a1'),
+    route: 'POST /api/v1/passthroughs/requests/a1/answer',
+    name: 'Always allow Claude Code to open ports on build-box',
+    done: 'Port 5173 is open on leto.',
+  },
+  {
+    kind: 'document',
+    approval: requests.doc('a1'),
+    route: 'POST /api/v1/documents/requests/a1/answer',
+    name: 'Always allow Codex to show documents on leto',
+    done: 'plans/checkout.md is shown in Files.',
+  },
+]) {
+  test(`an Always allow of a ${kind} that wasn’t saved promises nothing more`, async ({ page }) => {
+    const api = await fakeApi(page, { state: { ...canvas, approvals: [approval] } });
+    api.on(route, () => ({
+      status: 500,
+      body: { error: 'x', title: 'the disk is full', status: 500, allowNotSaved: true },
+    }));
+    await page.goto('/approve/a1');
+    const main = page.locator('main');
+    await main.getByRole('button', { name }).click();
+    await expect(main.getByRole('alert')).toContainText("Always allow wasn't saved");
+    await expect(main.getByRole('status')).toHaveText(done);
+  });
+}

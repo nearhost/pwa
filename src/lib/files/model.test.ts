@@ -131,6 +131,14 @@ describe('agentText', () => {
     ['a\x1b[2J\nb', 'a<U+001B>[2J<U+000A>b'],
     ['a\u2028b\ue000c\u{e0080}', 'a<U+2028>b<U+E000>c<U+E0080>'],
     ['  a   b.png ', 'a b.png'],
+    // Blank, though they count as letters, marks or symbols.
+    ['a\u034fb\u115fc\u1160', 'a<U+034F>b<U+115F>c<U+1160>'],
+    ['a\u17b4b\u17b5c\u2800', 'a<U+17B4>b<U+17B5>c<U+2800>'],
+    ['a\u3164b\uffa0.png', 'a<U+3164>b<U+FFA0>.png'],
+    ['a\ufe00b\ufe0fc\u{e0100}d\u{e01ef}', 'a<U+FE00>b<U+FE0F>c<U+E0100>d<U+E01EF>'],
+    // One selector makes an emoji; another after it, or another kind, does nothing to see.
+    ['🖼\ufe0f 🎨 hero.png', '🖼\ufe0f 🎨 hero.png'],
+    ['❤\ufe0f\ufe0f ❤\ufe0e', '❤\ufe0f<U+FE0F> ❤<U+FE0E>'],
   ])('shows %j as %j', (given, want) => {
     expect(agentText(given)).toBe(want);
     // Once is enough: what it gives has nothing left to show.

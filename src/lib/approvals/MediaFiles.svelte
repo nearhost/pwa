@@ -70,6 +70,16 @@
     padding-right: 14px;
   }
 
+  li:focus-visible {
+    border-radius: var(--nh-radius-s);
+    outline: 2px solid var(--nh-accent);
+    outline-offset: -2px;
+  }
+
+  li:focus:not(:focus-visible) {
+    outline: none;
+  }
+
   bdi {
     color: var(--nh-text);
     font-family: var(--nh-font-mono);
