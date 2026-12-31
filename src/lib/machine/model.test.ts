@@ -135,6 +135,38 @@ describe('deviceViews', () => {
     ]);
   });
 
+  it('says how pushes to it go', () => {
+    const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString();
+    const line = (push?: Partial<NonNullable<DeviceInfo['push']>>) =>
+      deviceViews(
+        [
+          {
+            ...device('Phone', '', ''),
+            push: push && {
+              subscribed: true,
+              confirmed: ago(2),
+              last_push: '0001-01-01T00:00:00Z',
+              last_error: '',
+              ...push,
+            },
+          },
+        ],
+        '',
+        now,
+      )[0].push;
+    expect(line({})).toEqual({ text: 'Notifications on, confirmed 2 hours ago', failed: false });
+    expect(line({ confirmed: ago(0) })?.text).toBe('Notifications on, confirmed now');
+    expect(line({ confirmed: '0001-01-01T00:00:00Z' })?.text).toBe('Notifications on');
+    expect(line({ last_error: 'it said 403' })).toEqual({
+      text: 'Last push failed: it said 403',
+      failed: true,
+    });
+    // The push service ended it: the core keeps why.
+    expect(line({ subscribed: false, last_error: 'ended' })?.text).toBe('Last push failed: ended');
+    expect(line({ subscribed: false })).toBeUndefined();
+    expect(line()).toBeUndefined();
+  });
+
   it('marks no device as this one for the page cookie', () => {
     const views = deviceViews([device('Phone', now.toISOString(), now.toISOString())], '', now);
     expect(views[0].self).toBe(false);

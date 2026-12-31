@@ -1,13 +1,18 @@
 <script lang="ts">
   // One notification in the list: whether it is unread, its title, the first of its text, when it
-  // came and who sent it. A tap opens its detail. The title and text are a sender's: text only.
+  // came and who sent it. A tap opens its detail; its menu, beside the link, mutes who sent it.
+  // The title and text are a sender's: text only.
   import { resolve } from '$app/paths';
-  import { ageLabel, type Shown } from './model.js';
+  import MuteMenu from './MuteMenu.svelte';
+  import { ageLabel, isMuted, type Shown } from './model.js';
   import { sourceLabel } from './payload.js';
+  import { pushSettings, pushWanted } from './push.svelte.js';
 
   let { n, now }: { n: Shown; now: Date } = $props();
 
   const age = $derived(ageLabel(n.created, now));
+  const muted = $derived(pushWanted() && isMuted(pushSettings(), n));
+  let error = $state('');
 </script>
 
 <li data-notification={n.id}>
@@ -31,17 +36,29 @@
       <span class="from">
         <bdi>{sourceLabel(n)}</bdi>{#if n.priority === 'high'}<span class="high">
             &nbsp;· High
-          </span>{/if}
+          </span>{/if}{#if muted}&nbsp;· Muted{/if}
       </span>
     </span>
   </a>
+  <MuteMenu {n} bind:error />
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
 </li>
 
 <style>
   /* The link takes the row, less what may stand beside it. */
   li {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
+  }
+
+  .error {
+    flex: 1 0 100%;
+    margin: 0;
+    padding: 0 14px 12px 30px;
+    color: var(--pwa-failed);
+    font-size: 14px;
+    overflow-wrap: anywhere;
   }
 
   a {

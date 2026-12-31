@@ -19,15 +19,15 @@ const blocked = "Notifications are blocked for Nearhost in this device's setting
 const homeScreen =
   'To get notifications here, add Nearhost to your Home Screen: tap Share, then Add to Home Screen. Then open it from there.';
 
-async function start(page: Page, browser: FakePushOptions = {}) {
+async function start(page: Page, browser: FakePushOptions = {}, opts: FakeApiOptions = {}) {
   const push = await fakePush(page, browser);
-  const api = await fakeApi(page, { state: canvas, push: {} });
+  const api = await fakeApi(page, { state: canvas, push: {}, ...opts });
   return { push, api };
 }
 
 /** Turns them on from the overview. */
-async function turnedOn(page: Page) {
-  const t = await start(page);
+async function turnedOn(page: Page, opts: FakeApiOptions = {}) {
+  const t = await start(page, {}, opts);
   await page.goto('/');
   await enable(page).click();
   await expect.poll(() => t.api.push.sent.length).toBe(1);
@@ -1545,6 +1545,425 @@ test('a banner comes without moving where motion is reduced', async ({ page }) =
   await come(now('a'));
   await expect(banner(page, 'a')).toHaveCSS('animation-name', 'none');
 });
+
+const toggle = (page: Page, name: string | RegExp) => page.getByRole('switch', { name });
+const device = 'Notifications on this device';
+const options = (page: Page, title: string) =>
+  page.getByRole('button', { name: new RegExp(`^Options for ${title}`) });
+const settingsSent = (api: Api) =>
+  api.push.sent.filter((r) => r.path === '/api/v1/push/settings').map((r) => r.body);
+const refusal = { status: 500, body: { error: 'x', title: 'The disk is full', status: 500 } };
+const settingsPage = '/notifications?settings';
+const miniMuted = { source: { kind: 'machine', name: 'mini' }, app: 'backup' } as const;
+
+test.describe('the settings', () => {
+  test('are a view of their own, a tap from the list', async ({ page }) => {
+    await openAt(page, '/notifications', { notifications: [notification('a', 1)] });
+    await page.getByRole('link', { name: 'Notification settings' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notification settings');
+    await expect(rows(page)).toHaveCount(0);
+    await page.getByRole('link', { name: 'All notifications' }).click();
+    await expect(rows(page)).toHaveCount(1);
+  });
+
+  test('turn them on in the tap, and off', async ({ page }) => {
+    const { push, api } = await start(page, {}, { notifications: [] });
+    await page.goto(settingsPage);
+    await expect(toggle(page, device)).not.toBeChecked();
+    // Nothing to choose among while nothing is pushed.
+    await expect(page.getByRole('switch')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Send a test' })).toHaveCount(0);
+    await toggle(page, device).click();
+    await expect(toggle(page, device)).toBeChecked();
+    await expect(page.getByRole('switch')).toHaveCount(6);
+    expect(await push.asked()).toBe(1);
+    await toggle(page, device).click();
+    await expect(page.getByRole('switch')).toHaveCount(1);
+    await expect(toggle(page, device)).not.toBeChecked();
+    expect(api.push.sent.at(-1)).toMatchObject({ method: 'DELETE' });
+    expect(await push.endpoint()).toBeNull();
+  });
+
+  test('turn off what has stopped, and the bar goes', async ({ page }) => {
+    const { push } = await turnedOn(page, { notifications: [] });
+    await push.permit('denied');
+    await page.goto(settingsPage);
+    await expect(stopped(page)).toBeVisible();
+    await expect(toggle(page, device)).toBeChecked();
+    await toggle(page, device).click();
+    await expect(stopped(page)).toHaveCount(0);
+    await expect(toggle(page, device)).not.toBeChecked();
+    await page.reload();
+    await expect(page.getByText(blocked)).toBeVisible();
+    await expect(toggle(page, device)).not.toBeChecked();
+    await expect(stopped(page)).toHaveCount(0);
+  });
+
+  test('turn off what the core missed, though they are blocked', async ({ page }) => {
+    const { push, api } = await start(page, { permission: 'granted' }, { notifications: [] });
+    api.on('PUT /api/v1/push/subscription', () => refusal);
+    await page.goto(settingsPage);
+    await toggle(page, device).click();
+    await expect(page.getByText("Couldn't turn on notifications: The disk is full")).toBeVisible();
+    await push.permit('denied');
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByText(blocked)).toBeVisible();
+    await expect(toggle(page, device)).toBeChecked();
+    await toggle(page, device).click();
+    await expect(toggle(page, device)).not.toBeChecked();
+    await page.reload();
+    await expect(page.getByText(blocked)).toBeVisible();
+    await expect(stopped(page)).toHaveCount(0);
+  });
+
+  test('say why a launch failed, and try again', async ({ page }) => {
+    const { api } = await start(page, {}, { notifications: [] });
+    let full = true;
+    api.on('GET /api/v1/push', () => (full ? refusal : { body: api.push.info }));
+    await page.goto(settingsPage);
+    await expect(page.getByText("Couldn't check notifications: The disk is full")).toBeVisible();
+    await expect(page.getByRole('switch')).toHaveCount(0);
+    full = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(toggle(page, device)).toBeVisible();
+    await expect(page.getByText('The disk is full')).toHaveCount(0);
+  });
+
+  test('say why a renewal was refused, and try again', async ({ page }) => {
+    const { push, api } = await turnedOn(page, { notifications: [] });
+    let full = true;
+    api.on('PUT /api/v1/push/subscription', () => (full ? refusal : { status: 204 }));
+    await push.lose();
+    await page.goto(settingsPage);
+    await expect(page.getByText("Couldn't check notifications: The disk is full")).toBeVisible();
+    await expect(toggle(page, device)).toBeChecked();
+    full = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('button', { name: 'Send a test' })).toBeVisible();
+    await expect(page.getByText('The disk is full')).toHaveCount(0);
+  });
+
+  test('have a switch for each of Nearhost’s events, each saved with all the rest', async ({
+    page,
+  }) => {
+    const muted = [{ ...miniMuted, until: 5 }];
+    const { api } = await openAt(page, settingsPage, {
+      push: {
+        events: ['requests', 'opened', 'projects', 'problems', 'devices', 'tides'],
+        settings: { off: ['projects'], muted, quiet: 1 },
+      } as unknown as FakeApiOptions['push'],
+    });
+    await expect(page.getByRole('switch')).toHaveText([
+      device,
+      'Requests waiting for you',
+      'Documents and ports opened without asking',
+      'New projects',
+      'Projects and servers with problems',
+      'New devices',
+      'tides',
+    ]);
+    await expect(toggle(page, 'New projects')).not.toBeChecked();
+    await toggle(page, 'New devices').click();
+    await expect(toggle(page, 'New devices')).not.toBeChecked();
+    await toggle(page, 'New projects').click();
+    await expect
+      .poll(() => settingsSent(api))
+      .toEqual([
+        { off: ['projects', 'devices'], muted, quiet: 1 },
+        { off: ['devices'], muted, quiet: 1 },
+      ]);
+    await page.reload();
+    await expect(toggle(page, 'New devices')).not.toBeChecked();
+    await expect(toggle(page, 'New projects')).toBeChecked();
+  });
+
+  test('put a switch back when it can’t be saved, and say why, and no other', async ({ page }) => {
+    const { api } = await openAt(page, settingsPage);
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    let first = true;
+    api.on('PUT /api/v1/push/settings', async () => {
+      if (!first) return { status: 204 };
+      first = false;
+      await held;
+      return refusal;
+    });
+    await toggle(page, 'New projects').click();
+    await toggle(page, 'New devices').click();
+    await expect(toggle(page, 'New projects')).not.toBeChecked();
+    await expect(toggle(page, 'New devices')).not.toBeChecked();
+    answer();
+    await expect(page.getByText("Couldn't save it: The disk is full")).toBeVisible();
+    await expect(toggle(page, 'New projects')).toBeChecked();
+    await expect(toggle(page, 'New devices')).not.toBeChecked();
+    await expect.poll(() => settingsSent(api).at(-1)).toEqual({ off: ['devices'], muted: [] });
+    // Said until the next try of the same one.
+    await toggle(page, 'New projects').click();
+    await expect(page.getByText('The disk is full')).toHaveCount(0);
+  });
+
+  test('list who is muted, and unmute one', async ({ page }) => {
+    const { api } = await openAt(page, settingsPage, {
+      push: {
+        settings: {
+          off: [],
+          muted: [
+            miniMuted,
+            { source: { kind: 'machine', name: 'mini' }, all: true },
+            { source: { kind: 'token', name: 'mini' }, all: true },
+          ],
+        },
+      },
+    });
+    const muted = page.locator('[data-muted] li .who');
+    await expect(muted).toHaveText([
+      /backup on mini\s*A machine/,
+      /Everything from mini\s*A machine/,
+      /Everything from mini\s*A token/,
+    ]);
+    await page.getByRole('button', { name: 'Unmute everything from mini' }).last().click();
+    await expect(muted).toHaveCount(2);
+    await expect(page.getByRole('heading', { name: 'Muted' })).toBeFocused();
+    await expect
+      .poll(() => settingsSent(api))
+      .toEqual([
+        { off: [], muted: [miniMuted, { source: { kind: 'machine', name: 'mini' }, all: true }] },
+      ]);
+    api.on('PUT /api/v1/push/settings', () => refusal);
+    await page.getByRole('button', { name: 'Unmute backup on mini' }).click();
+    await expect(page.getByText("Couldn't save it: The disk is full")).toBeVisible();
+    await expect(muted).toHaveCount(2);
+  });
+
+  test('send a test, and say what became of it', async ({ page }) => {
+    const { api } = await openAt(page, settingsPage);
+    const send = page.getByRole('button', { name: 'Send a test' });
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    api.on('POST /api/v1/push/test', async () => {
+      await held;
+      return { body: api.push.test };
+    });
+    await send.click();
+    const sending = page.getByRole('button', { name: 'Sending…' });
+    await expect(sending).toHaveAttribute('aria-disabled', 'true');
+    await sending.click({ force: true });
+    answer();
+    await expect(page.getByText('Sent. It should arrive in a few seconds.')).toBeVisible();
+    expect(api.push.sent.filter((r) => r.path === '/api/v1/push/test')).toHaveLength(1);
+    // It is a push alone, never one of the app's own banners.
+    await expect(banner(page)).toHaveCount(0);
+    api.push.test = { id: 't', duplicate: false, delivered: 0, reason: 'push-failed' };
+    api.devices[0].push = {
+      subscribed: true,
+      confirmed: new Date().toISOString(),
+      last_push: '0001-01-01T00:00:00Z',
+      last_error: 'the push service said 403',
+    };
+    await send.click();
+    await expect(
+      page.getByText("It couldn't be delivered: the push service said 403"),
+    ).toBeVisible();
+    await expect(page.getByText('Sent. It should')).toHaveCount(0);
+  });
+
+  test('wait for the connection, and say so', async ({ page }) => {
+    const { api } = await openAt(page, settingsPage);
+    api.on('GET /api/v1/state', () => ({ status: 503, body: { title: 'x', status: 503 } }));
+    await api.drop();
+    const row = toggle(page, 'New devices');
+    await expect(row).toHaveAttribute('aria-disabled', 'true');
+    await expect(row).toHaveAttribute('aria-describedby', 'connection-reason');
+    await expect(page.locator('#connection-reason')).toContainText('changing these');
+    await row.click({ force: true });
+    await expect(row).toBeChecked();
+    expect(settingsSent(api)).toEqual([]);
+  });
+
+  test('say once why there is nothing to set', async ({ page }) => {
+    const { api } = await installed(page);
+    api.push.info!.available = false;
+    await page.goto(settingsPage);
+    await expect(page.getByText("leto doesn't serve the network")).toHaveCount(1);
+    await expect(page.getByRole('switch')).toHaveCount(0);
+    await page.getByRole('link', { name: 'All notifications' }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await expect(page.getByRole('link', { name: 'Notification settings' })).toHaveCount(0);
+    api.push.refuse = { status: 409, body: { error: 'x', title: 'x', status: 409 } };
+    await page.goto(settingsPage);
+    await expect(page.getByText('Only a paired device can be notified')).toHaveCount(1);
+    api.push.refuse = undefined;
+    api.push.info = undefined;
+    api.notifications = undefined;
+    await page.goto(settingsPage);
+    await expect(page.getByText(/leto runs a version of Nearhost that is too old/)).toHaveCount(1);
+  });
+});
+
+test.describe('a row’s menu', () => {
+  test('mutes who sent it, and unmutes it', async ({ page }) => {
+    const { api } = await openAt(page, '/notifications', {
+      notifications: [notification('a', 1), notification('b', 2, { app: 'sync' })],
+    });
+    await options(page, 'Title a').click();
+    await expect(page).toHaveURL(/\/notifications$/);
+    await expect(page.getByRole('menuitem')).toHaveText([
+      'Mute backup on mini',
+      'Mute everything from mini',
+    ]);
+    await page.getByRole('menuitem', { name: 'Mute backup on mini' }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(rows(page).first()).toContainText('Muted');
+    await expect(rows(page).last()).not.toContainText('Muted');
+    await expect.poll(() => settingsSent(api)).toEqual([{ off: [], muted: [miniMuted] }]);
+    await options(page, 'Title a').click();
+    await page.getByRole('menuitem', { name: 'Unmute backup on mini' }).click();
+    await expect(rows(page).first()).not.toContainText('Muted');
+    await options(page, 'Title b').click();
+    await page.getByRole('menuitem', { name: 'Mute everything from mini' }).click();
+    await expect(page.getByText('Muted')).toHaveCount(2);
+    await expect
+      .poll(() => settingsSent(api).at(-1))
+      .toEqual({ off: [], muted: [{ source: { kind: 'machine', name: 'mini' }, all: true }] });
+  });
+
+  test('has the switch alone for one of Nearhost’s events', async ({ page }) => {
+    const { api } = await openAt(page, '/notifications', {
+      notifications: [
+        notification('a', 1, {
+          app: undefined,
+          source: { kind: 'nearhost', name: 'leto' },
+          event: 'projects',
+        }),
+      ],
+    });
+    await options(page, 'Title a').click();
+    const item = page.getByRole('menuitemcheckbox', { name: 'New projects' });
+    await expect(item).toBeChecked();
+    await expect(page.getByRole('menuitem')).toHaveCount(0);
+    await item.click();
+    await expect.poll(() => settingsSent(api)).toEqual([{ off: ['projects'], muted: [] }]);
+  });
+
+  test('works by keyboard, and gives the focus back', async ({ page }) => {
+    await openAt(page, '/notifications', { notifications: [notification('a', 1)] });
+    const button = options(page, 'Title a');
+    await button.focus();
+    await page.keyboard.press('Enter');
+    const items = page.getByRole('menuitem');
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(items.last()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(items).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await expect(page).toHaveURL(/\/notifications$/);
+  });
+
+  test('closes at a tap elsewhere, and is in the detail too', async ({ page }) => {
+    await openAt(page, '/notifications?open=a', { notifications: [notification('a', 1)] });
+    await options(page, 'Title a').click();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.getByRole('heading', { level: 1 }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await options(page, 'Title a').click();
+    await page.getByRole('menuitem', { name: 'Mute backup on mini' }).click();
+    await expect(detail(page)).toContainText('Muted');
+  });
+
+  test('says why it couldn’t be saved', async ({ page }) => {
+    const { api } = await openAt(page, '/notifications', { notifications: [notification('a', 1)] });
+    api.on('PUT /api/v1/push/settings', () => refusal);
+    await options(page, 'Title a').click();
+    await page.getByRole('menuitem', { name: 'Mute backup on mini' }).click();
+    await expect(rows(page).getByRole('alert')).toHaveText("Couldn't save it: The disk is full");
+    await expect(rows(page)).not.toContainText('Muted');
+  });
+
+  test('is not there while this device isn’t notified', async ({ page }) => {
+    await start(page, {}, { notifications: [notification('a', 1)] });
+    await page.goto('/notifications');
+    await expect(rows(page)).toHaveCount(1);
+    await settled(page);
+    await expect(options(page, 'Title a')).toHaveCount(0);
+  });
+
+  test('has a banner’s sender muted at once', async ({ page }) => {
+    const { come } = await openAt(page, settingsPage, {
+      notifications: [notification('a', 1)],
+    });
+    await page.getByRole('link', { name: 'All notifications' }).click();
+    await options(page, 'Title a').click();
+    await page.getByRole('menuitem', { name: 'Mute everything from mini' }).click();
+    await come(now('b'));
+    await expect(rows(page)).toHaveCount(2);
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+});
+
+for (const size of [...sizes, { name: '320 px', viewport: { width: 320, height: 640 } }]) {
+  for (const scheme of schemes) {
+    test.describe(`${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+
+      test('the settings and the menu fit', async ({ page }, info) => {
+        const long = 'a-machine-with-quite-a-long-name-of-its-own';
+        const { api } = await openAt(page, '/notifications', {
+          notifications: Array.from({ length: 14 }, (_, i) =>
+            notification(`n${i}`, i + 1, { source: { kind: 'machine', name: i ? 'mini' : long } }),
+          ),
+          push: {
+            settings: {
+              off: ['devices'],
+              muted: [
+                { source: { kind: 'machine', name: long }, app: 'backup' },
+                { source: { kind: 'token', name: 'mini' }, all: true },
+              ],
+            },
+          },
+        });
+        await expect(rows(page)).toHaveCount(14);
+        for (const title of ['Title n0', 'Title n13']) {
+          await options(page, title).click();
+          const menu = (await page.getByRole('menu').boundingBox())!;
+          expect(menu.x).toBeGreaterThanOrEqual(0);
+          expect(menu.x + menu.width).toBeLessThanOrEqual(size.viewport.width);
+          expect(menu.y).toBeGreaterThanOrEqual(0);
+          expect(menu.y + menu.height).toBeLessThanOrEqual(size.viewport.height);
+          for (const item of await page.getByRole('menuitem').all()) {
+            expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+          }
+          await fits(page, [`Options for ${title}`]);
+          await page.screenshot({ path: info.outputPath(`${title.slice(6)}.png`) });
+          await page.keyboard.press('Escape');
+        }
+        api.push.test = { id: 't', duplicate: false, delivered: 0, reason: 'push-failed' };
+        api.devices[0].push = {
+          subscribed: true,
+          confirmed: new Date().toISOString(),
+          last_push: '0001-01-01T00:00:00Z',
+          last_error: `the push service said ${'x'.repeat(120)}`,
+        };
+        await page.goto(settingsPage);
+        await page.getByRole('button', { name: 'Send a test' }).click();
+        await expect(page.getByText(/said xxx/)).toBeVisible();
+        await fits(page, ['Send a test', 'Unmute everything from mini']);
+        for (const row of await page.getByRole('switch').all()) {
+          expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        }
+        await page.screenshot({ path: info.outputPath('settings.png'), fullPage: true });
+        await page.goto('/machine');
+        await expect(page.locator('[data-devices]')).toContainText('Last push failed');
+        await fits(page, []);
+        await page.locator('[data-devices]').scrollIntoViewIfNeeded();
+        await page.screenshot({ path: info.outputPath('devices.png'), fullPage: true });
+      });
+    });
+  }
+}
 
 /** Nothing overflows sideways, and each button named is on the screen and at least 44 px high. */
 async function fits(page: Page, buttons: string[]) {

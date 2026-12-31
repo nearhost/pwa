@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { expect, outsideTheApp, test, type Page } from './test.js';
 import { envelope, fakeApi } from './fake-api.js';
 import { session } from '../src/lib/api/testing.js';
+import { fakePush } from './fake-push.js';
 import { canvas } from './fixtures.js';
+import type { DeviceInfo } from '../src/lib/api/types.js';
 import { schemes, sizes } from './sizes.js';
 
 const appVersion = (
@@ -311,6 +313,49 @@ for (const size of sizes) {
     });
   }
 }
+
+test('the devices say how pushes to them go, and this one links to its settings', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await fakePush(page);
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const device = (name: string, push?: Partial<NonNullable<DeviceInfo['push']>>): DeviceInfo => ({
+    name,
+    paired: ago(100),
+    last_seen: ago(name === 'iPad Pro' ? 0 : name === 'Phone' ? 1 : 30),
+    last_addr: '192.0.2.4:50000',
+    push: push && {
+      subscribed: true,
+      confirmed: ago(2),
+      last_push: ago(3),
+      last_error: '',
+      ...push,
+    },
+  });
+  await fakeApi(page, {
+    session: { device: 'iPad Pro' },
+    push: {},
+    notifications: [],
+    devices: [
+      device('iPad Pro', {}),
+      device('Phone', { last_error: `the push service said <b>403</b> ${'x'.repeat(90)}` }),
+      device('Laptop'),
+    ],
+  });
+  await page.goto('/machine');
+  await expect(devices(page).nth(0)).toContainText('Notifications on, confirmed 2 hours ago');
+  await expect(devices(page).nth(1)).toContainText(
+    'Last push failed: the push service said <b>403</b> xxx',
+  );
+  await expect(devices(page).nth(2)).not.toContainText(/push|Notifications/);
+  const over = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(over).toBe(0);
+  await page.getByRole('link', { name: 'Notification settings' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notification settings');
+});
 
 test('on a core that does not serve the network, no devices pair', async ({ page }) => {
   const api = await fakeApi(page, { session: { networked: false, device: '' }, network: null });

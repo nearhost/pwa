@@ -93,6 +93,9 @@
             {#if device.self}<span class="self">this device</span>{/if}
           </div>
           {#if device.detail}<div class="detail">{device.detail}</div>{/if}
+          {#if device.push}
+            <div class="detail" class:failed={device.push.failed}>{device.push.text}</div>
+          {/if}
         </div>
         <button
           type="button"
@@ -215,6 +218,11 @@
   .detail {
     color: var(--nh-muted);
     font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .failed {
+    color: var(--pwa-failed);
   }
 
   button {

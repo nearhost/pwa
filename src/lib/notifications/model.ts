@@ -1,7 +1,12 @@
 // The notifications a client keeps, by the core's rules for one (Envelope in its schema): which
 // are listed, which are read, and how the history it fetches joins the envelopes that come. And how
 // the list says when one came. It touches no DOM.
-import type { Envelope, NotificationRecord, PushSettings } from '#lib/api/types.js';
+import type {
+  Envelope,
+  NotificationEvent,
+  NotificationRecord,
+  PushSettings,
+} from '#lib/api/types.js';
 import { openedLabel } from '#lib/documents/model.js';
 import type { PushPayload } from './payload.js';
 
@@ -9,6 +14,8 @@ import type { PushPayload } from './payload.js';
 export type Shown = Omit<PushPayload, 'v'> & {
   /** Undefined for a pushed one of which it isn't known. */
   read?: boolean;
+  /** Which row of Nearhost's own events it is; a pushed one doesn't say. */
+  event?: NotificationEvent;
 };
 
 export interface History {
@@ -57,7 +64,10 @@ function put<T extends Listed>(items: T[], n: T): T[] {
 }
 
 /** Whether a device with these settings is not to be told of n, by the core's own rule. */
-export function isMuted(settings: PushSettings | undefined, n: NotificationRecord): boolean {
+export function isMuted(
+  settings: PushSettings | undefined,
+  n: Pick<Shown, 'source' | 'app' | 'event'>,
+): boolean {
   if (!settings) return false;
   if (n.event && settings.off.includes(n.event)) return true;
   return settings.muted.some(

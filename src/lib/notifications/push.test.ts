@@ -3,13 +3,25 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '#lib/api/client.js';
 import { FakeEventSource, fakeFetch, json, problem, session, state } from '#lib/api/testing.js';
-import type { PushInfo } from '#lib/api/types.js';
+import type { PushInfo, PushSettings } from '#lib/api/types.js';
 import { notificationsOffered } from '#lib/settings.js';
 import { signOut, startState } from '#lib/state.svelte.js';
 import { parsePush } from './payload.js';
 import * as store from './stored.js';
 import { allStored, flags, keep, setFlags } from './stored.js';
-import { confirmPush, declinePush, forgetPush, push, turnOff, turnOn } from './push.svelte.js';
+import {
+  changeSettings,
+  confirmPush,
+  declinePush,
+  forgetPush,
+  push,
+  pushSettings,
+  pushWanted,
+  testPush,
+  tryAgain,
+  turnOff,
+  turnOn,
+} from './push.svelte.js';
 
 const key = new Uint8Array([4, 250, 255, 1, 2]);
 const publicKey = 'BPr_AQI';
@@ -651,5 +663,280 @@ describe('signing out', () => {
     });
     signOut();
     await expect(forgetPush()).resolves.toBeUndefined();
+  });
+});
+
+describe('confirmPush for a device that does not want them', () => {
+  const left = () => json(info({ endpoint: 'https://push.example.com/left' }));
+
+  it('tells the core again that they are off, if it still has a subscription', async () => {
+    core.on('GET /api/v1/push', left);
+    await confirmPush();
+    expect(writes()).toEqual(['DELETE /api/v1/push/subscription']);
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+
+  it('does so where they are blocked too', async () => {
+    browser.permission = 'denied';
+    core.on('GET /api/v1/push', left);
+    await confirmPush();
+    expect(writes()).toEqual(['DELETE /api/v1/push/subscription']);
+    expect(push.state).toBe('denied');
+  });
+
+  it('is off and says so when the core cannot be told, and tells it next time', async () => {
+    core.on('GET /api/v1/push', left);
+    core.on('DELETE /api/v1/push/subscription', () => problem(500, 'control.internal', 'Broken'));
+    await confirmPush();
+    expect(push).toEqual({
+      state: 'off',
+      error: "Couldn't turn off notifications: Broken",
+    });
+    core.on('DELETE /api/v1/push/subscription', done);
+    await tryAgain();
+    expect(writes()).toHaveLength(2);
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+
+  it('ends what a turning off left on the core', async () => {
+    await confirmPush();
+    await turnOn();
+    core.on('DELETE /api/v1/push/subscription', () => {
+      throw new TypeError('Failed to fetch');
+    });
+    await turnOff();
+    expect(push.state).toBe('off');
+    core.on('GET /api/v1/push', left);
+    core.on('DELETE /api/v1/push/subscription', done);
+    await confirmPush();
+    expect(writes().slice(-2)).toEqual([
+      'DELETE /api/v1/push/subscription',
+      'DELETE /api/v1/push/subscription',
+    ]);
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+});
+
+describe('whether they are wanted', () => {
+  it('goes with the person, not with whether they work', async () => {
+    expect(pushWanted()).toBe(false);
+    await wasOn();
+    browser.permission = 'denied';
+    await confirmPush();
+    expect(push.state).toBe('stopped');
+    expect(pushWanted()).toBe(true);
+    await turnOff();
+    expect(push.state).toBe('off');
+    expect(pushWanted()).toBe(false);
+  });
+
+  it('holds while the core has not taken a turning on, until signed out', async () => {
+    core.on('PUT /api/v1/push/subscription', () => problem(500, 'control.internal', 'Broken'));
+    await confirmPush();
+    await turnOn();
+    expect(push.state).toBe('off');
+    expect(pushWanted()).toBe(true);
+    signOut();
+    expect(pushWanted()).toBe(false);
+  });
+
+  it('is so again when turning off did nothing', async () => {
+    await confirmPush();
+    await turnOn();
+    core.on('DELETE /api/v1/push/subscription', () => problem(500, 'control.internal', 'Broken'));
+    browser.subscription!.unsubscribe.mockRejectedValue(new DOMException('no', 'AbortError'));
+    await turnOff();
+    expect(pushWanted()).toBe(true);
+  });
+});
+
+describe('tryAgain', () => {
+  it('does again what failed: a turning on asks in the tap itself', async () => {
+    browser.subscribe.mockRejectedValueOnce(new DOMException('No push service', 'AbortError'));
+    await confirmPush();
+    await turnOn();
+    expect(push.error).toContain('No push service');
+    browser.requestPermission.mockClear();
+    const trying = tryAgain();
+    expect(browser.requestPermission).toHaveBeenCalledOnce();
+    await trying;
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('turns off again after neither side did', async () => {
+    await confirmPush();
+    await turnOn();
+    core.on('DELETE /api/v1/push/subscription', () => problem(500, 'control.internal', 'Broken'));
+    browser.subscription!.unsubscribe.mockRejectedValueOnce(new DOMException('no', 'AbortError'));
+    await turnOff();
+    expect(push.state).toBe('on');
+    core.on('DELETE /api/v1/push/subscription', done);
+    await tryAgain();
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+
+  it('checks again after a launch that failed', async () => {
+    core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
+    await confirmPush();
+    expect(push.state).toBe('loading');
+    core.on('GET /api/v1/push', () => json(info()));
+    await tryAgain();
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+});
+
+describe('changeSettings', () => {
+  const set = (row: string, off: boolean) => (s: PushSettings) => ({
+    ...s,
+    off: [...s.off.filter((r) => r !== row), ...(off ? [row] : [])] as PushSettings['off'],
+  });
+  const puts = () =>
+    core.calls
+      .filter((c) => c.path === '/api/v1/push/settings')
+      .map((c) => JSON.parse(c.body!) as PushSettings);
+
+  /** The core answers each save when the test says so. */
+  function held() {
+    const answers: ((r: Response) => void)[] = [];
+    core.on('PUT /api/v1/push/settings', () => new Promise((r) => void answers.push(r)));
+    return answers;
+  }
+
+  beforeEach(async () => {
+    core.on('PUT /api/v1/push/settings', done);
+    await confirmPush();
+  });
+
+  it('has the new ones at once, and saves the whole of them as they came', async () => {
+    const odd = { off: ['tides'], muted: [], quiet: { from: 22 } } as unknown as PushSettings;
+    core.on('GET /api/v1/push', () => json(info({ settings: odd })));
+    await confirmPush();
+    const saving = changeSettings(set('projects', true));
+    expect(pushSettings()?.off).toEqual(['tides', 'projects']);
+    await saving;
+    expect(puts()).toEqual([{ ...odd, off: ['tides', 'projects'] }]);
+    expect(pushSettings()?.off).toEqual(['tides', 'projects']);
+  });
+
+  it('sends quick changes one after the other, each with the ones before it', async () => {
+    const answers = held();
+    const saves = [
+      changeSettings(set('projects', true)),
+      changeSettings(set('devices', true)),
+      changeSettings(set('projects', false)),
+    ];
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(answers).toHaveLength(i + 1));
+      expect(pushSettings()?.off).toEqual(['devices']);
+      answers[i](done());
+    }
+    await Promise.all(saves);
+    expect(puts().map((p) => p.off)).toEqual([['projects'], ['projects', 'devices'], ['devices']]);
+    expect(pushSettings()?.off).toEqual(['devices']);
+  });
+
+  it('takes back only the change that failed, and says why', async () => {
+    const answers = held();
+    const first = changeSettings(set('projects', true));
+    const second = changeSettings(set('devices', true));
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0](problem(400, 'notify.invalid', 'Not that one'));
+    await expect(first).rejects.toThrow('Not that one');
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(pushSettings()?.off).toEqual(['devices']);
+    answers[1](done());
+    await second;
+    expect(puts()[1].off).toEqual(['devices']);
+    expect(pushSettings()?.off).toEqual(['devices']);
+  });
+
+  it('is not undone by a read that began before it was saved', async () => {
+    let answer!: (r: Response) => void;
+    core.on('GET /api/v1/push', () => new Promise((r) => (answer = r)));
+    const reading = confirmPush();
+    await vi.waitFor(() => expect(core.count('GET /api/v1/push')).toBe(2));
+    await changeSettings(set('projects', true));
+    answer(json(info()));
+    await reading;
+    expect(pushSettings()?.off).toEqual(['projects']);
+  });
+
+  it('says that the core cannot be reached, in words', async () => {
+    core.on('PUT /api/v1/push/settings', () => {
+      throw new TypeError('Failed to fetch');
+    });
+    await expect(changeSettings(set('projects', true))).rejects.toThrow("Can't reach leto");
+    expect(pushSettings()?.off).toEqual([]);
+  });
+
+  it('says that the browser is no longer paired by the state', async () => {
+    core.on('PUT /api/v1/push/settings', () => problem(409, 'notify.device-needed'));
+    await changeSettings(set('projects', true));
+    expect(push.state).toBe('not-paired');
+    expect(pushSettings()?.off).toEqual([]);
+  });
+
+  it('sends nothing more once signed out', async () => {
+    const answers = held();
+    const saves = [changeSettings(set('projects', true)), changeSettings(set('devices', true))];
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    signOut();
+    answers[0](done());
+    await Promise.all(saves);
+    expect(puts()).toHaveLength(1);
+    expect(pushSettings()).toBeUndefined();
+  });
+});
+
+describe('testPush', () => {
+  const result = (over: object) => () => json({ id: 't', duplicate: false, delivered: 0, ...over });
+
+  beforeEach(async () => {
+    await confirmPush();
+    await turnOn();
+  });
+
+  it('says that it was sent', async () => {
+    core.on('POST /api/v1/push/test', result({ delivered: 1 }));
+    expect(await testPush()).toBe('Sent. It should arrive in a few seconds.');
+  });
+
+  it('gives the push service’s refusal in the core’s own words', async () => {
+    core.on('POST /api/v1/push/test', result({ reason: 'push-failed' }));
+    core.on('GET /api/v1/devices', () =>
+      json([
+        { name: 'Phone', push: { last_error: 'not this one' } },
+        { name: 'iPad', push: { last_error: 'the push service said 403' } },
+      ]),
+    );
+    expect(await testPush()).toBe("It couldn't be delivered: the push service said 403");
+    core.on('GET /api/v1/devices', () => problem(500, 'control.internal'));
+    expect(await testPush()).toBe("It couldn't be delivered to this device's push service.");
+  });
+
+  it('says that nobody is subscribed, and sends the subscription again', async () => {
+    core.on('POST /api/v1/push/test', result({ reason: 'no-devices' }));
+    const before = bodies().length;
+    expect(await testPush()).toBe("leto wasn't set to push to this device. Try again in a moment.");
+    await vi.waitFor(() => expect(bodies()).toHaveLength(before + 1));
+  });
+
+  it('says that the core serves no network', async () => {
+    core.on('POST /api/v1/push/test', result({ reason: 'not-networked' }));
+    expect(await testPush()).toBe("leto doesn't serve the network, so it can't push.");
+  });
+
+  it('says why when it cannot be asked', async () => {
+    core.on('POST /api/v1/push/test', () => problem(500, 'control.internal', 'Broken'));
+    expect(await testPush()).toBe("Couldn't send a test: Broken");
+    core.on(
+      'POST /api/v1/push/test',
+      () =>
+        new Response(JSON.stringify({ title: 'Too many requests', status: 429 }), {
+          status: 429,
+          headers: { 'Retry-After': '20' },
+        }),
+    );
+    expect(await testPush()).toBe('Too many requests just now. Try again in 20 seconds.');
   });
 });
