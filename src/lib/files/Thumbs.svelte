@@ -1,8 +1,11 @@
 <script lang="ts">
   // A collection's first files as a row of small pictures, as many as there is room for up to four,
   // then the number of the rest. It takes the width it is given. A picture loads once it is near
-  // the screen, since the files may be large and come over SSH. The files are named elsewhere, so
-  // assistive technology skips all of it.
+  // the screen, since the files may be large and come over SSH, and one that fails leaves an icon.
+  // The files are named elsewhere, so assistive technology skips all of it.
+  import { SvelteSet } from 'svelte/reactivity';
+  import { whereOf } from '#lib/documents/model.js';
+  import { appState } from '#lib/state.svelte.js';
   import Icon from '#lib/ui/Icon.svelte';
   import { mediaSrc, type Collection } from './model.js';
 
@@ -21,35 +24,63 @@
   const places = $derived(roomy ? 5 : Math.max(2, Math.floor((width + gap) / (least + gap))));
   const shown = $derived(count <= Math.min(places, 4) ? count : Math.min(places - 1, 4));
 
-  // An <img> waits by itself (loading="lazy"); a <video> has no such thing.
+  // Each file by its address, which no other has: its number is in it, and so is when the set was
+  // shown, so one shown again in another order starts with new pictures.
+  const tiles = $derived(
+    collection.Files.slice(0, shown).map((file, i) => ({
+      kind: file.Kind,
+      src: mediaSrc(collection, i + 1),
+    })),
+  );
+
+  // An <img> waits by itself (loading="lazy"); a <video> has no such thing. One that has loaded
+  // stays as the row leaves the screen, but a set shown again then waits until the row is near.
   let near = $state(false);
+  let taken = $state('');
+  $effect(() => {
+    if (near) taken = collection.Opened;
+  });
   function whenNear(node: HTMLElement) {
     const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return;
-        near = true;
-        observer.disconnect();
-      },
+      (entries) => (near = entries.at(-1)?.isIntersecting ?? false),
       { rootMargin: '200px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
   }
+
+  // The addresses that failed, as all do while the set's server is away: they are tried again once
+  // it is back, and a set shown again has new ones.
+  const failed = new SvelteSet<string>();
+  const connected = $derived(
+    whereOf(collection.Server, '') === '' ||
+      appState.state?.servers?.[collection.Server]?.status === 'connected',
+  );
+  let was = false;
+  $effect(() => {
+    if (connected && !was) failed.clear();
+    was = connected;
+  });
+
+  const icons = { image: 'frame', video: 'start', audio: 'audio' } as const;
 </script>
 
 <span class="thumbs" class:roomy aria-hidden="true" bind:clientWidth={width} {@attach whenNear}>
-  {#each collection.Files.slice(0, shown) as file, i (i)}
+  {#each tiles as { kind, src } (src)}
     <span class="thumb" data-thumb>
-      {#if file.Kind === 'image'}
-        <img src={mediaSrc(collection, i + 1)} alt="" loading="lazy" decoding="async" />
-      {:else if file.Kind === 'video'}
-        {#if near}
-          <!-- The time makes Safari draw a frame, which it otherwise does only once it plays. -->
-          <video src={`${mediaSrc(collection, i + 1)}#t=0.1`} preload="metadata" muted playsinline
-          ></video>
-        {/if}
-      {:else}
-        <Icon name="audio" size={24} />
+      {#if kind === 'audio' || failed.has(src)}
+        <Icon name={icons[kind]} size={24} />
+      {:else if kind === 'image'}
+        <img {src} alt="" loading="lazy" decoding="async" onerror={() => failed.add(src)} />
+      {:else if taken === collection.Opened}
+        <!-- The time makes Safari draw a frame, which it otherwise does only once it plays. -->
+        <video
+          src={`${src}#t=0.1`}
+          preload="metadata"
+          muted
+          playsinline
+          onerror={() => failed.add(src)}
+        ></video>
       {/if}
     </span>
   {/each}

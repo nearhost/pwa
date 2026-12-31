@@ -24,6 +24,7 @@ async function withFiles(page: Page, state: Partial<State> = {}): Promise<FakeAp
 
 const main = (page: Page) => page.locator('main');
 const row = (page: Page, name: string | RegExp) => main(page).getByRole('link', { name });
+const section = (page: Page, name: string) => main(page).getByRole('region', { name });
 const thumbs = (page: Page) => main(page).locator('[data-thumb]');
 
 /** Until every picture in the thumbnails has loaded. */
@@ -60,7 +61,9 @@ for (const size of sizes) {
           'api',
           'storefront',
         ]);
-        await expect(main(page).getByText('Claude Code on leto')).toBeVisible();
+        await expect(section(page, 'Homepage hero options').locator('.who')).toHaveText(
+          'leto · Claude Code',
+        );
         const link = row(page, /^Homepage hero options, 6 files/);
         await expect(link.locator('time')).toHaveAttribute('datetime', heroes.Opened);
         await expect(link.locator('time')).not.toBeEmpty();
@@ -76,7 +79,7 @@ for (const size of sizes) {
         await fits(page);
 
         // A folder looks as it did.
-        await expect(main(page).getByText('leto · Claude Code')).toBeVisible();
+        await expect(section(page, 'storefront').locator('.who')).toHaveText('leto · Claude Code');
         await expect(main(page).getByText('/Users/ecs/Code/storefront')).toBeVisible();
         await expect(row(page, /checkout\.md/)).toHaveAttribute(
           'href',
@@ -179,6 +182,144 @@ test('a set that is shown again loads its thumbnails afresh', async ({ page }) =
     .toContain(`/d/C1/1/hero-linen.jpg?v=${encodeURIComponent(Opened)}`);
 });
 
+// A set stays in the list while its server is away, and its files are then refused.
+test('a picture or video that fails leaves an icon, and is tried again once its server is back', async ({
+  page,
+}) => {
+  const media = [
+    like('C1', {
+      Server: 'build-box',
+      Files: files('hero-linen.jpg', 'checkout-demo.mp4', 'hero-stack.jpg'),
+    }),
+  ];
+  const box = (status: string) => ({ 'build-box': { status } }) as unknown as State['servers'];
+  const api = await withFiles(page, { media, documents: [], servers: box('disconnected') });
+  const [image, video] = ['/d/C1/1/hero-linen.jpg', '/d/C1/2/checkout-demo.mp4'];
+  api.mediaStatus[image] = 503;
+  api.mediaStatus[video] = 503;
+  await page.goto('/files');
+  await expect.poll(() => api.streams()).toBeGreaterThan(0);
+  await expect(thumbs(page)).toHaveCount(3);
+  for (const i of [0, 1]) {
+    await expect(thumbs(page).nth(i).locator('svg')).toBeVisible();
+    await expect(thumbs(page).nth(i).locator('img, video')).toHaveCount(0);
+  }
+  await expect(thumbs(page).nth(2).locator('img')).toBeVisible();
+
+  // More news of the same set doesn't ask for them again.
+  const asked = (path: string) => api.documentRequests.filter((r) => r.startsWith(path)).length;
+  const before = [asked(image), asked(video)];
+  api.mediaStatus = {};
+  api.state.media = [{ ...media[0], Title: 'Still away' }];
+  await api.send(envelope(2, { kind: 'config' }));
+  await expect(main(page).getByRole('heading', { level: 2 })).toHaveText('Still away');
+  await page.waitForTimeout(200);
+  expect([asked(image), asked(video)]).toEqual(before);
+
+  api.state.servers = box('connected');
+  await api.send(envelope(3, { kind: 'config' }));
+  await loaded(page);
+  await expect(thumbs(page).locator('img')).toHaveCount(2);
+  await expect(thumbs(page).nth(1).locator('video')).toHaveCount(1);
+  await expect
+    .poll(() =>
+      thumbs(page)
+        .nth(1)
+        .locator('video')
+        .evaluate((v: HTMLVideoElement) => v.videoWidth),
+    )
+    .toBe(180);
+});
+
+test('a picture that failed is tried again when the set is shown again', async ({ page }) => {
+  const media = [like('C1', { Files: files('hero-linen.jpg') })];
+  const api = await withFiles(page, { media, documents: [] });
+  api.mediaStatus['/d/C1/1/hero-linen.jpg'] = 404;
+  await page.goto('/files');
+  await expect.poll(() => api.streams()).toBeGreaterThan(0);
+  await expect(thumbs(page).locator('svg')).toBeVisible();
+  api.mediaStatus = {};
+  api.state.media = [{ ...media[0], Opened: '2026-11-27T14:25:00Z' }];
+  await api.send(envelope(2, { kind: 'config' }));
+  await expect(thumbs(page).locator('img')).toHaveCount(1);
+  await loaded(page);
+});
+
+test('a set shown again in another order never keeps a picture under another file', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // The same name from two folders is two files.
+  const [linen, stack] = files('hero-linen.jpg', 'hero-stack.jpg');
+  const Files = [linen, stack, { ...linen, Path: '/elsewhere/hero-linen.jpg' }];
+  const api = await withFiles(page, { media: [like('C1', { Files })], documents: [] });
+  await page.goto('/files');
+  await expect.poll(() => api.streams()).toBeGreaterThan(0);
+  await expect(thumbs(page).locator('img')).toHaveCount(3);
+  await loaded(page);
+  await thumbs(page)
+    .locator('img')
+    .evaluateAll((all) => all.forEach((i) => i.setAttribute('data-before', '')));
+  const Opened = '2026-11-27T14:25:00Z';
+  api.state.media = [like('C1', { Files: [stack, linen, Files[2]], Opened })];
+  await api.send(envelope(2, { kind: 'config' }));
+  await expect(thumbs(page).first().locator('img')).toHaveAttribute('src', /hero-stack/);
+  await expect(thumbs(page).locator('img')).toHaveCount(3);
+  await expect(thumbs(page).locator('[data-before]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a video far from the screen is asked for again only once it is near', async ({ page }) => {
+  const media = Array.from({ length: 40 }, (_, i) =>
+    like(`C${i}`, { Files: files('checkout-demo.mp4') }),
+  );
+  const api = await withFiles(page, { media, documents: [] });
+  const asked = (v: string) =>
+    api.documentRequests.filter(
+      (r) => r.startsWith('/d/C39/') && r.endsWith(`?v=${encodeURIComponent(v)}`),
+    ).length;
+  await page.goto('/files');
+  await expect.poll(() => api.streams()).toBeGreaterThan(0);
+  const last = main(page).getByRole('link').last();
+  await last.scrollIntoViewIfNeeded();
+  await expect.poll(() => asked(heroes.Opened)).toBeGreaterThan(0);
+  await main(page).getByRole('heading', { level: 1 }).scrollIntoViewIfNeeded();
+  await expect(last).not.toBeInViewport();
+  // The browser says that the row has left a frame later.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  // Older than the rest, so that it stays the last.
+  const Opened = '2026-11-27T14:19:00Z';
+  api.state.media = [...media.slice(0, 39), { ...media[39], Title: 'Again', Opened }];
+  await api.send(envelope(2, { kind: 'config' }));
+  await expect(main(page).getByRole('heading', { level: 2 }).last()).toHaveText('Again');
+  await page.waitForTimeout(300);
+  expect(asked(Opened)).toBe(0);
+  await last.scrollIntoViewIfNeeded();
+  await expect.poll(() => asked(Opened)).toBeGreaterThan(0);
+});
+
+test('a document’s name and folder show what they hide, and its link is untouched', async ({
+  page,
+}) => {
+  const Path = 'pl\u202eans/a\u200bb.md';
+  const documents = [
+    { ...trees[1], Root: '/src/st\u200bore', Docs: [{ Path, Opened: '2026-11-27T10:00:00Z' }] },
+  ];
+  await withFiles(page, { media: [], documents });
+  await page.goto('/files');
+  await expect(main(page).getByRole('heading', { level: 2 })).toHaveText('st<U+200B>ore');
+  await expect(main(page).getByText('/src/st<U+200B>ore')).toBeVisible();
+  const link = row(page, /a<U\+200B>b\.md/);
+  await expect(link).toContainText('pl<U+202E>ans');
+  await expect(link).toHaveAttribute(
+    'href',
+    `/files/d/T1/${Path.split('/').map(encodeURIComponent).join('/')}`,
+  );
+});
+
 test('ten configs at once lead to one more read of the session', async ({ page }) => {
   const api = await withFiles(page);
   const reads = (path: string) => api.requests.filter((r) => r.path === path).length;
@@ -249,8 +390,11 @@ test('at 320 px the list and a collection fit, with long names', async ({ page }
   await expect(row(page, /^Homepage hero options/).getByText(/^\+\d$/)).toBeVisible();
   await fits(page);
   // Who showed it reads on one line, below a title that leaves no room beside it.
-  for (const who of await main(page).getByText('Claude Code on leto').all())
+  for (const name of ['Homepage hero options', `${long}.jpg`]) {
+    const who = section(page, name).locator('.who');
+    await expect(who).toHaveText('leto · Claude Code');
     expect((await who.boundingBox())!.height).toBeLessThan(30);
+  }
   // Nothing in a row lies outside it.
   const out = await main(page)
     .locator('a:has([data-thumb])')

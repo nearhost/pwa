@@ -30,6 +30,7 @@ export type OpenedEntry = {
 /**
  * One entry per tree (its newest document), per collection and per passthrough that has a network
  * address, newest first, leaving out one opened no later than its dismissal mark.
+ * Collections come first of those opened at the same time, as in the Files list.
  */
 export function openedEntries(
   state: State | undefined,
@@ -37,23 +38,6 @@ export function openedEntries(
   dismissed: (key: string) => string | undefined,
 ): OpenedEntry[] {
   const out: OpenedEntry[] = [];
-  for (const tree of state?.documents ?? []) {
-    const newest = tree.Docs?.[0];
-    if (!newest) continue;
-    const mark = dismissed(tree.ID);
-    if (mark !== undefined && time(newest.Opened) <= time(mark)) continue;
-    out.push({
-      key: tree.ID,
-      kind: 'document',
-      href: readerHref(tree.ID, newest.Path),
-      path: newest.Path,
-      title: titleOf(newest.Path),
-      inSentence: titleOf(newest.Path),
-      where: whereOf(tree.Server, machine),
-      requester: requesterName(tree.Requester),
-      opened: newest.Opened,
-    });
-  }
   for (const c of collections(state)) {
     const mark = dismissed(c.ID);
     if (mark !== undefined && time(c.Opened) <= time(mark)) continue;
@@ -73,19 +57,38 @@ export function openedEntries(
       opened: c.Opened,
     });
   }
+  for (const tree of state?.documents ?? []) {
+    const newest = tree.Docs?.[0];
+    if (!newest) continue;
+    const mark = dismissed(tree.ID);
+    if (mark !== undefined && time(newest.Opened) <= time(mark)) continue;
+    const title = agentText(titleOf(newest.Path));
+    out.push({
+      key: tree.ID,
+      kind: 'document',
+      href: readerHref(tree.ID, newest.Path),
+      path: newest.Path,
+      title,
+      inSentence: title,
+      where: whereOf(tree.Server, machine),
+      requester: agentText(requesterName(tree.Requester)),
+      opened: newest.Opened,
+    });
+  }
   for (const pass of state?.passthroughs ?? []) {
     if (!pass.NetworkURL) continue;
     const mark = dismissed(pass.ID);
     if (mark !== undefined && time(pass.Opened) <= time(mark)) continue;
+    const label = agentText(pass.Label);
     out.push({
       key: pass.ID,
       kind: 'passthrough',
       href: pass.NetworkURL,
       path: '',
-      title: pass.Label || `Port ${pass.Remote}`,
-      inSentence: pass.Label || `port ${pass.Remote}`,
+      title: label || `Port ${pass.Remote}`,
+      inSentence: label || `port ${pass.Remote}`,
       where: whereOf(pass.Server, machine),
-      requester: requesterName(pass.Requester),
+      requester: agentText(requesterName(pass.Requester)),
       opened: pass.Opened,
     });
   }

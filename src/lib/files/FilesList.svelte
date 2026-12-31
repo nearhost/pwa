@@ -17,8 +17,8 @@
       <div class="head titled">
         <h2 id={`collection-${c.ID}`}><bdi>{nameOf(c)}</bdi></h2>
         <p class="who">
-          <bdi>{agentText(requesterName(c.Requester))}</bdi> on
-          <bdi>{whereOf(c.Server, machine)}</bdi>
+          <bdi>{whereOf(c.Server, machine)}</bdi> ·
+          <bdi>{agentText(requesterName(c.Requester))}</bdi>
         </p>
       </div>
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- collectionHref is the app's own path, escaped -->
@@ -35,9 +35,9 @@
     {@const tree = entry.tree}
     <section class="entry" aria-labelledby={`tree-${tree.id}`}>
       <div class="head">
-        <h2 id={`tree-${tree.id}`}><bdi>{tree.name}</bdi></h2>
-        <p class="who"><bdi>{tree.where}</bdi> · <bdi>{tree.requester}</bdi></p>
-        <p class="root"><bdi>{tree.root}</bdi></p>
+        <h2 id={`tree-${tree.id}`}><bdi>{agentText(tree.name)}</bdi></h2>
+        <p class="who"><bdi>{tree.where}</bdi> · <bdi>{agentText(tree.requester)}</bdi></p>
+        <p class="root"><bdi>{agentText(tree.root)}</bdi></p>
       </div>
       <ul>
         {#each tree.docs as doc (doc.path)}
@@ -46,8 +46,8 @@
             <a href={doc.href}>
               <span class="icon"><Icon name="document" size={22} /></span>
               <span class="name">
-                <bdi class="title">{doc.title}</bdi>
-                {#if doc.folder}<bdi class="folder">{doc.folder}</bdi>{/if}
+                <bdi class="title">{agentText(doc.title)}</bdi>
+                {#if doc.folder}<bdi class="folder">{agentText(doc.folder)}</bdi>{/if}
               </span>
               {#if openedLabel(doc.opened)}
                 <time datetime={doc.opened}>{openedLabel(doc.opened)}</time>
