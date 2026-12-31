@@ -10,21 +10,18 @@
   import {
     ahead,
     gridOf,
-    nextLoads,
+    keptTop,
     settleAfter,
     settledCount,
     tileRatio,
     usualRatio,
   } from './layout.js';
-  import { failureOf, failureText } from './problems.js';
+  import { Loads } from './loads.svelte.js';
+  import { failedCount, failureOf, failureText } from './problems.js';
   import Tile, { type Details } from './Tile.svelte';
 
   let { collection, machine }: { collection: Collection; machine: string } = $props();
 
-  // The core allows a device only so many streams at once. A sound that plays is one of them.
-  const most = 4;
-  // How long the core may take to say what is wrong with a file.
-  const answerWait = 15_000;
   // The narrowest tile of a row: a tall picture's words need this much.
   const narrowest = 180;
   // The words below a tile and the space to the next, about.
@@ -56,15 +53,14 @@
   const places = new SvelteMap<string, number>();
   // Those within a screen of what is in view, by key.
   const near = new SvelteSet<string>();
-  // By address: what loads now, what has, what is being asked about, and what failed, with the
-  // status the core then gave.
-  let loading = $state.raw<string[]>([]);
-  const loaded = new SvelteSet<string>();
-  const asking = new SvelteSet<string>();
-  const failed = new SvelteMap<string, number | undefined>();
+  // By address: how its loading goes, what is known of it, and whether it has had its time.
+  const loads = new Loads();
   const details = new SvelteMap<string, Details>();
   const waited = new SvelteSet<string>();
-  let sounding = $state<string>();
+  $effect(() => {
+    const srcs = tiles.map((t) => t.src);
+    untrack(() => loads.keep(srcs));
+  });
 
   let list = $state<HTMLUListElement>();
   let outerWidth = $state(0);
@@ -86,8 +82,9 @@
       : settledCount(
           tiles.map((t) => ({
             ratio: ratioOf(t),
-            failed: failed.has(t.src) || asking.has(t.src),
+            failed: ['failed', 'asking'].includes(loads.get(t.src).phase),
             waited: waited.has(t.src) ? settleAfter : 0,
+            placed: places.has(t.key),
           })),
         ),
   );
@@ -106,29 +103,76 @@
   // How far each is from being in view, in px.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read as loads are chosen, no more
   const away = new Map<string, number>();
+  // The keys of the tiles that are drawn, in order.
+  let drawn: string[] = [];
   function look() {
     if (!list || outerHeight === 0) return;
+    drawn = tiles.slice(0, shown).map((t) => t.key);
     const top = list.getBoundingClientRect().top;
     let end = 0;
     for (const [i, t] of tiles.slice(0, shown).entries()) {
       const box = list.children[i]?.getBoundingClientRect();
       if (!box) return;
       const [from, to] = [box.top - top, box.bottom - top];
-      away.set(t.key, Math.max(0, from - outerHeight, -to));
-      if (from < 2 * outerHeight && to > -outerHeight) near.add(t.key);
+      const off = Math.max(0, from - outerHeight, -to);
+      away.set(t.key, off);
+      if (off < outerHeight) near.add(t.key);
       else near.delete(t.key);
+      // A device has only so many videos at once. Its place stays, and it loads again when near.
+      if (t.kind === 'video' && off > 3 * outerHeight) loads.forget(t.src);
       end = Math.max(end, to);
     }
     room = 2 * outerHeight - end;
+    mark();
   }
+
+  // What the reader looks at: the tiles in view, first to last, and where each is. When the tiles
+  // change places, as the screen turns or the set comes in another order, the first of them that
+  // is still there goes back to where it was.
+  let view: {
+    width: number;
+    height: number;
+    tiles: { key: string; top: number; height: number }[];
+  };
+  function mark() {
+    // Not once the size has changed: the tiles have moved already.
+    if (!list || list.clientWidth !== outerWidth || list.clientHeight !== outerHeight) return;
+    const top = list.getBoundingClientRect().top;
+    const seen = [];
+    for (const [i, key] of drawn.entries()) {
+      const box = list.children[i]?.getBoundingClientRect();
+      if (!box || box.top - top >= outerHeight) break;
+      if (box.bottom > top) seen.push({ key, top: box.top - top, height: box.height });
+    }
+    view = { width: outerWidth, height: outerHeight, tiles: seen };
+  }
+  function goBack() {
+    const first = view?.tiles.find(({ key }) => tiles.slice(0, shown).some((t) => t.key === key));
+    if (!list || !first) return;
+    const box = list.children[tiles.findIndex((t) => t.key === first.key)]?.getBoundingClientRect();
+    if (!box) return;
+    const at = box.top - list.getBoundingClientRect().top;
+    const by = at - keptTop(first.top, first.height, box.height);
+    if (Math.abs(by) >= 1) list.scrollTop = Math.round(list.scrollTop + by);
+  }
+  // By this the tiles go where they go.
+  const arranged = $derived(`${collection.Opened} ${outerWidth} ${outerHeight}`);
+  let lookedAt = '';
   $effect(() => {
-    void [tiles, shown, outerWidth, outerHeight];
+    void [tiles, shown, arranged];
     // Once they are drawn: the size, and so the tiles, may first be known as effects run.
-    void tick().then(look);
+    void tick().then(() => {
+      if (arranged !== lookedAt) goBack();
+      lookedAt = arranged;
+      look();
+    });
   });
-  // Not with each step of a scroll, which would ask for files it only passes.
+
+  // Where the reader is, at once; what to load, not with each step of a scroll, which would ask for
+  // files it only passes.
   let due: ReturnType<typeof setTimeout> | undefined;
   function scrolled() {
+    mark();
     due ??= setTimeout(() => {
       due = undefined;
       look();
@@ -158,62 +202,45 @@
   });
   onDestroy(() => {
     clearTimeout(due);
+    clearTimeout(saying);
+    loads.stop();
     for (const timer of timers.values()) clearTimeout(timer);
   });
 
-  // What is on the screen first, then what is nearest to it, then what has no place yet. A file
-  // that isn't wanted any more, as it was scrolled past, gives up its request.
+  // What is on the screen first, then what is nearest to it, then what has no place yet.
   $effect(() => {
-    const wanted = (t: Item) =>
-      asking.has(t.src) || (near.has(t.key) && !loaded.has(t.src) && !failed.has(t.src));
     const placed = tiles
       .slice(0, shown)
-      .filter(wanted)
+      .filter((t) => near.has(t.key))
       .sort((a, b) => (away.get(a.key) ?? 0) - (away.get(b.key) ?? 0));
-    const next = nextLoads(
-      untrack(() => loading),
-      [...placed, ...held.filter((t) => !loaded.has(t.src))].map((t) => t.src),
-      sounding ? most - 1 : most,
-    );
-    loading = next;
+    const srcs = [...placed, ...held].map((t) => t.src);
+    untrack(() => loads.want(srcs));
   });
-
-  function ready(src: string) {
-    // Not for one that has just given up its request.
-    if (loading.includes(src) || sounding === src) loaded.add(src);
-  }
-
-  // The browser doesn't say what is wrong, so the core is asked, in the failed request's place.
-  async function ask(src: string) {
-    if (asking.has(src) || failed.has(src)) return;
-    asking.add(src);
-    loaded.delete(src);
-    let status: number | undefined;
-    try {
-      const signal = AbortSignal.timeout(answerWait);
-      status = (await fetch(src, { method: 'HEAD', cache: 'no-store', signal })).status;
-    } catch {
-      // No answer: the core or the network is away.
-    }
-    asking.delete(src);
-    failed.set(src, status);
-  }
 
   whenBack(
     () => collection.Server,
-    () => failed.clear(),
+    (reattached) => loads.restart(reattached),
   );
 
   const connected = $derived(isConnected(collection.Server));
   function problemOf(t: Item) {
-    if (!failed.has(t.src)) return undefined;
-    return failureText(
-      failureOf(failed.get(t.src), connected),
-      t.kind,
-      whereOf(collection.Server, machine),
-    );
+    const { phase, status } = loads.get(t.src);
+    if (phase !== 'failed') return undefined;
+    return failureText(failureOf(status, connected), t.kind, whereOf(collection.Server, machine));
   }
+
+  // Said once for those that fail together.
+  let said = $state('');
+  let saying: ReturnType<typeof setTimeout> | undefined;
+  const failures = $derived(tiles.filter((t) => loads.get(t.src).phase === 'failed').length);
+  $effect(() => {
+    const words = failedCount(failures);
+    clearTimeout(saying);
+    saying = setTimeout(() => (said = words), 1000);
+  });
 </script>
+
+<p class="visually-hidden" role="status">{said}</p>
 
 <!-- It scrolls by itself, so the keyboard has to reach it. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -232,7 +259,7 @@
       kind={t.kind}
       caption={t.caption}
       name={t.name}
-      src={t.src}
+      src={loads.address(t.src)}
       href={t.href}
       n={t.n}
       of={tiles.length}
@@ -241,18 +268,16 @@
       height={rowHeight}
       {ratio}
       grows={!column && t.kind === 'audio' && t.n === tiles.length}
-      load={loaded.has(t.src) || (loading.includes(t.src) && !asking.has(t.src))}
+      load={loads.has(t.src)}
       length={details.get(t.src)?.length}
       problem={problemOf(t)}
       ondetails={(d) => details.set(t.src, d)}
-      onready={() => ready(t.src)}
-      onfail={() => void ask(t.src)}
-      onundecodable={() => failed.set(t.src, 200)}
-      onretry={() => failed.delete(t.src)}
-      onsound={(on) => {
-        if (on) sounding = t.src;
-        else if (sounding === t.src) sounding = undefined;
-      }}
+      onprogress={() => loads.moved(t.src)}
+      onready={() => loads.ready(t.src)}
+      onfail={(code) => void loads.fail(t.src, code)}
+      onundecodable={() => loads.undecodable(t.src)}
+      onretry={() => loads.retry(t.src)}
+      onsound={(on) => loads.sound(t.src, on)}
     />
   {/each}
 </ul>
@@ -271,6 +296,8 @@
     margin: 0;
     padding: 24px 24px calc(24px + var(--pwa-inset-bottom));
     overflow-y: auto;
+    /* The page keeps the reader's place itself, the same in every browser. */
+    overflow-anchor: none;
     scrollbar-gutter: stable;
     list-style: none;
   }

@@ -13,6 +13,14 @@ export function letGo(node: HTMLImageElement | HTMLMediaElement) {
   };
 }
 
+/**
+ * Whether what is known of a sound or video is here, and it is still on the page: an element that
+ * has left may yet tell of what happened before. One that stops loading (suspend) may have nothing.
+ */
+export function hasDetails(node: HTMLMediaElement): boolean {
+  return node.isConnected && node.readyState >= node.HAVE_METADATA;
+}
+
 let heard: HTMLMediaElement | undefined;
 
 /** Says that node plays now, so that whatever else played stops: one file is heard at a time. */

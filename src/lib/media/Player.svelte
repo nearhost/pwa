@@ -1,15 +1,16 @@
 <script lang="ts">
   // A sound with its play button, how far it is and how long it lasts. It loads nothing until it
   // may, but plays at once when asked to.
-  import { flushSync } from 'svelte';
+  import { flushSync, onDestroy } from 'svelte';
   import Icon from '#lib/ui/Icon.svelte';
-  import { hear, letGo } from './element.js';
+  import { hasDetails, hear, letGo } from './element.js';
   import { clock } from './layout.js';
 
   let {
     src,
     name,
     load,
+    onprogress,
     onready,
     onfail,
     onsound,
@@ -19,8 +20,9 @@
     name: string;
     /** Whether to load its details, which say how long it is. */
     load: boolean;
+    onprogress?: () => void;
     onready: () => void;
-    onfail: () => void;
+    onfail: (code?: number) => void;
     /** Told as it starts and stops playing. */
     onsound?: (on: boolean) => void;
   } = $props();
@@ -47,6 +49,10 @@
     if (on && audio) hear(audio);
     onsound?.(on);
   }
+  // Its element is gone before it could say so.
+  onDestroy(() => {
+    if (playing) onsound?.(false);
+  });
 </script>
 
 <div class="player">
@@ -75,16 +81,19 @@
       preload="metadata"
       bind:this={audio}
       {@attach letGo}
+      {onprogress}
       onloadedmetadata={(e) => {
+        if (!hasDetails(e.currentTarget)) return;
         length = e.currentTarget.duration;
         onready();
       }}
       ondurationchange={(e) => (length = e.currentTarget.duration)}
       ontimeupdate={(e) => (at = e.currentTarget.currentTime)}
-      onsuspend={onready}
+      onsuspend={(e) => hasDetails(e.currentTarget) && onready()}
       onplay={() => sounds(true)}
-      onpause={() => sounds(false)}
-      onerror={onfail}
+      onpause={(e) => e.currentTarget.isConnected && sounds(false)}
+      onerror={(e) =>
+        e.currentTarget.isConnected && onfail((e.currentTarget as HTMLAudioElement).error?.code)}
     ></audio>
   {/if}
 </div>

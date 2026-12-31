@@ -3,7 +3,7 @@
   // sound that plays here, or what went wrong. The place is the page's to give (Grid.svelte).
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
-  import { letGo } from './element.js';
+  import { hasDetails, letGo } from './element.js';
   import { clock } from './layout.js';
   import Player from './Player.svelte';
   import Problem from './Problem.svelte';
@@ -31,6 +31,7 @@
     length,
     problem,
     ondetails,
+    onprogress,
     onready,
     onfail,
     onundecodable,
@@ -60,9 +61,12 @@
     length?: number;
     problem?: ReturnType<typeof failureText>;
     ondetails: (details: Details) => void;
+    /** More of it came. */
+    onprogress: () => void;
     /** Its request is done. */
     onready: () => void;
-    onfail: () => void;
+    /** With a MediaError's code, where there is one. */
+    onfail: (code?: number) => void;
     /** It was read, but has nothing this browser can show. */
     onundecodable: () => void;
     onretry: () => void;
@@ -118,7 +122,15 @@
     {@render words()}
   {:else if kind === 'audio'}
     <div class="place sound card" data-place>
-      {#key src}<Player {src} name={called} {load} {onready} {onfail} {onsound} />{/key}
+      {#key src}<Player
+          {src}
+          name={called}
+          {load}
+          {onprogress}
+          {onready}
+          {onfail}
+          {onsound}
+        />{/key}
     </div>
     {@render words()}
   {:else}
@@ -134,11 +146,12 @@
                 decoding="async"
                 {@attach letGo}
                 onload={(e) => {
+                  if (!e.currentTarget.isConnected) return;
                   const { naturalWidth, naturalHeight } = e.currentTarget as HTMLImageElement;
                   ondetails({ ratio: { width: naturalWidth, height: naturalHeight } });
                   onready();
                 }}
-                onerror={onfail}
+                onerror={(e) => e.currentTarget.isConnected && onfail()}
               />
             {:else}
               <!-- The time makes Safari draw a frame, which it otherwise does only once it plays. -->
@@ -149,6 +162,7 @@
                 playsinline
                 {@attach letGo}
                 onloadedmetadata={(e) => {
+                  if (!e.currentTarget.isConnected) return;
                   const { videoWidth, videoHeight, duration } = e.currentTarget;
                   // A picture it can't decode, beside a sound that it can, is no error to it.
                   if (videoWidth === 0) return onundecodable();
@@ -157,9 +171,12 @@
                     length: duration,
                   });
                 }}
-                onloadeddata={onready}
-                onsuspend={onready}
-                onerror={onfail}
+                {onprogress}
+                onloadeddata={(e) => hasDetails(e.currentTarget) && onready()}
+                onsuspend={(e) => hasDetails(e.currentTarget) && onready()}
+                onerror={(e) =>
+                  e.currentTarget.isConnected &&
+                  onfail((e.currentTarget as HTMLVideoElement).error?.code)}
               ></video>
             {/if}
           {/key}

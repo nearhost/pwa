@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { failureOf, failureText } from './problems.js';
+import { failedCount, failureOf, failureText, loadsAgain } from './problems.js';
 
 describe('failureOf', () => {
   it.each([
@@ -49,5 +49,31 @@ describe('failureText', () => {
       title: 'Nearhost couldn’t read this file',
       retry: true,
     });
+  });
+});
+
+describe('loadsAgain', () => {
+  it.each([
+    [200, undefined, false, true],
+    [206, 2, false, true],
+    [200, 1, false, true],
+    [200, 3, false, false],
+    [206, 4, false, false],
+    [200, undefined, true, false],
+    [404, undefined, false, false],
+    [503, 2, false, false],
+    [undefined, 2, false, false],
+  ])('%s with code %s, second: %s, is %s', (status, code, second, again) => {
+    expect(loadsAgain(status, code, second)).toBe(again);
+  });
+});
+
+describe('failedCount', () => {
+  it('counts files, and says nothing of none', () => {
+    expect([0, 1, 3].map(failedCount)).toEqual([
+      '',
+      '1 file can’t be shown',
+      '3 files can’t be shown',
+    ]);
   });
 });

@@ -26,13 +26,23 @@ export function tileRatio(width: number, height: number): number {
 
 /**
  * How many tiles from the start may be shown: every one of them has a ratio, failed, or waited
- * settleAfter.
+ * settleAfter. Never fewer than up to the last that has its place already, whatever is before it.
  */
-export function settledCount(tiles: { ratio?: number; failed: boolean; waited: number }[]): number {
+export function settledCount(
+  tiles: { ratio?: number; failed: boolean; waited: number; placed?: boolean }[],
+): number {
   const holds = tiles.findIndex(
     (t) => t.ratio === undefined && !t.failed && t.waited < settleAfter,
   );
-  return holds < 0 ? tiles.length : holds;
+  return Math.max(holds < 0 ? tiles.length : holds, tiles.findLastIndex((t) => t.placed) + 1);
+}
+
+/**
+ * Where to put the top of the tile a reader looks at, from where it was over the top of the view
+ * (negative) or below it, when its height goes from was to is: as much of it is above as before.
+ */
+export function keptTop(top: number, was: number, is: number): number {
+  return top < 0 && was > 0 ? (top / was) * is : top;
 }
 
 /**
@@ -52,14 +62,71 @@ export function ahead(room: number, pitch: number, inRow: number): number {
   return room <= 0 ? 0 : Math.min(4, Math.ceil(room / pitch) * inRow);
 }
 
+/** How many files load at once, and how many when some of them have stalled. */
+export const mostLoads = 4;
+export const mostRequests = 8;
+
+/** How long a load may show no progress, in ms, before another may start beside it. */
+export const stallAfter = 10_000;
+
+export interface Running {
+  src: string;
+  /** When it started, and when it last showed progress. */
+  started: number;
+  moved: number;
+  /** Not to be stopped: a sound someone started, or a question about a file that failed. */
+  fixed?: boolean;
+}
+
+export interface Waiting {
+  src: string;
+  /** When it gave up its request for others, if it did. */
+  gaveUp?: number;
+}
+
 /**
- * What loads next: what is loading and still wanted, then the most urgent of wanted (most urgent
- * first), up to most of them.
+ * What to do so that the files waiting, the first to go first, load as they may. A load that has
+ * stalled goes on, as a large picture over a slow link has to, but another starts beside it. With
+ * mostRequests running, the one that has run longest gives up its request, to wait behind the rest.
+ * That is not for one that has just given up its own: it waits as long as a load takes to stall.
+ * sounds is how many files play that aren't in running; for one, the last load started stops.
  */
-export function nextLoads(loading: string[], wanted: string[], most: number): string[] {
-  const kept = loading.filter((src) => wanted.includes(src)).slice(0, most);
-  const more = wanted.filter((src) => !kept.includes(src));
-  return [...kept, ...more.slice(0, most - kept.length)];
+export function nextLoads(
+  running: Running[],
+  waiting: Waiting[],
+  now: number,
+  sounds = 0,
+): { start: string[]; stop: string[]; giveUp: string[] } {
+  const stalled = (r: Running) => now - r.moved >= stallAfter;
+  const byAge = [...running].sort((a, b) => a.started - b.started);
+  const movable = byAge.filter((r) => !r.fixed);
+  const active = byAge.filter((r) => !stalled(r));
+  let free = mostLoads - sounds - active.length;
+  const over = sounds > 0 && free < 0 ? free : 0;
+  const stop = over < 0 ? movable.filter((r) => !stalled(r)).slice(over) : [];
+  const start: string[] = [];
+  const giveUp: string[] = [];
+  for (const { src, gaveUp } of waiting) {
+    if (free <= 0) break;
+    if (running.length - giveUp.length + start.length + sounds >= mostRequests) {
+      if (gaveUp !== undefined && now - gaveUp < stallAfter) continue;
+      const longest = movable.shift();
+      if (!longest) break;
+      giveUp.push(longest.src);
+      if (!stalled(longest)) free++;
+    }
+    start.push(src);
+    free--;
+  }
+  return { start, stop: stop.map((r) => r.src), giveUp };
+}
+
+/** When nextLoads may next answer otherwise by itself, if it may. */
+export function nextLook(running: Running[], waiting: Waiting[], now: number): number | undefined {
+  if (waiting.length === 0) return undefined;
+  const times = [...running.map((r) => r.moved), ...waiting.map((w) => w.gaveUp ?? -Infinity)];
+  const next = Math.min(...times.map((t) => t + stallAfter).filter((t) => t > now));
+  return Number.isFinite(next) ? next : undefined;
 }
 
 /** A length of time as a player shows it, "0:24" or "1:02:03"; empty when it isn't known. */

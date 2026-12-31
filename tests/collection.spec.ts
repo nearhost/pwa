@@ -99,6 +99,20 @@ async function attached(api: FakeApi) {
   await expect.poll(() => api.streams()).toBeGreaterThan(0);
 }
 
+/** From here time passes only as the test says, with page.clock.runFor. */
+async function stopClock(page: Page) {
+  await page.clock.install({ time: new Date('2026-12-31T12:00:00') });
+  await page.clock.pauseAt(new Date('2026-12-31T12:00:01'));
+}
+
+/** The set comes again: its files have new addresses. */
+async function showAgain(api: FakeApi, set: Collection, seq = 2) {
+  const Opened = `2026-11-27T14:${20 + seq}:00Z`;
+  api.state.media = [{ ...set, Opened }];
+  await api.send(envelope(seq, { kind: 'config' }));
+  return Opened;
+}
+
 async function pictures(page: Page, n: number) {
   await expect
     .poll(() =>
@@ -315,12 +329,14 @@ test('a slow file holds back those after it for a while, then keeps the place it
   const Files = [linen, demo, stack].map((f, i) => file(f, `${i}-${f.Name}`));
   const { answers, askedFor } = await open(page, collection(Files));
   const go = hold(answers, Files[1].Name);
+  await stopClock(page);
   await page.goto('/files/m/C1');
   await expect(tiles(page)).toHaveCount(1);
   await expect.poll(() => askedFor(Files[2].Name).length).toBe(1);
-  await page.waitForTimeout(400);
+  await page.clock.runFor(1400);
   await expect(tiles(page)).toHaveCount(1);
-  await expect(tiles(page)).toHaveCount(3, { timeout: 3000 });
+  await page.clock.runFor(200);
+  await expect(tiles(page)).toHaveCount(3);
   await pictures(page, 2);
   const before = await boxes(page);
   expect(Math.abs(before[1].width / before[1].height - 16 / 9)).toBeLessThan(0.02);
@@ -417,6 +433,11 @@ test('each problem takes its tile’s place, and the others still load', async (
   await expect(place(unread).getByText('Nearhost couldn’t read this file')).toBeVisible();
   const again = unread.getByRole('button', { name: 'Try again' });
   expect((await again.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Focus may land on a problem, which then says what it is; all are said once.
+  await expect(tile(page, stack.Name).getByRole('group')).toHaveAccessibleName(
+    'This file isn’t there any more',
+  );
+  await expect(main(page).getByRole('status')).toHaveText('5 files can’t be shown');
   // Whatever was tried again as the stream first opened is done.
   await attached(api);
   await page.waitForTimeout(300);
@@ -588,4 +609,298 @@ test('the keyboard goes through the tiles in order', async ({ page, browserName 
     await page.keyboard.press(next);
     await expect(stop).toBeFocused();
   }
+});
+
+test('a picture whose transfer broke once is shown, and one that can’t be decoded says so after a second', async ({
+  page,
+}) => {
+  const { api, answers, asked } = await open(page, collection([linen, stack]));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await pictures(page, 2);
+  let broken = 0;
+  answers.set(linen.Name, (route) =>
+    route.request().method() === 'GET' && broken++ === 0 ? route.abort() : route.fallback(),
+  );
+  answers.set(stack.Name, (route) =>
+    route.fulfill({ contentType: 'image/jpeg', body: 'not what it says it is' }),
+  );
+  const v = await showAgain(api, collection([linen, stack]));
+  await expect(tile(page, stack.Name).getByText('This device can’t show this image')).toBeVisible();
+  await pictures(page, 1);
+  const methods = (name: string) =>
+    asked.filter((r) => r.v === v && r.path.endsWith(name)).map((r) => r.method);
+  expect(methods(linen.Name)).toEqual(['GET', 'HEAD', 'GET']);
+  expect(methods(stack.Name)).toEqual(['GET', 'HEAD', 'GET', 'HEAD']);
+});
+
+test('a question still open as the app is back doesn’t decide about a file that loads', async ({
+  page,
+}) => {
+  const { api, answers, askedFor } = await open(page, collection([linen]));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await pictures(page, 1);
+  let away = true;
+  let answer = () => {};
+  const asking = new Promise<void>((resolve) => (answer = resolve));
+  answers.set(linen.Name, async (route) => {
+    if (route.request().method() === 'HEAD') {
+      await asking;
+      return route.fallback().catch(() => {});
+    }
+    return away ? route.fulfill({ status: 502 }) : route.fallback();
+  });
+  await showAgain(api, collection([linen]));
+  await expect.poll(() => askedFor(linen.Name, 'HEAD').length).toBe(1);
+  away = false;
+  await api.drop();
+  await expect.poll(() => api.streams(), { timeout: 10_000 }).toBe(2);
+  answer();
+  await pictures(page, 1);
+  await page.waitForTimeout(300);
+  await expect(list(page).getByRole('group')).toHaveCount(0);
+  await expect(tiles(page).locator('img')).toHaveCount(1);
+});
+
+test('a set shown again in another order keeps what the reader looks at in its place', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const Files = copies(linen, 30);
+  const { api, answers } = await open(page, collection(Files));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect.poll(() => tiles(page).count()).toBeGreaterThan(5);
+  await expect
+    .poll(async () => {
+      await list(page).evaluate((ul) => ul.scrollTo(0, 2000));
+      return list(page).evaluate((ul) => ul.scrollTop);
+    })
+    .toBe(2000);
+  await page.waitForTimeout(300);
+  const inView = () =>
+    tiles(page).evaluateAll((all) => {
+      const top = all[0].parentElement!.getBoundingClientRect().top;
+      const first = all.find((li) => li.getBoundingClientRect().bottom > top)!;
+      return { name: first.textContent!.trim(), y: first.getBoundingClientRect().top };
+    });
+  const [count, before] = [await tiles(page).count(), await inView()];
+  expect(count).toBeLessThan(30);
+  // To the pixel, as a scroll is in whole ones.
+  const stays = async () => {
+    const now = await inView();
+    expect(now.name).toBe(before.name);
+    expect(Math.abs(now.y - before.y)).toBeLessThanOrEqual(1);
+  };
+  const go = hold(answers, Files[29].Name);
+  await showAgain(api, collection([Files[29], ...Files.slice(0, 29)]));
+  await expect(tiles(page).first()).toContainText('30-hero-linen.jpg');
+  expect(await tiles(page).count()).toBeGreaterThan(count);
+  await stays();
+  await page.waitForTimeout(1000);
+  go();
+  await page.waitForTimeout(300);
+  await stays();
+});
+
+test('turning the screen keeps the reader at the same file', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, collection(copies(linen, 30)));
+  await page.goto('/files/m/C1');
+  const ninth = tile(page, '9-hero-linen.jpg').first();
+  // With enough after it, it can be scrolled to the top.
+  await expect(async () => {
+    await list(page).evaluate((ul) => ul.scrollTo(0, ul.scrollHeight));
+    expect(await tiles(page).count()).toBeGreaterThan(14);
+  }).toPass();
+  await ninth.evaluate((li) => li.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(200);
+  for (const [width, height] of [
+    [844, 390],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(300);
+    await expect(ninth).toBeInViewport({ ratio: 0.3 });
+  }
+});
+
+/** The names of the files asked for, each once, in order. */
+const names = (asked: Asked[]) => [
+  ...new Set(asked.map((r) => decodeURIComponent(r.path.split('/').at(-1)!))),
+];
+
+for (const [n, hung] of [
+  [6, 4],
+  [12, 8],
+] as const) {
+  test(`of ${n} pictures the first ${hung} never answer, and the rest load`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    const Files = copies(linen, n);
+    const { asked, answers } = await open(page, collection(Files));
+    for (const { Name } of Files.slice(0, hung)) hold(answers, Name);
+    await stopClock(page);
+    await page.goto('/files/m/C1');
+    await expect.poll(() => names(asked).length).toBe(4);
+    await page.clock.runFor(9000);
+    expect(names(asked)).toHaveLength(4);
+    await page.clock.runFor(1500);
+    if (hung === 8) {
+      await expect.poll(() => names(asked).length).toBe(8);
+      await page.clock.runFor(9000);
+      expect(names(asked)).toHaveLength(8);
+      await page.clock.runFor(1500);
+    }
+    await pictures(page, n - hung);
+    for (const { Name } of Files.slice(hung))
+      expect(asked.filter((r) => r.path.endsWith(`/${Name}`))).toHaveLength(1);
+  });
+}
+
+test('a picture that takes twelve seconds is shown, and was asked for once', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const Files = copies(linen, 6);
+  const { answers, askedFor } = await open(page, collection(Files));
+  const all = Files.slice(0, 4).map(({ Name }) => hold(answers, Name));
+  await stopClock(page);
+  await page.goto('/files/m/C1');
+  await expect.poll(() => askedFor(Files[3].Name).length).toBe(1);
+  await page.clock.runFor(12_000);
+  await pictures(page, 2);
+  for (const go of all) go();
+  await pictures(page, 6);
+  for (const { Name } of Files) expect(askedFor(Name)).toHaveLength(1);
+});
+
+test('what loads as the connection is lost starts again once it is back', async ({ page }) => {
+  const { api, answers, askedFor } = await open(page, collection([linen]));
+  hold(answers, linen.Name);
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect.poll(() => askedFor(linen.Name).length).toBe(1);
+  await page.waitForTimeout(200);
+  // The stream's first opening is no reason to.
+  expect(askedFor(linen.Name)).toHaveLength(1);
+  answers.clear();
+  await api.drop();
+  await pictures(page, 1);
+  expect(askedFor(linen.Name)).toHaveLength(2);
+});
+
+test('a sound that is gone or fails as it plays gives back its place', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const Files = [sound, ...copies(linen, 6)];
+  const { api, answers, asked } = await open(page, collection(Files));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await pictures(page, 6);
+  const play = list(page).getByRole('button', { name: 'Play Order placed sound' });
+  const loadsAtOnce = (v: string) =>
+    names(asked.filter((r) => r.v === v && r.path.endsWith('.jpg'))).length;
+  await play.click();
+  await expect(list(page).getByRole('button', { name: /^Pause/ })).toBeVisible();
+  for (const { Name } of Files.slice(1)) hold(answers, Name);
+  let v = await showAgain(api, collection(Files));
+  await expect.poll(() => loadsAtOnce(v)).toBe(4);
+
+  // It is to play before it is there, and then can't be.
+  let go = () => {};
+  const broken = new Promise<void>((resolve) => (go = resolve));
+  answers.set(sound.Name, async (route) => {
+    await broken;
+    await route.fulfill({ contentType: 'audio/mpeg', body: 'not a sound' }).catch(() => {});
+  });
+  v = await showAgain(api, collection(Files), 3);
+  await play.click();
+  await expect(list(page).getByRole('button', { name: /^Pause/ })).toBeVisible();
+  await expect.poll(() => loadsAtOnce(v)).toBe(3);
+  go();
+  await expect(list(page).getByText('This device can’t play this sound')).toBeVisible();
+  await expect.poll(() => loadsAtOnce(v)).toBe(4);
+});
+
+test('a sound paused before it is there takes no place once it is', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const pics = copies(linen, 6);
+  const Files = [...pics.slice(0, 4), sound, ...pics.slice(4)];
+  const { answers, askedFor } = await open(page, collection(Files));
+  const all = pics.map(({ Name }) => hold(answers, Name));
+  const go = hold(answers, sound.Name);
+  await page.goto('/files/m/C1');
+  const button = (name: RegExp) => list(page).getByRole('button', { name });
+  await expect.poll(() => askedFor(pics[3].Name).length).toBe(1);
+  await button(/^Play/).click();
+  await expect.poll(() => askedFor(sound.Name).length).toBe(1);
+  await button(/^Pause/).click();
+  await expect(button(/^Play/)).toBeVisible();
+  go();
+  await expect(list(page).getByText('0:00 / 0:03')).toBeVisible();
+  all[0]();
+  await expect.poll(() => askedFor(pics[4].Name).length).toBe(1);
+  all[1]();
+  await expect.poll(() => askedFor(pics[5].Name).length).toBe(1);
+});
+
+test('a video that stops loading with nothing to show keeps its place in the queue', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const Files = copies(demo, 5);
+  const { answers, asked } = await open(page, collection(Files));
+  for (const { Name } of Files) hold(answers, Name);
+  await page.goto('/files/m/C1');
+  await expect.poll(() => names(asked).length).toBe(4);
+  // The fifth has its place by now, and waits.
+  await expect(tiles(page)).toHaveCount(5);
+  await tiles(page)
+    .locator('video')
+    .evaluateAll((all) => all.forEach((v) => v.dispatchEvent(new Event('suspend'))));
+  await page.waitForTimeout(300);
+  expect(names(asked)).toHaveLength(4);
+});
+
+test('a question about a file ends with the page, and with the file’s address', async ({
+  page,
+}) => {
+  const { api, answers, askedFor } = await open(page, collection([linen]));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await pictures(page, 1);
+  let ended = 0;
+  page.on('requestfailed', (r) => void (r.method() === 'HEAD' && ended++));
+  answers.set(linen.Name, async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ status: 500 });
+    await new Promise(() => {});
+  });
+  await showAgain(api, collection([linen]));
+  await expect.poll(() => askedFor(linen.Name, 'HEAD').length).toBe(1);
+  await showAgain(api, collection([linen]), 3);
+  await expect.poll(() => ended).toBe(1);
+  await expect.poll(() => askedFor(linen.Name, 'HEAD').length).toBe(2);
+  await main(page).getByRole('link', { name: 'Back to files' }).click();
+  await expect.poll(() => ended).toBe(2);
+});
+
+test('a video far from the screen is let go, keeps its box, and loads again when it is near', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const Files = [demo, linen, ...copies(linen, 20)];
+  const { askedFor } = await open(page, collection(Files));
+  await page.goto('/files/m/C1');
+  const first = tiles(page).first();
+  await expect(first.getByText('0:03')).toBeVisible();
+  await pictures(page, await tiles(page).locator('img').count());
+  const height = (await place(first).boundingBox())!.height;
+  await expect(async () => {
+    await list(page).evaluate((ul) => ul.scrollTo(0, ul.scrollHeight));
+    await expect(first.locator('video')).toHaveCount(0, { timeout: 100 });
+  }).toPass();
+  expect((await place(first).boundingBox())!.height).toBe(height);
+  await expect(tiles(page).nth(1).locator('img')).toHaveCount(1);
+  const before = askedFor(demo.Name).length;
+  await list(page).evaluate((ul) => ul.scrollTo(0, 0));
+  await expect(first.locator('video')).toHaveCount(1);
+  await expect.poll(() => askedFor(demo.Name).length).toBeGreaterThan(before);
 });

@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ahead, clock, gridOf, nextLoads, settleAfter, settledCount, tileRatio } from './layout.js';
+import {
+  ahead,
+  clock,
+  gridOf,
+  nextLoads,
+  settleAfter,
+  settledCount,
+  tileRatio,
+  keptTop,
+  nextLook,
+  stallAfter,
+  type Running,
+} from './layout.js';
 
 describe('tileRatio', () => {
   it.each([
@@ -33,6 +45,15 @@ describe('settledCount', () => {
     expect(settleAfter).toBe(1500);
     expect(settledCount([known, { failed: true, waited: 0 }, known])).toBe(3);
     expect(settledCount([known, { failed: false, waited: 1500 }, known])).toBe(3);
+  });
+});
+
+describe('settledCount, once some have their places', () => {
+  it('never drops a tile that has one, whatever is before it now', () => {
+    const waiting = { failed: false, waited: 0 };
+    const placed = { ratio: 1, failed: false, waited: 0, placed: true };
+    expect(settledCount([waiting, placed, waiting, placed, waiting])).toBe(4);
+    expect(settledCount([placed, waiting])).toBe(1);
   });
 });
 
@@ -72,17 +93,94 @@ describe('ahead', () => {
 });
 
 describe('nextLoads', () => {
-  it('starts the most urgent, up to the most there may be', () => {
-    expect(nextLoads([], ['a', 'b', 'c'], 2)).toEqual(['a', 'b']);
+  const run = (src: string, started = 0, over: Partial<Running> = {}): Running => ({
+    src,
+    started,
+    moved: started,
+    ...over,
+  });
+  const wait = (...all: string[]) => all.map((src) => ({ src }));
+  const nothing = { start: [], stop: [], giveUp: [] };
+
+  it('starts the most urgent, up to four', () => {
+    expect(nextLoads([], wait('a', 'b', 'c', 'd', 'e'), 0).start).toEqual(['a', 'b', 'c', 'd']);
+    expect(
+      nextLoads(
+        ['a', 'b', 'c'].map((s) => run(s)),
+        wait('d', 'e'),
+        1,
+      ).start,
+    ).toEqual(['d']);
   });
 
-  it('keeps what has started while it is wanted, whatever is more urgent now', () => {
-    expect(nextLoads(['c', 'd'], ['a', 'c', 'd'], 2)).toEqual(['c', 'd']);
-    expect(nextLoads(['c', 'd'], ['a', 'b', 'd'], 2)).toEqual(['d', 'a']);
+  const four = ['a', 'b', 'c', 'd'].map((s) => run(s));
+
+  it('leaves what runs alone while it makes progress', () => {
+    expect(nextLoads(four, wait('e'), stallAfter - 1)).toEqual(nothing);
+    const moving = four.map((r) => ({ ...r, moved: 50_000 }));
+    expect(nextLoads(moving, wait('e'), 50_001)).toEqual(nothing);
   });
 
-  it('drops the last started when fewer may load', () => {
-    expect(nextLoads(['a', 'b'], ['a', 'b', 'c'], 1)).toEqual(['a']);
+  it('starts another beside each that has stalled, which goes on', () => {
+    const now = stallAfter;
+    expect(nextLoads(four, wait('e', 'f'), now)).toEqual({ ...nothing, start: ['e', 'f'] });
+    const one = [{ ...four[0] }, ...four.slice(1).map((r) => ({ ...r, moved: 5000 }))];
+    expect(nextLoads(one, wait('e', 'f'), now).start).toEqual(['e']);
+  });
+
+  const eight = [...four, ...['e', 'f', 'g', 'h'].map((s) => run(s, stallAfter))];
+
+  it('with eight running, has the longest one give up for each that waits', () => {
+    const now = 2 * stallAfter;
+    expect(nextLoads(eight, wait('i', 'j'), now)).toEqual({
+      ...nothing,
+      start: ['i', 'j'],
+      giveUp: ['a', 'b'],
+    });
+    expect(nextLoads(eight, [], now)).toEqual(nothing);
+    // Whatever waits, those started with it are four.
+    const many = wait('i', 'j', 'k', 'l', 'm', 'n');
+    expect(nextLoads(eight, many, now).giveUp).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('has none give up for one that has just done so itself', () => {
+    const now = 2 * stallAfter;
+    const waiting = [{ src: 'z', gaveUp: now - 1 }];
+    expect(nextLoads(eight, waiting, now)).toEqual(nothing);
+    expect(nextLoads(eight, waiting, now + stallAfter).giveUp).toEqual(['a']);
+    expect(nextLoads(eight.slice(1), waiting, now).start).toEqual(['z']);
+  });
+
+  it('never stops a question or a sound', () => {
+    const fixed = eight.map((r) => ({ ...r, fixed: r.src !== 'c' }));
+    const now = 2 * stallAfter;
+    expect(nextLoads(fixed, wait('i', 'j'), now)).toEqual({
+      ...nothing,
+      start: ['i'],
+      giveUp: ['c'],
+    });
+  });
+
+  it('makes room for a sound that plays, by the last started', () => {
+    const running = four.map((r, i) => ({ ...r, started: i }));
+    expect(nextLoads(running, wait('e'), 10, 1)).toEqual({ ...nothing, stop: ['d'] });
+    expect(nextLoads(running.slice(1), wait('e'), 10, 1)).toEqual(nothing);
+  });
+
+  it('is to be asked again when the next one stalls or may go again', () => {
+    expect(nextLook(four, [], 5)).toBeUndefined();
+    expect(nextLook(four, wait('e'), 5)).toBe(stallAfter);
+    expect(nextLook(eight, wait('i'), stallAfter)).toBe(2 * stallAfter);
+    expect(nextLook(four, [{ src: 'z', gaveUp: 500 }], stallAfter)).toBe(stallAfter + 500);
+    expect(nextLook(four, wait('e'), stallAfter)).toBeUndefined();
+  });
+});
+
+describe('keptTop', () => {
+  it('keeps a tile where it was, or the same part of one that is half gone', () => {
+    expect(keptTop(120, 200, 400)).toBe(120);
+    expect(keptTop(-50, 200, 200)).toBe(-50);
+    expect(keptTop(-300, 600, 200)).toBe(-100);
   });
 });
 

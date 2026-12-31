@@ -7,7 +7,7 @@
 </script>
 
 <!-- Focus comes here when what had it is gone and there is nothing to press. -->
-<div class="problem" tabindex="-1" data-problem>
+<div class="problem" role="group" aria-label={says.title} tabindex="-1" data-problem>
   <div class="says">
     <span class="icon"><Icon name="warning" size={22} /></span>
     <p class="title">{says.title}</p>

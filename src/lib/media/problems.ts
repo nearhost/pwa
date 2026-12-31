@@ -16,6 +16,25 @@ export function failureOf(status: number | undefined, connected: boolean): Failu
   return 'unreadable';
 }
 
+/**
+ * Whether to load a file that failed once more before saying so: the core can read it, so it's the
+ * browser that can't, or the transfer broke. The browser may say that it is the first (code is a
+ * MediaError's: 3 can't decode, 4 not supported); otherwise a second failure does.
+ */
+export function loadsAgain(
+  status: number | undefined,
+  code: number | undefined,
+  second: boolean,
+): boolean {
+  return (status === 200 || status === 206) && code !== 3 && code !== 4 && !second;
+}
+
+/** What is said, once, of how many files can't be shown. */
+export function failedCount(n: number): string {
+  if (n === 0) return '';
+  return n === 1 ? '1 file can’t be shown' : `${n} files can’t be shown`;
+}
+
 const unplayable = {
   image: { title: 'This device can’t show this image', instead: 'a PNG' },
   video: { title: 'This device can’t play this video', instead: 'an MP4' },
