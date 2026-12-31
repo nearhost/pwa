@@ -6,7 +6,8 @@
 //
 // Pushed notifications are the one thing from the core it does keep: each push is shown and then
 // kept on the device (#lib/notifications/stored.ts), so it can be read while the core can't be
-// reached. A tap on one opens its link or the app (#lib/notifications/worker.ts).
+// reached. A tap on one opens its link or the app, and tells the core that it is read
+// (#lib/notifications/worker.ts).
 //
 // Navigations go to the network first: the core always serves the app it has now. Only when the
 // network gives no answer, or none within 4 s (a VPN with no route swallows requests rather than

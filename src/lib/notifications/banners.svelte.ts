@@ -175,11 +175,22 @@ export function placeOf(
   return isOwn ? 'page' : 'list';
 }
 
-/** Whether all of it is where the person can see, above a keyboard that is up. */
-export function isInSight({ top, bottom }: Pick<DOMRect, 'top' | 'bottom'>): boolean {
+/** Whether all of it is where the person can see, above a keyboard and in what is zoomed in on. */
+export function isInSight({
+  top,
+  bottom,
+  left,
+  right,
+}: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>): boolean {
   const sight = window.visualViewport;
   if (!sight) return true;
-  return top >= sight.offsetTop - 1 && bottom <= sight.offsetTop + sight.height + 1;
+  const { offsetTop, offsetLeft, height, width } = sight;
+  return (
+    top >= offsetTop - 1 &&
+    bottom <= offsetTop + height + 1 &&
+    left >= offsetLeft - 1 &&
+    right <= offsetLeft + width + 1
+  );
 }
 
 /** Whether it is whole on the screen, with nothing of the app over it. */

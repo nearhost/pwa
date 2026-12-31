@@ -456,8 +456,10 @@ describe('a request on the screen', () => {
 
   it.each([
     ['scrolled away', -40, undefined],
-    ['behind the keyboard', 400, { offsetTop: 0, height: 420 }],
-    ['above what is in sight', 100, { offsetTop: 150, height: 420 }],
+    ['behind the keyboard', 400, { offsetTop: 0, height: 420, offsetLeft: 0, width: 390 }],
+    ['above what is in sight', 100, { offsetTop: 150, height: 420, offsetLeft: 0, width: 390 }],
+    ['left of what is in sight', 100, { offsetTop: 0, height: 600, offsetLeft: 60, width: 330 }],
+    ['right of what is in sight', 100, { offsetTop: 0, height: 600, offsetLeft: 0, width: 330 }],
   ])('is not told of while its page’s heading is %s', async (_, top, visualViewport) => {
     goTo('/approve/r1');
     vi.stubGlobal('window', Object.assign(new EventTarget(), { visualViewport }));
@@ -483,6 +485,18 @@ describe('a request on the screen', () => {
     rows = { '[data-proposal-banner]': -100 };
     await show({ ...request('r1'), id: 'scrolled' });
     expect(shown()).toEqual(['request:r1']);
+  });
+
+  it('in the list of all has a banner when its row is partly beside what is in sight', async () => {
+    const visualViewport = { offsetTop: 0, height: 600, offsetLeft: 100, width: 200 };
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { visualViewport }));
+    goTo('/waiting');
+    rows = { '/approve/r1': 200 };
+    await asks('r1');
+    come(request('r1'));
+    await frame();
+    expect(ids()).toEqual(['request:r1']);
+    expect(shown()).toEqual([]);
   });
 
   it('in the list of all is told of as shown when its row is in view', async () => {

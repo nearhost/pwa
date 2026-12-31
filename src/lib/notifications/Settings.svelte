@@ -104,7 +104,12 @@
   {#if push.state === 'loading'}
     {#if error}
       <div class="card said">
-        <p class="error" role="alert">{error}</p>
+        <div class="words">
+          <div role="status">
+            {#if turning}<p>{turning}</p>{/if}
+          </div>
+          {#if !turning}<p class="error" role="alert">{error}</p>{/if}
+        </div>
         <button
           type="button"
           class="plain"
@@ -276,8 +281,9 @@
     padding: 12px 18px;
   }
 
-  .said p {
+  .words {
     flex: 1 1 220px;
+    min-width: 0;
   }
 
   li + li {

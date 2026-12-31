@@ -2,7 +2,7 @@
 import type { LabelPart } from './payload.js';
 import { changeSettings, failureText, type SettingsChange } from './push.svelte.js';
 
-/** How long it stays, unless the focus is in it. */
+/** How long it stays, unless it has an Undo and the focus is in it. */
 export const stays = 10_000;
 
 export interface Done {
@@ -28,8 +28,7 @@ export async function undoDone() {
   if (!undo) return;
   last = undefined;
   try {
-    await changeSettings(undo);
-    last = { parts: [{ text: 'Undone.' }] };
+    if (await changeSettings(undo)) last = { parts: [{ text: 'Undone.' }] };
   } catch (error) {
     last = { parts: [{ text: failureText(error) }], undo };
   }

@@ -341,15 +341,16 @@ export function failureText(error: unknown): string {
 
 /**
  * Makes change to this device's settings, at once, and saves it. If that fails, only this change
- * is taken back, and it rejects with why (failureText). change may run more than once, and must
- * leave settings that have it already as they are.
+ * is taken back, and it rejects with why (failureText). Resolves with whether the core has it: not
+ * once this device can have no settings, which the state says. change may run more than once, and
+ * must leave settings that have it already as they are.
  */
-export function changeSettings(change: SettingsChange): Promise<void> {
+export function changeSettings(change: SettingsChange): Promise<boolean> {
   const since = signedIn;
   changes = [...changes, change];
   const save = lastSave.then(async () => {
     try {
-      await saveNow(change, () => since === signedIn);
+      return await saveNow(change, () => since === signedIn);
     } finally {
       changes = changes.filter((c) => c !== change);
     }
@@ -358,24 +359,25 @@ export function changeSettings(change: SettingsChange): Promise<void> {
   return save;
 }
 
-async function saveNow(change: SettingsChange, current: () => boolean): Promise<void> {
+async function saveNow(change: SettingsChange, current: () => boolean): Promise<boolean> {
   const failed = "Couldn't save it";
-  if (!current() || !info) return;
+  if (!current() || !info) return false;
   const end = new AbortController();
   let sent = false;
   try {
     // The whole of the settings is sent, so what the core has must be known.
     if (unsure) await readSettings(current);
-    if (!current()) return;
+    if (!current()) return false;
     const next = change(info.settings);
     sent = true;
     await answered(apiClient().send('PUT', '/v1/push/settings', next, { signal: end.signal }));
-    if (current()) haveSettings(next);
-    return;
+    if (!current()) return false;
+    haveSettings(next);
+    return true;
   } catch (error) {
     // One that took too long must not reach the core after the next.
     end.abort();
-    if (!current() || refused(error)) return;
+    if (!current() || refused(error)) return false;
     if (!sent || error instanceof ApiError) throw new Unsaved(because(failed, error));
     // Its answer was lost, so the core may have taken it all the same.
     saves++;
@@ -383,10 +385,11 @@ async function saveNow(change: SettingsChange, current: () => boolean): Promise<
     try {
       await readSettings(current);
     } catch (again) {
-      if (!current() || refused(again)) return;
+      if (!current() || refused(again)) return false;
       throw new Unsaved(because("Can't tell whether it was saved", again), true);
     }
-    if (!current() || has(info.settings, change)) return;
+    if (!current()) return false;
+    if (has(info.settings, change)) return true;
     throw new Unsaved(because(failed, error));
   }
 }

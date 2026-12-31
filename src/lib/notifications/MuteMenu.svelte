@@ -49,6 +49,8 @@
   const choices = () => [...(menu?.querySelectorAll<HTMLElement>('button') ?? [])];
 
   async function show() {
+    // It could lie over the menu.
+    sayDone(undefined);
     open = true;
     up = false;
     await tick();
@@ -96,8 +98,8 @@
     sayDone(undefined);
     hide();
     try {
-      await changeSettings(change);
-      if (mine === tries && done) sayDone(done);
+      const isThere = await changeSettings(change);
+      if (isThere && mine === tries && done) sayDone(done);
     } catch (e) {
       if (mine === tries) error = e;
     }

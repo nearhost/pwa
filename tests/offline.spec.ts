@@ -157,6 +157,7 @@ test.describe('the service worker', () => {
       const scope = self as unknown as {
         registration: { showNotification: (title: string) => Promise<void> };
         clients: { openWindow: (url: string) => Promise<null> };
+        fetch: typeof fetch;
       };
       const shown: string[] = [];
       const opened: string[] = [];
@@ -164,6 +165,12 @@ test.describe('the service worker', () => {
       scope.clients.openWindow = async (url) => {
         opened.push(url);
         return null;
+      };
+      const told: string[] = [];
+      scope.fetch = async (input, init) => {
+        if (init?.method !== 'POST') return new Response('{"csrf":"token"}');
+        told.push(`${input as string} ${init.body as string}`);
+        return new Response(null, { status: 204 });
       };
       async function dispatch(type: string, fields: object) {
         let done: Promise<unknown> | undefined;
@@ -181,11 +188,12 @@ test.describe('the service worker', () => {
       await dispatch('notificationclick', {
         notification: { data: { id: 'n1', link: '/approve/a1' }, close: () => {} },
       });
-      return { shown, opened };
+      return { shown, opened, told };
     });
 
     expect(did.shown).toEqual(['Backup failed']);
     expect(did.opened).toEqual([new URL('/approve/a1', page.url()).href]);
+    expect(did.told).toEqual(['/api/v1/notifications/read {"ids":["n1"]}']);
     const kept = await page.evaluate(
       () =>
         new Promise((resolve, reject) => {

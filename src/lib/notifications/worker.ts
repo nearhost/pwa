@@ -1,5 +1,6 @@
 // What the service worker does with a push and with a tap on its notification. Apart from the
 // worker's own file so that it can be tested; it touches no DOM.
+import { ApiError, createClient, type Client } from '#lib/api/client.js';
 import { isAppPath, linkHost, withoutGo } from './links.js';
 import { parsePush, shown } from './payload.js';
 import { flags, keep, type Flags } from './stored.js';
@@ -8,8 +9,15 @@ import { within } from './within.js';
 const list = '/notifications';
 // The notification is showing by then: this only holds the worker alive for the write.
 const keepTimeout = 5000;
+// When the core is told of a tap, in ms after the one before: a phone's Wi-Fi or VPN may still be
+// waking. And how long each try may take.
+const tellAfter = [0, 2000, 5000];
+const tellTimeout = 8000;
 // A tap may open a window only for a short while after it: in Firefox, a second.
 const flagsTimeout = 500;
+
+/** The page of the notification with id, which marks it as read once it shows it. */
+const pageOf = (id: string) => `${list}?open=${encodeURIComponent(id)}`;
 
 /**
  * Where a tap on the notification leads. With `&go` the page goes on to the external link of the
@@ -19,7 +27,7 @@ export function tapTarget(
   { id, link, cut }: { id: string; link?: string; cut?: boolean },
   opens: Flags['opens'],
 ): string {
-  const page = `${list}?open=${encodeURIComponent(id)}`;
+  const page = pageOf(id);
   if (link && isAppPath(link)) return withoutGo(link);
   if (link && linkHost(link) !== undefined) return opens === 'direct' ? link : `${page}&go`;
   // The core leaves a link too long for a push out of it; its record may still have one.
@@ -50,9 +58,14 @@ export async function onPush(
   await showing;
 }
 
+/**
+ * Opens what the notification leads to. One that leads past its own page is told to be read once
+ * that has opened, as no page of the app may be there to do it.
+ */
 export async function onTap(
   notification: Pick<Notification, 'data' | 'close'>,
   open: (url: string) => Promise<unknown>,
+  read: (id: string) => Promise<void> = tellRead,
 ): Promise<void> {
   notification.close();
   // An older worker's notification may carry other data, or none.
@@ -69,5 +82,24 @@ export async function onTap(
     const fallback: Flags = { wanted: false, opens };
     ({ opens } = await within(flags(), flagsTimeout, fallback));
   }
-  await open(tapTarget(n, opens));
+  const target = tapTarget(n, opens);
+  await open(target);
+  const isOwn = target === pageOf(id) || target === `${pageOf(id)}&go`;
+  if (!isOwn) await read(id);
+}
+
+/** Tells the core that the one with id is read, which tells every open app. Never rejects. */
+export async function tellRead(id: string, client: () => Client = createClient): Promise<void> {
+  for (const wait of tellAfter) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    // Each with a client of its own: one that waits for its session would hold up the next.
+    const telling = client()
+      .send('POST', '/v1/notifications/read', { ids: [id] })
+      .then(
+        () => true,
+        // One the core refuses is no use to repeat.
+        (error: unknown) => error instanceof ApiError && error.status < 500,
+      );
+    if (await within(telling, tellTimeout, false)) return;
+  }
 }

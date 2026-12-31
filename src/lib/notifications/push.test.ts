@@ -989,7 +989,7 @@ describe('changeSettings', () => {
     await confirmPush();
     const saving = changeSettings(set('projects', true));
     expect(pushSettings()?.off).toEqual(['tides', 'projects']);
-    await saving;
+    expect(await saving).toBe(true);
     expect(puts()).toEqual([{ ...odd, off: ['tides', 'projects'] }]);
     expect(pushSettings()?.off).toEqual(['tides', 'projects']);
   });
@@ -1059,7 +1059,7 @@ describe('changeSettings', () => {
       core.on('GET /api/v1/push', has(['projects']));
       return lost();
     });
-    await changeSettings(set('projects', true));
+    expect(await changeSettings(set('projects', true))).toBe(true);
     expect(pushSettings()?.off).toEqual(['projects']);
   });
 
@@ -1122,7 +1122,7 @@ describe('changeSettings', () => {
 
   it('says that the browser is no longer paired by the state', async () => {
     core.on('PUT /api/v1/push/settings', () => problem(409, 'notify.device-needed'));
-    await changeSettings(set('projects', true));
+    expect(await changeSettings(set('projects', true))).toBe(false);
     expect(push.state).toBe('not-paired');
     expect(pushSettings()?.off).toEqual([]);
   });
@@ -1133,7 +1133,7 @@ describe('changeSettings', () => {
     await vi.waitFor(() => expect(answers).toHaveLength(1));
     signOut();
     answers[0](done());
-    await Promise.all(saves);
+    expect(await Promise.all(saves)).toEqual([false, false]);
     expect(puts()).toHaveLength(1);
     expect(pushSettings()).toBeUndefined();
   });

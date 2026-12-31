@@ -41,7 +41,8 @@
   // each, and some of the page left in view.
   function rooms(): number {
     const tabs = document.querySelector('[data-shell] > nav')?.getBoundingClientRect();
-    const sight = visualViewport ? visualViewport.offsetTop + visualViewport.height : innerHeight;
+    const { visualViewport: view } = window;
+    const sight = view ? view.offsetTop + view.height : innerHeight;
     const end = Math.min(tabs?.height ? tabs.top : innerHeight, sight);
     const all = end - (anchor?.getBoundingClientRect().top ?? 0) - 8 - 40;
     return Math.min(most, Math.max(1, Math.floor(all / 126)));
@@ -64,7 +65,7 @@
   });
   $effect(() => {
     if (!isUp) return;
-    const sight = visualViewport;
+    const sight = window.visualViewport;
     for (const type of ['resize', 'scroll']) sight?.addEventListener(type, place);
     return () => {
       for (const type of ['resize', 'scroll']) sight?.removeEventListener(type, place);
