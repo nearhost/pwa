@@ -128,10 +128,10 @@
 
   // What the reader looks at: the tiles in view, first to last, and where each is. When the tiles
   // change places, as the screen turns or the set comes in another order, the first of them that
-  // is still there goes back to where it was.
+  // is still there goes back to where it was. At the very top the reader stays at the top, and sees
+  // a file that comes first now.
   let view: {
-    width: number;
-    height: number;
+    atTop: boolean;
     tiles: { key: string; top: number; height: number }[];
   };
   function mark() {
@@ -144,9 +144,16 @@
       if (!box || box.top - top >= outerHeight) break;
       if (box.bottom > top) seen.push({ key, top: box.top - top, height: box.height });
     }
-    view = { width: outerWidth, height: outerHeight, tiles: seen };
+    view = {
+      atTop: list.scrollTop <= 0,
+      tiles: seen,
+    };
   }
   function goBack() {
+    if (list && view?.atTop) {
+      list.scrollTop = 0;
+      return;
+    }
     const first = view?.tiles.find(({ key }) => tiles.slice(0, shown).some((t) => t.key === key));
     if (!list || !first) return;
     const box = list.children[tiles.findIndex((t) => t.key === first.key)]?.getBoundingClientRect();

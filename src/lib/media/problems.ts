@@ -18,15 +18,16 @@ export function failureOf(status: number | undefined, connected: boolean): Failu
 
 /**
  * Whether to load a file that failed once more before saying so: the core can read it, so it's the
- * browser that can't, or the transfer broke. The browser may say that it is the first (code is a
- * MediaError's: 3 can't decode, 4 not supported); otherwise a second failure does.
+ * browser that can't, or the transfer broke. Only a MediaError's code 3 says that it can't be
+ * decoded; 4, not supported, is also what a transfer that broke early gives. Otherwise a second
+ * failure says so.
  */
 export function loadsAgain(
   status: number | undefined,
   code: number | undefined,
   second: boolean,
 ): boolean {
-  return (status === 200 || status === 206) && code !== 3 && code !== 4 && !second;
+  return (status === 200 || status === 206) && code !== 3 && !second;
 }
 
 /** What is said, once, of how many files can't be shown. */

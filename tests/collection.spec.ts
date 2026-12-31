@@ -904,3 +904,52 @@ test('a video far from the screen is let go, keeps its box, and loads again when
   await expect(first.locator('video')).toHaveCount(1);
   await expect.poll(() => askedFor(demo.Name).length).toBeGreaterThan(before);
 });
+
+test('a video whose transfer broke before its details is shown, and an unsupported one says so after a second', async ({
+  page,
+}) => {
+  const other = file(demo, 'other.mp4');
+  const { api, answers, asked } = await open(page, collection([demo, other]));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect(list(page).getByText('0:03')).toHaveCount(2);
+  let broken = 0;
+  answers.set(demo.Name, (route) =>
+    route.request().method() === 'GET' && broken++ === 0 ? route.abort() : route.fallback(),
+  );
+  answers.set(other.Name, (route) =>
+    route.fulfill({ contentType: 'video/mp4', body: 'not what it says it is' }),
+  );
+  const v = await showAgain(api, collection([demo, other]));
+  await expect(tile(page, other.Name).getByText('This device can’t play this video')).toBeVisible();
+  await expect(tile(page, demo.Name).getByText('0:03')).toBeVisible();
+  await expect(tile(page, demo.Name).locator('video')).toHaveCount(1);
+  const questions = (name: string) =>
+    asked.filter((r) => r.v === v && r.method === 'HEAD' && r.path.endsWith(`/${name}`)).length;
+  expect(questions(demo.Name)).toBe(1);
+  expect(questions(other.Name)).toBe(2);
+});
+
+test('a reader at the top stays there as a set comes again and as the screen turns', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const Files = copies(linen, 12);
+  const { api } = await open(page, collection(Files));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect.poll(() => tiles(page).count()).toBeGreaterThan(4);
+  await showAgain(api, collection([Files[11], ...Files.slice(0, 11)]));
+  await expect(tiles(page).first()).toContainText('12-hero-linen.jpg');
+  const top = () => list(page).evaluate((ul) => ul.scrollTop);
+  await page.waitForTimeout(300);
+  expect(await top()).toBe(0);
+  for (const [width, height] of [
+    [844, 390],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(300);
+    expect(await top()).toBe(0);
+  }
+});
