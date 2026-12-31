@@ -1,0 +1,114 @@
+// A stand-in for the browser's side of push, which headless browsers don't have and the blocked
+// service worker couldn't give: the permission, its prompt, and the one subscription. It outlives a
+// reload, as the browser's does, in the page's sessionStorage.
+import type { Page } from '@playwright/test';
+
+export interface FakePushOptions {
+  /** The permission before the app asks. */
+  permission?: NotificationPermission;
+  /** What the person answers the prompt with. */
+  answer?: NotificationPermission;
+  /** 'ios-tab' is Safari on an iPad or iPhone: no push at all outside the Home Screen. */
+  browser?: 'desktop' | 'ios-tab' | 'ios-app' | 'none';
+}
+
+export interface FakeBrowserPush {
+  /** Changes the permission, as the device's settings do. */
+  permit(permission: NotificationPermission): Promise<void>;
+  /** Loses the subscription without a word, as the phone in the spike did. */
+  lose(): Promise<void>;
+  /** Whether subscribing is refused (NotAllowedError) from now on. */
+  refuse(on: boolean): Promise<void>;
+  /** The endpoint subscribed now, or null. */
+  endpoint(): Promise<string | null>;
+  /** How often the app has asked for the permission. */
+  asked(): Promise<number>;
+}
+
+export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<FakeBrowserPush> {
+  await page.addInitScript(
+    ({ permission, answer, browser }) => {
+      const get = (name: string) => sessionStorage.getItem(`fake-push.${name}`);
+      const set = (name: string, value: string) =>
+        sessionStorage.setItem(`fake-push.${name}`, value);
+      const define = (on: object, name: string, value: unknown) =>
+        Object.defineProperty(on, name, { value, configurable: true, writable: true });
+
+      if (browser !== 'desktop' && browser !== 'none') {
+        define(navigator, 'standalone', browser === 'ios-app');
+        define(navigator, 'maxTouchPoints', 5);
+      }
+      if (browser === 'ios-tab' || browser === 'none') {
+        Reflect.deleteProperty(window, 'PushManager');
+        Reflect.deleteProperty(window, 'Notification');
+        return;
+      }
+      if (get('permission') === null) set('permission', permission);
+
+      const subscription = () => {
+        const endpoint = get('endpoint');
+        if (!endpoint) return null;
+        const key = Uint8Array.from(JSON.parse(get('key')!) as number[]);
+        return {
+          endpoint,
+          options: { userVisibleOnly: true, applicationServerKey: key.buffer },
+          toJSON: () => ({
+            endpoint,
+            expirationTime: null,
+            keys: { auth: 'YXV0aA', p256dh: 'BA' },
+          }),
+          unsubscribe: () => {
+            set('endpoint', '');
+            return Promise.resolve(true);
+          },
+        };
+      };
+      const pushManager = {
+        getSubscription: () => Promise.resolve(subscription()),
+        subscribe: (options: { applicationServerKey: Uint8Array }) => {
+          if (get('permission') !== 'granted' || get('refuse') === '1') {
+            return Promise.reject(new DOMException('Not allowed', 'NotAllowedError'));
+          }
+          const made = Number(get('made') ?? 0) + 1;
+          set('made', String(made));
+          set('key', JSON.stringify([...options.applicationServerKey]));
+          set('endpoint', `https://push.example.com/${made}`);
+          return Promise.resolve(subscription());
+        },
+      };
+      define(window, 'PushManager', class PushManager {});
+      define(
+        window,
+        'Notification',
+        class Notification {
+          static get permission() {
+            return get('permission');
+          }
+          static requestPermission() {
+            set('asked', String(Number(get('asked') ?? 0) + 1));
+            // As a browser does, it asks only while nothing is decided.
+            if (get('permission') === 'default') set('permission', answer);
+            return Promise.resolve(get('permission'));
+          }
+        },
+      );
+      define(navigator.serviceWorker, 'ready', Promise.resolve({ pushManager }));
+    },
+    {
+      permission: opts.permission ?? 'default',
+      answer: opts.answer ?? 'granted',
+      browser: opts.browser ?? 'desktop',
+    },
+  );
+  const set = (name: string, value: string) =>
+    page.evaluate(([n, v]) => sessionStorage.setItem(`fake-push.${n}`, v), [name, value]);
+  const get = (name: string) =>
+    page.evaluate((n) => sessionStorage.getItem(`fake-push.${n}`), name);
+  return {
+    permit: (permission) => set('permission', permission),
+    lose: () => set('endpoint', ''),
+    refuse: (on) => set('refuse', on ? '1' : ''),
+    endpoint: async () => (await get('endpoint')) || null,
+    asked: async () => Number(await get('asked')),
+  };
+}

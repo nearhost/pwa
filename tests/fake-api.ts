@@ -10,6 +10,9 @@ import type {
   DeviceInfo,
   Envelope,
   NetworkInfo,
+  PushInfo,
+  PushResult,
+  PushSettings,
   Session,
   State,
   Status,
@@ -47,6 +50,11 @@ export interface FakeApiOptions {
    * Encrypt's certificates; null for a core that does not.
    */
   network?: Partial<NetworkInfo> | null;
+  /**
+   * What the core says of this device's pushes, merged over a networked core this device takes none
+   * from yet. Without it the core is one from before notifications: its push routes are 404.
+   */
+  push?: Partial<PushInfo>;
   /** Open the event stream as soon as the app connects (the default), or leave it to the test. */
   open?: boolean;
   /**
@@ -89,8 +97,22 @@ export interface FakeApi {
   documents: Record<string, FakeDocument>;
   /** Every request below /d/, path and query, oldest first. */
   documentRequests: string[];
+  /** This device's pushes. */
+  push: FakePush;
   /** The setup core's servers, projects, trusted host keys and so on; set with the `setup` option. */
   setup: FakeSetup;
+}
+
+/** The push routes, `/api/v1/push` and below. A test changes what they answer at any time. */
+export interface FakePush {
+  /** What GET answers; subscribing and unsubscribing set its endpoint, saving settings those. */
+  info: PushInfo | undefined;
+  /** Answers every push route instead, such as a 409 for a browser that is not paired. */
+  refuse: Answer | undefined;
+  /** What a test push comes to. */
+  test: PushResult;
+  /** Every write to the push routes, oldest first, refused ones too. */
+  sent: FakeRequest[];
 }
 
 export type FakeDocument = { markdown: string; title: string } | { html: string };
@@ -160,6 +182,20 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
     streams: () => page.evaluate(() => window.__nearhostFakeEvents?.instances.length ?? 0),
     documents: {},
     documentRequests: [],
+    push: {
+      info: opts.push && {
+        available: true,
+        // Any 65 bytes that begin as an uncompressed point do for the tests' stand-in browser.
+        publicKey: Buffer.from([4, ...Array(64).keys()]).toString('base64url'),
+        endpoint: '',
+        settings: { off: [], muted: [] },
+        events: ['requests', 'opened', 'projects', 'problems', 'devices'],
+        ...structuredClone(opts.push),
+      },
+      refuse: undefined,
+      test: { id: 'test', duplicate: false, delivered: 1 },
+      sent: [],
+    },
     setup: undefined as unknown as FakeSetup,
   };
   const setupCore = opts.setup ? createSetup(opts.setup, api) : undefined;
@@ -300,11 +336,14 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
         });
       }
     }
+    if (fake.method !== 'GET' && url.pathname.startsWith('/api/v1/push')) api.push.sent.push(fake);
     const handler = handlers.get(`${fake.method} ${url.pathname}`);
     if (handler) {
       const answer = await handler(fake);
       return json(answer.status ?? 200, answer.body, answer.headers);
     }
+    const pushAnswer = answerPush(api.push, fake, url);
+    if (pushAnswer) return json(pushAnswer.status ?? 200, pushAnswer.body, pushAnswer.headers);
     const setupAnswer = await setupCore?.handle(fake, url);
     if (setupAnswer) return json(setupAnswer.status ?? 200, setupAnswer.body, setupAnswer.headers);
     if (fake.method === 'GET' && url.pathname === '/api/v1/session') return json(200, session);
@@ -391,6 +430,30 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
   });
 
   return api;
+}
+
+// The push routes of a core that has them, or undefined for the 404 of one that doesn't.
+function answerPush(push: FakePush, { method, body }: FakeRequest, url: URL): Answer | undefined {
+  if (!url.pathname.startsWith('/api/v1/push')) return undefined;
+  if (push.refuse) return push.refuse;
+  if (!push.info) return undefined;
+  switch (`${method} ${url.pathname.slice('/api/v1'.length)}`) {
+    case 'GET /push':
+      return { body: push.info };
+    case 'PUT /push/subscription':
+      push.info.endpoint = (body as { endpoint: string }).endpoint;
+      return { status: 204 };
+    case 'DELETE /push/subscription':
+      push.info.endpoint = '';
+      return { status: 204 };
+    case 'PUT /push/settings':
+      push.info.settings = body as PushSettings;
+      return { status: 204 };
+    case 'POST /push/test':
+      return { body: push.test };
+    default:
+      return undefined;
+  }
 }
 
 // The app's document stylesheet, which the core inlines into a themed document.

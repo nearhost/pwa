@@ -117,3 +117,20 @@ export function pruneDismissals(keys: Set<string>) {
     // Storage isn't there; nothing was kept.
   }
 }
+
+const offeredKey = 'nearhost.notificationsOffered';
+let rememberedOffered = false;
+
+/** Whether the overview has made its one offer of notifications: dismissed, or turned on. */
+export function notificationsOffered(): boolean {
+  return rememberedOffered || read(offeredKey) === '1';
+}
+
+export function setNotificationsOffered() {
+  try {
+    localStorage.setItem(offeredKey, '1');
+  } catch {
+    rememberedOffered = true;
+  }
+  dismissals.version++;
+}

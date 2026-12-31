@@ -17,6 +17,7 @@ function setup(firstSeq = 5, refetch?: (envelope: Envelope) => boolean) {
   const covered: Envelope[] = [];
   const statuses: Connection[] = [];
   const onReset = vi.fn();
+  const onAttached = vi.fn();
   const onHeartbeat = vi.fn();
   const controller = new AbortController();
   const doc = Object.assign(new EventTarget(), {
@@ -39,6 +40,7 @@ function setup(firstSeq = 5, refetch?: (envelope: Envelope) => boolean) {
       return refetch?.(e);
     },
     onReset,
+    onAttached,
     onHeartbeat,
     onStatus: (s) => statuses.push(s),
   });
@@ -49,6 +51,7 @@ function setup(firstSeq = 5, refetch?: (envelope: Envelope) => boolean) {
     covered,
     statuses,
     onReset,
+    onAttached,
     onHeartbeat,
     controller,
     doc,
@@ -695,5 +698,53 @@ describe('openEvents', () => {
     await vi.advanceTimersByTimeAsync(8000);
     await settle();
     expect(statuses).toEqual(['connecting', 'lost']);
+  });
+
+  describe('attached', () => {
+    it('is told each time a stream opens, quiet reopenings within the grace too', async () => {
+      const t = setup(5);
+      expect(t.events.attached()).toBe(false);
+      await settle();
+      expect(t.onAttached).not.toHaveBeenCalled();
+      FakeEventSource.last.open();
+      expect(t.onAttached).toHaveBeenCalledTimes(1);
+      expect(t.events.attached()).toBe(true);
+      t.win.dispatchEvent(new Event('online'));
+      expect(t.events.attached()).toBe(false);
+      await settle();
+      FakeEventSource.last.open();
+      expect(t.onAttached).toHaveBeenCalledTimes(2);
+      expect(t.statuses).toEqual(['connecting', 'live', 'live']);
+    });
+
+    it('is not told for a heartbeat, a reset or an envelope', async () => {
+      const t = setup(5);
+      await settle();
+      const es = FakeEventSource.last;
+      es.open();
+      es.heartbeat();
+      es.send(envelope(6));
+      es.send(envelope(1, { kind: 'reset' }));
+      await settle();
+      expect(t.onAttached).toHaveBeenCalledTimes(1);
+      expect(t.onReset).toHaveBeenCalledTimes(1);
+    });
+
+    it('is over when the stream drops and once aborted, and an old stream opens nothing', async () => {
+      const t = setup(5);
+      await settle();
+      const first = FakeEventSource.last;
+      first.open();
+      first.drop();
+      expect(t.events.attached()).toBe(false);
+      first.open();
+      expect(t.onAttached).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      FakeEventSource.last.open();
+      expect(t.events.attached()).toBe(true);
+      t.controller.abort();
+      expect(t.events.attached()).toBe(false);
+    });
   });
 });

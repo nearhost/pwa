@@ -6,7 +6,7 @@
   import { watchDisplayMode } from '#lib/shell/display-mode.js';
   import Shell from '#lib/shell/Shell.svelte';
   import { createClient } from '#lib/api/client.js';
-  import { appState, startState } from '#lib/state.svelte.js';
+  import { appState, followStream, startState } from '#lib/state.svelte.js';
   import { startLogs } from '#lib/preview/logs.svelte.js';
   import { page } from '$app/state';
   import Sidebar from '#lib/overview/Sidebar.svelte';
@@ -15,6 +15,8 @@
   import Offline from '#lib/shell/Offline.svelte';
   import { isSetupRoute } from '#lib/setup/routes.js';
   import UpdateBar from '#lib/shell/UpdateBar.svelte';
+  import StoppedBar from '#lib/notifications/StoppedBar.svelte';
+  import { confirmPush } from '#lib/notifications/push.svelte.js';
   import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
@@ -26,7 +28,13 @@
   onMount(() => {
     const stopLogs = startLogs();
     const stopState = startState(createClient());
+    // At launch, when the connection is back and when the app is shown again: is this device still
+    // pushed to?
+    const stopPush = followStream((why) => {
+      if (why === 'attached') void confirmPush();
+    });
     return () => {
+      stopPush();
       stopState();
       stopLogs();
       stopWatching();
@@ -101,7 +109,7 @@
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>
   {/snippet}
-  {#snippet notice()}<UpdateBar /><OpenedBanner />{/snippet}
+  {#snippet notice()}<UpdateBar /><StoppedBar /><OpenedBanner />{/snippet}
   {#if signedOut}
     <NotPaired />
   {:else if offline}
