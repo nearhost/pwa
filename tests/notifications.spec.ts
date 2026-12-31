@@ -1358,14 +1358,22 @@ test.describe('while the app is open', () => {
   }
 
   test('leaves a request to the push while its page is scrolled away from it', async ({ page }) => {
-    const { api, come } = await openAt(page, '/approve/r1', {
+    const { api, badge, come } = await openAt(page, '/approve/r1', {
       state: { ...canvas, approvals: [pass] },
     });
     await page.addStyleTag({ content: 'main { padding-bottom: 2000px !important }' });
     await page.evaluate(() => scrollTo(0, 700));
     await expect(page.locator('#request-title')).not.toBeInViewport();
     await come(asks());
-    await settled(page);
+    await expect.poll(async () => (await badge()).at(-1)).toBe(1);
+    // The app looks for the title in the frame after it has come: scrolled back to before that, it
+    // would find it.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
     await page.evaluate(() => scrollTo(0, 0));
     await come({ ...asks(), id: 'request:again' });
     await expect.poll(() => shownOf(api)).toEqual(['request:again']);
