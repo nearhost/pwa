@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The notifications, newest first, and with ?open=<id> one of them in full. While the core can't
-  // be reached it lists those this device kept from its pushes, so it is the one page the offline
-  // view doesn't replace.
+  // The notifications, newest first, with ?open=<id> one of them in full, and with ?settings what
+  // this device is notified about: a view of its own, so that the list keeps its place. While the
+  // core can't be reached it lists those this device kept from its pushes, so it is the one page
+  // the offline view doesn't replace.
   //
   // A tap on a pushed notification with an external link comes here with &go on iOS, where only the
   // app's own window can open Safari: the page goes straight on, once. The link is only ever the
@@ -11,7 +12,9 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import Detail from '#lib/notifications/Detail.svelte';
+  import DoneBar from '#lib/notifications/DoneBar.svelte';
   import Enable from '#lib/notifications/Enable.svelte';
+  import Settings from '#lib/notifications/Settings.svelte';
   import Row from '#lib/notifications/Row.svelte';
   import { leave } from '#lib/notifications/leave.js';
   import { wayOut } from '#lib/notifications/links.js';
@@ -24,7 +27,7 @@
   } from '#lib/notifications/list.svelte.js';
   import type { Shown } from '#lib/notifications/model.js';
   import type { PushPayload } from '#lib/notifications/payload.js';
-  import { opens } from '#lib/notifications/push.svelte.js';
+  import { hasPushSettings, opens } from '#lib/notifications/push.svelte.js';
   import { allStored, stored } from '#lib/notifications/stored.js';
   import { within } from '#lib/notifications/within.js';
   import { readLastSeen } from '#lib/offline/model.js';
@@ -54,6 +57,7 @@
   // ---- one of them
 
   const id = $derived(page.url.searchParams.get('open') ?? '');
+  const settings = $derived(!id && page.url.searchParams.has('settings'));
   // As this device kept it from its push, for the one last opened.
   let kept = $state.raw<PushPayload>();
   let looking = $state(true);
@@ -237,10 +241,19 @@
 {/snippet}
 
 <div class="notifications">
-  {#if id}
+  {#if id || settings}
     <a class="back" href={resolve('/notifications')}>
       <Icon name="back" size={18} stroke={2} />All notifications
     </a>
+  {/if}
+  {#if settings}
+    {#if notifications.status === 'unsupported'}
+      <h1>Notification settings</h1>
+      {@render tooOld()}
+    {:else}
+      <Settings />
+    {/if}
+  {:else if id}
     {#if shown}
       {#key shown.id}<Detail n={shown} opens={way} {missing} />{/key}
     {:else}
@@ -275,6 +288,17 @@
         <button type="button" class="plain" aria-disabled={!unread} onclick={() => void markRead()}>
           Mark all read
         </button>
+      {/if}
+      {#if hasPushSettings() && notifications.status !== 'unsupported'}
+        <!-- eslint-disable svelte/no-navigation-without-resolve -- resolve's path with a query -->
+        <a
+          class="settings"
+          href={`${resolve('/notifications')}?settings`}
+          aria-label="Notification settings"
+        >
+          <!-- eslint-enable svelte/no-navigation-without-resolve -->
+          <Icon name="settings" size={22} />
+        </a>
       {/if}
     </div>
 
@@ -327,6 +351,7 @@
       </p>
     {/if}
   {/if}
+  {#if !settings}<DoneBar />{/if}
 </div>
 
 <style>
@@ -342,7 +367,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 16px;
+    gap: 4px 8px;
     min-height: 44px;
   }
 
@@ -399,12 +424,29 @@
     cursor: pointer;
   }
 
+  .settings {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--nh-radius-m);
+    color: var(--nh-muted);
+  }
+
+  .settings:hover {
+    background: var(--nh-raised);
+    color: var(--nh-text);
+  }
+
   .plain[aria-disabled='true'] {
     color: var(--nh-muted);
     cursor: default;
   }
 
   .back:focus-visible,
+  .settings:focus-visible,
   .plain:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;

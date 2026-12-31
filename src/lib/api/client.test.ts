@@ -77,6 +77,18 @@ describe('createClient', () => {
     expect(kept).toEqual([undefined, true, true, undefined]);
   });
 
+  it('ends a write whose signal does', async () => {
+    const { fake, client } = setup();
+    fake.on(recheck, () => new Promise(() => {}));
+    const end = new AbortController();
+    const { signal } = end;
+    const shop = { name: 'shop' };
+    const sent = client.send('POST', '/v1/projects/{name}/recheck', undefined, shop, { signal });
+    await vi.waitFor(() => expect(fake.count(recheck)).toBe(1));
+    end.abort();
+    await expect(sent).rejects.toThrow(/abort/i);
+  });
+
   it('reads the session once for many writes', async () => {
     const { fake, client } = setup();
     fake.on(recheck, () => new Response(null, { status: 204 }));

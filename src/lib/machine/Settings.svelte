@@ -1,7 +1,8 @@
 <script lang="ts">
   // This device's settings, kept in its own storage: where projects open, how the reader shows a
   // document, and the app's appearance. They are the device's own, so they change whatever the
-  // connection.
+  // connection. What it is notified about is on a page of its own, linked here.
+  import { resolve } from '$app/paths';
   import { themes } from '#lib/documents/model.js';
   import {
     documentsTheme,
@@ -11,6 +12,7 @@
     type DocumentsTheme,
     type OpenProjectsIn,
   } from '#lib/settings.js';
+  import { hasPushSettings } from '#lib/notifications/push.svelte.js';
   import { getAppearance, setAppearance, type Appearance } from '#lib/theme.js';
   import Segmented from '#lib/ui/Segmented.svelte';
 
@@ -76,6 +78,16 @@
       />
     </div>
   </div>
+  {#if hasPushSettings()}
+    <div class="card wide">
+      <div class="about">
+        <div class="label">Notifications</div>
+        <div class="note">What this device is notified about.</div>
+      </div>
+      <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path with a query -->
+      <a href={`${resolve('/notifications')}?settings`}>Notification settings</a>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -134,6 +146,23 @@
 
   .appearance > :global(*) {
     flex: 1;
+  }
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--nh-line);
+    border-radius: var(--nh-radius-m);
+    color: var(--nh-text);
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  a:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   @media (max-width: 599px) {

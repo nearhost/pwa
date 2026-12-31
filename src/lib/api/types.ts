@@ -127,8 +127,12 @@ export type GetArgs<P extends string> = [ParamNames<P> | QueryOf<P>] extends [ne
   ? [init?: GetOptions<P>]
   : [init: GetOptions<P>];
 
-/** How a write is sent: with keepalive it goes on when the page is left meanwhile; signal ends it. */
-export type SendOptions = { keepalive: boolean } | { signal: AbortSignal };
+/**
+ * How a write is sent: with keepalive it goes on when the page is left meanwhile, and signal ends it
+ * early, as fetch's does.
+ */
+export type SendOptions =
+  { keepalive: boolean; signal?: AbortSignal } | { keepalive?: boolean; signal: AbortSignal };
 
 /**
  * The arguments after the path of a write of P with M: the body, and the path parameters when P is

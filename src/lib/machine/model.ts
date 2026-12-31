@@ -79,6 +79,8 @@ export interface DeviceView {
   kind: 'phone' | 'tablet';
   /** "Paired 26 November · seen now". */
   detail: string;
+  /** "Notifications on, confirmed 2 hours ago", or why the last push failed, in the core's words. */
+  push?: { text: string; failed: boolean };
 }
 
 const months = [
@@ -110,16 +112,30 @@ function dayLabel(at: Date, now: Date): string {
 
 /** When a device was last seen, such as "seen 3 days ago", or "" when never. */
 export function seenLabel(iso: string, now = new Date()): string {
+  const ago = agoLabel(iso, now);
+  return ago && `seen ${ago}`;
+}
+
+/** How long ago something was, such as "3 days ago", or "" when never. */
+function agoLabel(iso: string, now: Date): string {
   const at = timeOf(iso);
   if (!at) return '';
   const minutes = Math.max(0, Math.floor((now.getTime() - at.getTime()) / 60_000));
-  if (minutes < 2) return 'seen now';
-  if (minutes < 60) return `seen ${minutes} minutes ago`;
+  if (minutes < 2) return 'now';
+  if (minutes < 60) return `${minutes} minutes ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 2) return 'seen an hour ago';
-  if (hours < 24) return `seen ${hours} hours ago`;
-  if (hours < 48) return 'seen yesterday';
-  return `seen ${Math.floor(hours / 24)} days ago`;
+  if (hours < 2) return 'an hour ago';
+  if (hours < 24) return `${hours} hours ago`;
+  if (hours < 48) return 'yesterday';
+  return `${Math.floor(hours / 24)} days ago`;
+}
+
+function pushLabel(push: DeviceInfo['push'], now: Date): DeviceView['push'] {
+  // One whose push service ended its subscription has none, and still says so.
+  if (push?.last_error) return { text: `Last push failed: ${push.last_error}`, failed: true };
+  if (!push?.subscribed) return undefined;
+  const confirmed = agoLabel(push.confirmed, now);
+  return { text: `Notifications on${confirmed && `, confirmed ${confirmed}`}`, failed: false };
 }
 
 /** The paired devices, this one first, then the most recently seen. */
@@ -135,6 +151,7 @@ export function deviceViews(devices: DeviceInfo[], self: string, now = new Date(
         self: !!self && d.name === self,
         kind: /phone|pixel|android/i.test(d.name) ? 'phone' : 'tablet',
         detail: parts.filter(Boolean).join(' · '),
+        push: pushLabel(d.push, now),
       };
     });
 }

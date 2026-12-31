@@ -5,9 +5,12 @@
   // doesn't open. The title and text are a sender's: text only.
   import { tick } from 'svelte';
   import Icon from '#lib/ui/Icon.svelte';
+  import MuteMenu from './MuteMenu.svelte';
   import { isAppPath, linkHost, wayOut, withoutGo } from './links.js';
   import { whenLabel, type Shown } from './model.js';
+  import { leftOut } from './mutes.js';
   import { sourceLabel } from './payload.js';
+  import { failureText, pushSettings, pushWanted } from './push.svelte.js';
   import type { Flags } from './stored.js';
 
   let {
@@ -24,6 +27,10 @@
   const when = $derived(whenLabel(n.created, new Date()));
   const host = $derived(n.link ? linkHost(n.link) : undefined);
   const out = $derived(wayOut(n.link, opens));
+
+  const mark = $derived(pushWanted() ? leftOut(pushSettings(), n) : '');
+  let failure = $state<unknown>();
+  const unsaved = $derived(failureText(failure));
 
   let said = $state<'' | 'copied' | 'not-copied' | 'not-shared'>('');
   let written = $state<HTMLElement>();
@@ -57,11 +64,17 @@
 
 <article class="detail" data-notification-detail={n.id}>
   <h1><bdi>{n.title}</bdi></h1>
-  <p class="from">
-    <bdi>{sourceLabel(n)}</bdi>{#if n.priority === 'high'}<span class="high">
-        &nbsp;· High
-      </span>{/if}{#if when}&nbsp;· <time datetime={n.created}>{when}</time>{/if}
-  </p>
+  <div class="who">
+    <p class="from">
+      <bdi>{sourceLabel(n)}</bdi>{#if n.priority === 'high'}<span class="high">
+          &nbsp;· High
+        </span>{/if}{#if when}&nbsp;· <time datetime={n.created}>
+          {when}
+        </time>{/if}{#if mark}&nbsp;· {mark}{/if}
+    </p>
+    <MuteMenu {n} bind:error={failure} />
+  </div>
+  {#if unsaved}<p class="unsaved" role="alert">{unsaved}</p>{/if}
   {#if n.body}<p class="body" dir="auto">{n.body}</p>{/if}
   {#if missing}<p class="missing">{missing}</p>{/if}
 
@@ -128,6 +141,23 @@
   .from,
   .missing {
     color: var(--nh-muted);
+    font-size: 14px;
+  }
+
+  .who {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* The menu opens to the left of its button, which therefore stands at the right. */
+  .who .from {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .unsaved {
+    color: var(--pwa-failed);
     font-size: 14px;
   }
 
