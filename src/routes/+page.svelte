@@ -1,6 +1,6 @@
 <script lang="ts">
   // The overview: what waits for the user, then every project grouped by the machine it runs on,
-  // with search; the empty state when nothing is served yet.
+  // with search; the empty state when nothing is served yet. It offers notifications, once.
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
@@ -10,9 +10,11 @@
   import MachineGroup from '#lib/overview/MachineGroup.svelte';
   import { addressDomain, filterGroups, groupByMachine } from '#lib/overview/model.js';
   import OpenedList from '#lib/overview/OpenedList.svelte';
+  import Enable from '#lib/notifications/Enable.svelte';
   import WaitingList from '#lib/approvals/WaitingList.svelte';
 
   let query = $state('');
+  let heading = $state<HTMLElement>();
 
   const machine = $derived(appState.session?.machine || 'this machine');
   const networked = $derived(appState.session?.networked ?? false);
@@ -25,7 +27,7 @@
 
 <div class="overview">
   <div class="top">
-    <h1>Overview</h1>
+    <h1 tabindex="-1" bind:this={heading}>Overview</h1>
     {#if groups.length > 0}
       <label class="search">
         <Icon name="search" size={18} />
@@ -43,6 +45,9 @@
   <OpenedList />
 
   <WaitingList />
+
+  <!-- Below what waits, whose buttons it must not push away from under a finger as it comes. -->
+  <Enable once onclose={() => heading?.focus()} />
 
   {#if !appState.state}
     <p class="quiet" role="status">
@@ -88,6 +93,11 @@
     margin: 0;
     font-size: 30px;
     letter-spacing: -0.02em;
+  }
+
+  h1:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   .search {

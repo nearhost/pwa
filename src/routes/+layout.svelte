@@ -15,6 +15,8 @@
   import Offline from '#lib/shell/Offline.svelte';
   import { isSetupRoute } from '#lib/setup/routes.js';
   import UpdateBar from '#lib/shell/UpdateBar.svelte';
+  import StoppedBar from '#lib/notifications/StoppedBar.svelte';
+  import { confirmPush } from '#lib/notifications/push.svelte.js';
   import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
@@ -31,6 +33,11 @@
       stopLogs();
       stopWatching();
     };
+  });
+
+  // At launch and each time the connection is back, once live: is this device still pushed to?
+  $effect(() => {
+    if (appState.connection === 'live') void confirmPush();
   });
 
   // The machine and when it last answered, as this device last heard: a shell from the cache, with
@@ -101,7 +108,7 @@
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>
   {/snippet}
-  {#snippet notice()}<UpdateBar /><OpenedBanner />{/snippet}
+  {#snippet notice()}<UpdateBar /><StoppedBar /><OpenedBanner />{/snippet}
   {#if signedOut}
     <NotPaired />
   {:else if offline}

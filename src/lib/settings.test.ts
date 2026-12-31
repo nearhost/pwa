@@ -5,10 +5,12 @@ import {
   dismissedAt,
   pruneDismissals,
   documentsTheme,
+  notificationsOffered,
   openProjectsIn,
   setAlwaysBrowser,
   setOpenProjectsIn,
   setDocumentsTheme,
+  setNotificationsOffered,
 } from './settings.js';
 import { dismissals } from './dismissals.svelte.js';
 
@@ -170,5 +172,26 @@ describe('pruning dismissals', () => {
     expect(store.get('other')).toBe('x');
     expect(dismissedAt('gone')).toBeUndefined();
     expect(dismissedAt('keep')).toBe('2026-11-27T10:00:00Z');
+  });
+});
+
+describe("the overview's offer of notifications", () => {
+  it('is kept under nearhost.notificationsOffered, and signals the views', () => {
+    const before = dismissals.version;
+    expect(notificationsOffered()).toBe(false);
+    setNotificationsOffered();
+    expect(store.get('nearhost.notificationsOffered')).toBe('1');
+    expect(notificationsOffered()).toBe(true);
+    expect(dismissals.version).toBe(before + 1);
+  });
+
+  it('lasts the session when storage throws', () => {
+    const boom = () => {
+      throw new Error('blocked');
+    };
+    vi.stubGlobal('localStorage', { getItem: boom, setItem: boom, removeItem: boom });
+    expect(notificationsOffered()).toBe(false);
+    expect(() => setNotificationsOffered()).not.toThrow();
+    expect(notificationsOffered()).toBe(true);
   });
 });

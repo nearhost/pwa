@@ -3,6 +3,7 @@
 import type { Client } from '#lib/api/client.js';
 import { openEvents, type Connection, type EventsOptions } from '#lib/api/events.js';
 import type { Envelope, Session, State } from '#lib/api/types.js';
+import { forgetPush } from '#lib/notifications/push.svelte.js';
 
 export type { Connection };
 
@@ -57,11 +58,13 @@ export function retry() {
 
 /**
  * Says this device is signed out, as after it was unpaired, and stops following the core: every
- * request would be answered 401 now. Pairing again loads the app afresh.
+ * request would be answered 401 now. The notifications it kept are deleted. Pairing again loads
+ * the app afresh.
  */
 export function signOut() {
   appState.connection = 'signed-out';
   endState?.();
+  void forgetPush();
 }
 
 /** The client the running state talks to the core with; screens send their writes through it. */
