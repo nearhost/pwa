@@ -1,7 +1,13 @@
 import { expect, test, type Page } from './test.js';
 import { schemes, sizes } from './sizes.js';
 import { envelope, fakeApi, type FakeApiOptions } from './fake-api.js';
-import { fakePush, keepPushes, watchLeaving, type FakePushOptions } from './fake-push.js';
+import {
+  fakePush,
+  keepPushes,
+  watchBadge,
+  watchLeaving,
+  type FakePushOptions,
+} from './fake-push.js';
 import { canvas, notification } from './fixtures.js';
 
 const enable = (page: Page) => page.getByRole('button', { name: 'Enable notifications' });
@@ -987,6 +993,386 @@ for (const [name, viewport] of [
     });
   }
 }
+
+const banner = (page: Page, id?: string) =>
+  page.locator(id ? `[data-banner="${id}"]` : '[data-banner]');
+const saidOf = (api: Api) =>
+  api.requests
+    .filter((r) => r.path === '/api/v1/notifications/presence')
+    .map((r) => (r.body as { visible: boolean }).visible);
+const shownOf = (api: Api) =>
+  api.requests
+    .filter((r) => r.path.endsWith('/shown'))
+    .map((r) => decodeURIComponent(r.path.split('/').at(-2)!));
+
+/** One that has just come. */
+const now = (id: string, extra: Parameters<typeof notification>[2] = {}) =>
+  notification(id, 0, { delivered: 0, reason: 'pending', ...extra });
+const high = { priority: 'high' } as const;
+
+const pass = {
+  id: 'r1',
+  pass: {
+    ID: 'r1',
+    Requester: 'claude',
+    Origin: 'mini',
+    Remote: 5432,
+    Reason: 'To read the database',
+    Expires: new Date(Date.now() + 600_000).toISOString(),
+  },
+} as never;
+const asks = now('request:r1', {
+  ...high,
+  title: 'claude wants to open port 5432',
+  app: undefined,
+  source: { kind: 'nearhost', name: 'leto' },
+  event: 'requests',
+  approval: 'r1',
+  link: '/approve/r1',
+});
+
+/** The app open at path on a device that takes pushes. */
+async function openAt(
+  page: Page,
+  path: string,
+  opts: FakeApiOptions = {},
+  browser: FakePushOptions = {},
+) {
+  const push = await fakePush(page, { ...browser, permission: 'granted' });
+  const badge = await watchBadge(page);
+  const api = await fakeApi(page, { state: canvas, push: {}, notifications: [], ...opts });
+  // As turned on before.
+  await page.route('**/blank', (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto('/blank');
+  await wants(page);
+  await page.goto(path);
+  await expect.poll(() => saidOf(api)).toEqual([true]);
+  let seq = api.state.seq;
+  const come = (...all: ReturnType<typeof notification>[]) =>
+    api.send(...all.map((n) => envelope(++seq, { kind: 'notification', notification: n })));
+  return { push, api, badge, come, next: () => ++seq };
+}
+
+const wants = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('nearhost-notifications', 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore('items', { keyPath: 'id' });
+          open.result.createObjectStore('flags');
+        };
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('flags', 'readwrite');
+          tx.objectStore('flags').put(true, 'wanted');
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+        };
+      }),
+  );
+
+test.describe('while the app is open', () => {
+  test('says so at once and every 30 seconds, and that it is hidden', async ({ page }) => {
+    await page.clock.install();
+    const { api } = await openAt(page, '/');
+    await page.clock.fastForward(14_000);
+    await api.heartbeat();
+    await page.clock.fastForward(17_000);
+    await expect.poll(() => saidOf(api)).toEqual([true, true]);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        get: () => 'hidden',
+        configurable: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(() => saidOf(api)).toEqual([true, true, false]);
+  });
+
+  test('says so again as it is reopened', async ({ page }) => {
+    const { api } = await openAt(page, '/');
+    await reopen(page);
+    await expect.poll(() => saidOf(api)).toEqual([true, false, true]);
+  });
+
+  test('says nothing on a device that isn’t subscribed, and shows only the list', async ({
+    page,
+  }) => {
+    await fakePush(page);
+    const api = await fakeApi(page, { state: canvas, push: {}, notifications: [] });
+    await page.goto('/notifications');
+    await expect(page.getByText('No notifications yet.')).toBeVisible();
+    await api.send(envelope(2, { kind: 'notification', notification: now('a') }));
+    await expect(rows(page)).toHaveCount(1);
+    await reopen(page);
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+    expect([...saidOf(api), ...shownOf(api)]).toEqual([]);
+  });
+
+  test('shows one that comes, tells the core, and takes no focus', async ({ page }) => {
+    const { api, come } = await openAt(page, '/', { notifications: [notification('old', 0)] });
+    await page.getByRole('link', { name: 'Nearhost', exact: true }).focus();
+    await come(now('a', { body: '\n  exited 1\nand more', title: 'Backup <b>failed</b>' }));
+    await expect(banner(page)).toHaveCount(1);
+    await expect(banner(page, 'a')).toContainText('Backup <b>failed</b>');
+    await expect(banner(page, 'a').locator('.line')).toHaveText('exited 1');
+    await expect(banner(page, 'a')).toContainText('backup on mini');
+    await expect(page.getByRole('status').filter({ has: banner(page, 'a') })).toHaveCount(1);
+    await expect.poll(() => shownOf(api)).toEqual(['a']);
+    await expect(page.getByRole('link', { name: 'Nearhost', exact: true })).toBeFocused();
+    // Its outcome, and one the list had.
+    await page.getByRole('button', { name: /^Close Backup/ }).click();
+    await expect(banner(page)).toHaveCount(0);
+    await come(now('a', { delivered: 1, reason: undefined }), notification('old', 0));
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+    expect(shownOf(api)).toEqual(['a']);
+    expect(marked(api)).toEqual([]);
+  });
+
+  test('keeps a high one, and a normal one for 8 seconds or while it is held', async ({ page }) => {
+    await page.clock.install();
+    const { api, come } = await openAt(page, '/');
+    await come(now('n'), now('h', high));
+    await expect.poll(() => shownOf(api)).toHaveLength(2);
+    await page.clock.runFor(5_000);
+    await page.getByRole('button', { name: 'Close Title n' }).focus();
+    await page.clock.runFor(9_000);
+    await expect(banner(page)).toHaveCount(2);
+    await page.getByRole('link', { name: 'Nearhost', exact: true }).focus();
+    await banner(page, 'n').hover();
+    await page.clock.runFor(9_000);
+    await expect(banner(page)).toHaveCount(2);
+    await page.mouse.move(5, 700);
+    await page.clock.runFor(3_500);
+    await expect(banner(page, 'n')).toHaveCount(0);
+    await expect(banner(page, 'h')).toBeVisible();
+  });
+
+  test('shows none that is low or muted', async ({ page }) => {
+    const { api, come } = await openAt(page, '/notifications', {
+      push: {
+        settings: {
+          off: ['problems'],
+          muted: [{ source: { kind: 'machine', name: 'mini' }, app: 'noisy' }],
+        },
+      },
+    });
+    await come(
+      now('low', { priority: 'low' }),
+      now('noisy', { app: 'noisy' }),
+      now('off', { event: 'problems', source: { kind: 'nearhost', name: 'leto' } }),
+    );
+    await expect(rows(page)).toHaveCount(3);
+    await settled(page);
+    await expect(banner(page)).toHaveCount(0);
+    expect(shownOf(api)).toEqual([]);
+  });
+
+  test('gives the focus back when it is closed from the keyboard', async ({ page }) => {
+    const { come } = await openAt(page, '/');
+    const home = page.getByRole('link', { name: 'Nearhost', exact: true });
+    await come(now('a', high), now('b', high));
+    await expect(banner(page)).toHaveCount(2);
+    await home.focus();
+    await page.getByRole('button', { name: 'Close Title a' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Close Title b' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(banner(page)).toHaveCount(0);
+    await expect(home).toBeFocused();
+  });
+
+  test('opens what a tap on the pushed one would, and marks it read', async ({ page }) => {
+    const { api, come } = await openAt(page, '/', {}, { browser: 'ios-app' });
+    await come(
+      now('aws', { ...high, link: signIn }),
+      now('app', { ...high, link: '/documents' }),
+      now('text', { ...high, body: 'All of it' }),
+    );
+    const open = (id: string) => page.getByRole('link', { name: `Open Title ${id}` });
+    await expect(open('aws')).toHaveAttribute('href', inSafari);
+    await expect(open('aws')).not.toHaveAttribute('target');
+    await expect(banner(page, 'aws')).toContainText('device.sso.example.com');
+    await open('app').click();
+    await expect(page).toHaveURL(/\/documents$/);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['app'] }]);
+    await open('text').click();
+    await expect(page).toHaveURL(/\/notifications\?open=text$/);
+    await expect(detail(page)).toContainText('All of it');
+    await expect(banner(page)).toHaveCount(1);
+  });
+
+  test('opens a link outside the app in a new tab where that leaves it', async ({ page }) => {
+    const { come } = await openAt(page, '/');
+    await come(now('aws', { link: signIn }));
+    const open = page.getByRole('link', { name: 'Open Title aws' });
+    await expect(open).toHaveAttribute('href', signIn);
+    await expect(open).toHaveAttribute('target', '_blank');
+  });
+
+  for (const path of ['/approve/r1', '/waiting']) {
+    test(`shows no banner for a request on the screen, at ${path}`, async ({ page }) => {
+      const { api, come } = await openAt(page, path, { state: { ...canvas, approvals: [pass] } });
+      await come(asks);
+      await expect.poll(() => shownOf(api)).toEqual(['request:r1']);
+      await expect(banner(page)).toHaveCount(0);
+    });
+  }
+
+  test('takes a request’s banner away as its page opens, or as it is answered', async ({
+    page,
+  }) => {
+    const { api, come, next } = await openAt(page, '/', {
+      state: { ...canvas, approvals: [pass] },
+    });
+    await come(asks);
+    await expect(banner(page)).toHaveCount(1);
+    await page.locator('main a[href="/approve/r1"]').click();
+    await expect(page).toHaveURL(/\/approve\/r1$/);
+    await expect(banner(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    await come({ ...asks, id: 'request:again' });
+    await expect(banner(page)).toHaveCount(1);
+    api.state.approvals = [];
+    await api.send(envelope(next(), { kind: 'ended', id: 'r1' }));
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('has the badge follow the unread ones, and none once signed out', async ({ page }) => {
+    const { api, badge, come } = await openAt(page, '/', {
+      state: { ...canvas, unread: 1 },
+      notifications: [notification('old', 5)],
+    });
+    await expect.poll(badge).toEqual([1]);
+    await come(now('a', high));
+    await expect.poll(badge).toEqual([1, 2]);
+    await page.goto('/notifications');
+    await page.getByRole('button', { name: 'Mark all read' }).click();
+    await expect.poll(async () => (await badge()).at(-1)).toBe(0);
+    api.notifications = [now('b')];
+    await page.reload();
+    await expect.poll(async () => (await badge()).at(-1)).toBe(1);
+    api.signedOut = true;
+    await api.drop();
+    await expect(page.locator('[data-connection="signed-out"]')).toBeVisible();
+    await expect.poll(async () => (await badge()).at(-1)).toBe(0);
+  });
+
+  test('closes the delivered ones that are answered or read', async ({ page }) => {
+    const { push, api, next } = await openAt(page, '/', {
+      state: { ...canvas, approvals: [pass] },
+      notifications: [notification('a', 5), notification('b', 6)],
+    });
+    await push.deliver({ id: 'gone', approval: 'r0' }, { id: 'request:r1', approval: 'r1' });
+    await reopen(page);
+    await expect.poll(() => push.delivered()).toEqual(['request:r1']);
+    await push.deliver({ id: 'request:r1', approval: 'r1' }, { id: 'a' }, { id: 'b' });
+    await api.send(envelope(next(), { kind: 'read', ids: ['a'] }));
+    await expect.poll(() => push.delivered()).toEqual(['request:r1', 'b']);
+    api.state.approvals = [];
+    await api.send(envelope(next(), { kind: 'ended', id: 'r1' }));
+    await expect.poll(() => push.delivered()).toEqual(['b']);
+  });
+});
+
+const wordy = (id: string) =>
+  now(id, {
+    ...high,
+    title: `Sign in to AWS for the nightly backup of every project ${'W'.repeat(120)}`,
+    body: 'x'.repeat(300),
+    link: `https://${'h'.repeat(60)}.example.com/`,
+  });
+
+for (const [name, viewport] of [
+  ...sizes.map((s) => [s.name, s.viewport] as const),
+  ['a 320 px screen', { width: 320, height: 640 }] as const,
+  ['a phone on its side', { width: 844, height: 390 }] as const,
+]) {
+  for (const scheme of schemes) {
+    test.describe(`banners, ${name}, ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      /** The banners are whole on the screen, over neither the header nor the sections. */
+      async function clear(page: Page) {
+        const own = (await page.locator('[role="status"]', { has: banner(page) }).boundingBox())!;
+        const header = (await page.locator('[data-shell] > header').boundingBox())!;
+        const sections = page.getByRole('navigation', { name: 'Sections' });
+        const tabs = viewport.width < 1024 ? (await sections.boundingBox())! : undefined;
+        expect(own.y).toBeGreaterThanOrEqual(header.y + header.height);
+        expect(own.y + own.height).toBeLessThanOrEqual(tabs?.y ?? viewport.height);
+        expect(own.x).toBeGreaterThanOrEqual(0);
+        expect(own.x + own.width).toBeLessThanOrEqual(viewport.width);
+        for (const what of await banner(page).locator('a, button').all()) {
+          const box = (await what.boundingBox())!;
+          expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
+          expect(Math.round(box.width)).toBeGreaterThanOrEqual(44);
+        }
+        return own;
+      }
+
+      test('they fit, and stay below the header', async ({ page }, info) => {
+        const { come } = await openAt(page, '/');
+        await come(
+          now('aws', { ...high, title: 'Sign in to AWS', body: 'For the backup', link: signIn }),
+        );
+        await expect(banner(page)).toHaveCount(1);
+        await clear(page);
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: info.outputPath('one.png') });
+        await come(wordy('long'), now('n', { title: 'Backup is done' }));
+        await expect(banner(page)).toHaveCount(viewport.height < 400 ? 1 : 3);
+        await clear(page);
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: info.outputPath('three.png') });
+        await page.evaluate(() => scrollTo(0, 400));
+        await clear(page);
+      });
+
+      test('they never lie on a request’s answers', async ({ page }, info) => {
+        const { come } = await openAt(page, '/approve/r1', {
+          state: { ...canvas, approvals: [pass] },
+        });
+        await expect(page.locator('[data-answers]')).toBeVisible();
+        // Room to scroll, so that the answers pass both places.
+        await page.addStyleTag({ content: 'main { padding-block: 1200px !important }' });
+        await come(wordy('a'), wordy('b'));
+        await expect(banner(page)).toHaveCount(1);
+        const height = await page.evaluate(() => document.documentElement.scrollHeight);
+        const places = new Set<number>();
+        for (let y = 0; y <= height - viewport.height; y += 45) {
+          await page.evaluate((to) => scrollTo(0, to), y);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+          const own = await clear(page);
+          const answers = (await page.locator('[data-answers]').boundingBox())!;
+          expect(
+            own.y + own.height <= answers.y ||
+              answers.y + answers.height <= own.y ||
+              own.x + own.width <= answers.x ||
+              answers.x + answers.width <= own.x,
+            `clear of the answers, scrolled to ${y}`,
+          ).toBe(true);
+          places.add(Math.round(own.y));
+          if (places.size === 2) await page.screenshot({ path: info.outputPath('answers.png') });
+        }
+        expect(places.size).toBeGreaterThan(1);
+      });
+    });
+  }
+}
+
+test('a banner comes without moving where motion is reduced', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { come } = await openAt(page, '/');
+  await come(now('a'));
+  await expect(banner(page, 'a')).toHaveCSS('animation-name', 'none');
+});
 
 /** Nothing overflows sideways, and each button named is on the screen and at least 44 px high. */
 async function fits(page: Page, buttons: string[]) {

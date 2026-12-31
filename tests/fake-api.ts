@@ -362,6 +362,14 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
       for (const n of api.notifications) if (all || ids?.includes(n.id)) n.read = true;
       return json(204, undefined);
     }
+    // What a device's app says of itself: that it is in view, and what it showed.
+    if (
+      api.push.info &&
+      fake.method === 'POST' &&
+      /^\/api\/v1\/notifications\/(presence|[^/]+\/shown)$/.test(url.pathname)
+    ) {
+      return json(204, undefined);
+    }
     const setupAnswer = await setupCore?.handle(fake, url);
     if (setupAnswer) return json(setupAnswer.status ?? 200, setupAnswer.body, setupAnswer.headers);
     if (fake.method === 'GET' && url.pathname === '/api/v1/session') return json(200, session);

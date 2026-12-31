@@ -1,7 +1,7 @@
 // The notifications a client keeps, by the core's rules for one (Envelope in its schema): which
 // are listed, which are read, and how the history it fetches joins the envelopes that come. And how
 // the list says when one came. It touches no DOM.
-import type { Envelope, NotificationRecord } from '#lib/api/types.js';
+import type { Envelope, NotificationRecord, PushSettings } from '#lib/api/types.js';
 import { openedLabel } from '#lib/documents/model.js';
 import type { PushPayload } from './payload.js';
 
@@ -36,7 +36,8 @@ function parts(iso: string): [number, string] {
 
 type Listed = Pick<Shown, 'id' | 'source' | 'app' | 'key' | 'created'>;
 
-const sameSubject = (a: Listed, b: Listed) =>
+/** Whether they are about the same thing, so that the newer one replaces the other. */
+export const sameSubject = (a: Listed, b: Listed) =>
   !!a.key &&
   a.key === b.key &&
   (a.app ?? '') === (b.app ?? '') &&
@@ -53,6 +54,18 @@ function put<T extends Listed>(items: T[], n: T): T[] {
   const kept = others.filter((i) => !sameSubject(i, n));
   const at = kept.findIndex((i) => compareCreated(i.created, n.created) <= 0);
   return at < 0 ? [...kept, n] : [...kept.slice(0, at), n, ...kept.slice(at)];
+}
+
+/** Whether a device with these settings is not to be told of n, by the core's own rule. */
+export function isMuted(settings: PushSettings | undefined, n: NotificationRecord): boolean {
+  if (!settings) return false;
+  if (n.event && settings.off.includes(n.event)) return true;
+  return settings.muted.some(
+    ({ source, app, all }) =>
+      source.kind === n.source.kind &&
+      source.name === n.source.name &&
+      (all || (app ?? '') === (n.app ?? '')),
+  );
 }
 
 /** h with these read. */

@@ -251,6 +251,49 @@ describe('untilAnswered', () => {
   });
 });
 
+describe('what is new', () => {
+  const told: string[] = [];
+  const c = (over: Partial<NotificationRecord> = {}) =>
+    record('c', { created: '2026-12-31T10:00:00Z', ...over });
+  const come = (seq: number, notification: NotificationRecord) =>
+    FakeEventSource.last.send(envelope(seq, { kind: 'notification', notification }));
+
+  beforeEach(async () => {
+    told.length = 0;
+    stops.push(startNotifications((n, { inState }) => told.push(`${n.id} ${n.read} ${inState}`)));
+    stops.push(startState(createClient({ fetch: core.fetch }), { EventSource: FakeEventSource }));
+    await settle();
+    FakeEventSource.last.open();
+    await settle();
+  });
+
+  it('is told of once, with the list up to date', () => {
+    come(6, c());
+    come(7, c({ delivered: 1 }));
+    expect(told).toEqual(['c false false']);
+  });
+
+  it('is not what a fetch brought, though an envelope brings it again', async () => {
+    come(6, record('a', { delivered: 1 }));
+    core.on(path, () => list(c()));
+    await load();
+    come(7, c({ delivered: 1 }));
+    expect(told).toEqual([]);
+  });
+
+  it('is told of as read when it was read before it came', () => {
+    FakeEventSource.last.send(envelope(6, { kind: 'read', ids: ['c'] }));
+    come(7, c());
+    expect(told).toEqual(['c true false']);
+  });
+
+  it('is not one that a newer one has replaced', () => {
+    come(6, c({ key: 'k' }));
+    come(7, record('b', { key: 'k' }));
+    expect(told).toEqual(['c false false']);
+  });
+});
+
 describe('markRead', () => {
   it('takes what was read from the state’s count while the list isn’t loaded', async () => {
     byHand();

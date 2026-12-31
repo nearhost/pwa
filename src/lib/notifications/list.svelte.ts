@@ -4,7 +4,13 @@
 import { ApiError } from '#lib/api/client.js';
 import { readTimeout } from '#lib/api/events.js';
 import type { Envelope, NotificationRecord } from '#lib/api/types.js';
-import { apiClient, appState, followEnvelopes, followStream } from '#lib/state.svelte.js';
+import {
+  apiClient,
+  appState,
+  followEnvelopes,
+  followStream,
+  type EnvelopeInfo,
+} from '#lib/state.svelte.js';
 import { applied, emptyHistory, fetched, markedRead, withStored, type Shown } from './model.js';
 import type { PushPayload } from './payload.js';
 
@@ -66,15 +72,32 @@ const waiting = new Set<() => void>();
 // What was read here and the core hasn't been told.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing renders it
 const untold = new Set<string>();
+// Every ID that has come, on the stream or in an answer: an envelope with one of them is no news.
+// eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing renders it
+const seen = new Set<string>();
 
-/** Follows the core's notifications until the returned function is called. */
-export function startNotifications(): () => void {
+/** Whether the one with id is known to be read, listed or not. */
+export const isRead = (id: string): boolean => history.read.has(id);
+
+/**
+ * Follows the core's notifications until the returned function is called. onNew is told of each one
+ * that comes on the stream for the first time and is listed, once the list has it: not of updates,
+ * nor of those that a fetch brought.
+ */
+export function startNotifications(
+  onNew?: (n: NotificationRecord, info: EnvelopeInfo) => void,
+): () => void {
   const ends = [
     // Before followStream, which may begin a fetch at once. Those the state already has count too:
     // after a reset that is how the ones it held up are given out.
-    followEnvelopes((envelope) => {
+    followEnvelopes((envelope, info) => {
       since?.push(envelope);
       history = applied(history, envelope);
+      const id = envelope.notification?.id;
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const listed = history.items.find((n) => n.id === id);
+      if (listed) onNew?.(listed, info);
     }),
     followStream(() => {
       if (untold.size > 0) void tell([...untold]);
@@ -115,6 +138,7 @@ async function fetchNow(mine: number): Promise<void> {
     });
     if (mine !== fetches) return newest;
     history = fetched(history, answer.notifications, since ?? []);
+    for (const n of answer.notifications) seen.add(n.id);
     status = 'loaded';
     error = '';
   } catch (e) {
@@ -164,6 +188,7 @@ export function forgetNotifications() {
   newest = undefined;
   since = undefined;
   untold.clear();
+  seen.clear();
   history = emptyHistory;
   status = 'waiting';
   loading = false;

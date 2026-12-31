@@ -1,0 +1,357 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createClient } from '#lib/api/client.js';
+import { envelope, FakeEventSource, fakeFetch, json, session, state } from '#lib/api/testing.js';
+import type { NotificationRecord, State } from '#lib/api/types.js';
+import { startState } from '#lib/state.svelte.js';
+import {
+  arrived,
+  banners,
+  dismiss,
+  drawn,
+  dropAnswered,
+  hold,
+  onScreen,
+  opened,
+  startBanners,
+} from './banners.svelte.js';
+import { forgetNotifications, markRead, startNotifications } from './list.svelte.js';
+import { push } from './push.svelte.js';
+
+const path = 'GET /api/v1/notifications';
+let core: ReturnType<typeof fakeFetch>;
+let stops: (() => void)[] = [];
+let page: EventTarget & { visibilityState: DocumentVisibilityState; querySelector: () => unknown };
+let seq: number;
+
+const record = (id: string, over: Partial<NotificationRecord> = {}): NotificationRecord => ({
+  id,
+  title: id,
+  priority: 'normal',
+  source: { kind: 'machine', name: 'mini' },
+  core: 'core-1',
+  created: new Date().toISOString(),
+  read: false,
+  delivered: 0,
+  reason: 'pending',
+  ...over,
+});
+const request = (id: string) =>
+  record(`request:${id}`, {
+    source: { kind: 'nearhost', name: 'leto' },
+    event: 'requests',
+    priority: 'high',
+    approval: id,
+    link: `/approve/${id}`,
+  });
+const ids = () => banners.items.map((b) => b.n.id);
+const shown = () =>
+  core.calls
+    .filter((c) => c.path.endsWith('/shown'))
+    .map((c) => decodeURIComponent(c.path.split('/').at(-2)!));
+const settle = () => vi.advanceTimersByTimeAsync(0);
+/** The next frame is drawn, and what follows from that is done. */
+const frame = () => vi.advanceTimersByTimeAsync(20);
+
+function come(...all: NotificationRecord[]) {
+  for (const n of all) {
+    FakeEventSource.last.send(envelope(++seq, { kind: 'notification', notification: n }));
+  }
+}
+
+/** They come, one by one, and the page puts what banners there are on the screen. */
+async function show(...all: NotificationRecord[]) {
+  for (const n of all) {
+    come(n);
+    for (const b of banners.items) drawn(b.n.id);
+    await frame();
+  }
+}
+
+function hide() {
+  page.visibilityState = 'hidden';
+  page.dispatchEvent(new Event('visibilitychange'));
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  FakeEventSource.reset();
+  seq = 5;
+  page = Object.assign(new EventTarget(), {
+    visibilityState: 'visible' as const,
+    querySelector: () => null,
+  });
+  vi.stubGlobal('document', page);
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('location', { pathname: '/' });
+  vi.stubGlobal('requestAnimationFrame', (f: () => void) => setTimeout(f, 16));
+  core = fakeFetch();
+  core.on('GET /api/v1/session', () => json(session()));
+  core.on('GET /api/v1/state', () => json(state(seq)));
+  core.on(path, () => json({ notifications: [record('old')], unread: 1 }));
+  core.on('POST /api/v1/notifications/read', () => new Response(null, { status: 204 }));
+  push.state = 'on';
+  stops.push(
+    startBanners(),
+    startNotifications(arrived),
+    startState(createClient({ fetch: core.fetch }), { EventSource: FakeEventSource }),
+  );
+  await settle();
+  FakeEventSource.last.open();
+  await settle();
+});
+
+afterEach(() => {
+  for (const stop of stops) stop();
+  stops = [];
+  forgetNotifications();
+  push.state = 'loading';
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('a banner', () => {
+  it('is raised by one that comes, not by those fetched', () => {
+    expect(ids()).toEqual([]);
+    come(record('a'));
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('is told of as shown only once it is drawn', async () => {
+    come(record('a'));
+    await frame();
+    expect(shown()).toEqual([]);
+    drawn('a');
+    await settle();
+    expect(shown()).toEqual([]);
+    await frame();
+    expect(shown()).toEqual(['a']);
+    drawn('a');
+    await frame();
+    expect(shown()).toEqual(['a']);
+  });
+
+  it('is not told of, and goes, when the app is hidden before it is drawn', async () => {
+    come(record('a'));
+    drawn('a');
+    hide();
+    await frame();
+    expect(shown()).toEqual([]);
+    expect(ids()).toEqual([]);
+  });
+
+  it('is not told of, and goes, when the page has it too late, as after a freeze', async () => {
+    come(record('a'));
+    await vi.advanceTimersByTimeAsync(3_100);
+    drawn('a');
+    await frame();
+    expect(shown()).toEqual([]);
+    expect(ids()).toEqual([]);
+  });
+
+  it('stays, once shown, while the app is hidden', async () => {
+    await show(record('a', { priority: 'high' }));
+    hide();
+    expect(ids()).toEqual(['a']);
+  });
+
+  it.each([
+    ['low', { priority: 'low' }],
+    ['read', { read: true }],
+    ['muted everywhere', { reason: 'muted' }],
+    ['minutes old', { created: '2020-01-01T00:00:00Z' }],
+  ] as const)('is not raised by one that is %s', async (_, over) => {
+    await show(record('a', over));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual([]);
+  });
+
+  it('is not raised by one read before it came', async () => {
+    FakeEventSource.last.send(envelope(++seq, { kind: 'read', ids: ['a'] }));
+    await show(record('a'));
+    expect(ids()).toEqual([]);
+  });
+
+  it('is not raised without a subscription, hidden, or behind a dialog', async () => {
+    push.state = 'off';
+    await show(record('a'));
+    push.state = 'on';
+    page.querySelector = () => ({});
+    await show(record('b'));
+    page.querySelector = () => null;
+    page.visibilityState = 'hidden';
+    await show(record('c'));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual([]);
+  });
+
+  it('is not raised again by an update, nor once the list had it', async () => {
+    await show(record('a'));
+    dismiss('a');
+    await show(record('a', { delivered: 1, reason: undefined }), record('old', { delivered: 1 }));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual(['a']);
+  });
+
+  it('after a reset, is raised only within the core’s three seconds', async () => {
+    let answer!: (r: Response) => void;
+    core.on('GET /api/v1/state', () => new Promise<Response>((r) => (answer = r)));
+    core.on(path, () => new Promise<Response>(() => {}));
+    FakeEventSource.last.send({ seq: 1, kind: 'reset' });
+    await settle();
+    seq = 1;
+    come(record('late', { created: new Date(Date.now() - 5_000).toISOString() }), record('new'));
+    expect(ids()).toEqual([]);
+    answer(json(state(3)));
+    await settle();
+    expect(ids()).toEqual(['new']);
+  });
+
+  it('goes when it is read on another device, or here', async () => {
+    await show(record('a', { priority: 'high' }), record('b', { priority: 'high' }));
+    FakeEventSource.last.send(envelope(++seq, { kind: 'read', ids: ['a'] }));
+    expect(ids()).toEqual(['b']);
+    await markRead();
+    expect(ids()).toEqual([]);
+  });
+
+  it('is marked read when opened, not when closed', async () => {
+    const reads = () => core.calls.filter((c) => c.path.endsWith('/read')).map((c) => c.body);
+    await show(record('a'), record('b'));
+    dismiss('a');
+    await settle();
+    expect(reads()).toEqual([]);
+    opened('b');
+    await settle();
+    expect(reads()).toEqual([JSON.stringify({ ids: ['b'] })]);
+    expect(ids()).toEqual([]);
+  });
+
+  it('goes at sign-out', async () => {
+    await show(record('a', { priority: 'high' }));
+    forgetNotifications();
+    expect(ids()).toEqual([]);
+  });
+});
+
+describe('how long one stays', () => {
+  it('is 8 seconds from when it is shown, and for high until it is closed', async () => {
+    await show(record('b', { priority: 'high' }), record('a'));
+    await vi.advanceTimersByTimeAsync(7_900);
+    expect(ids()).toEqual(['b', 'a']);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ids()).toEqual(['b']);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('stands still while they are held', async () => {
+    await show(record('a'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    hold(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ids()).toEqual(['a']);
+    hold(false);
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(ids()).toEqual(['a']);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ids()).toEqual([]);
+  });
+});
+
+describe('several', () => {
+  const high = { priority: 'high' } as const;
+
+  it('are three at most: a normal one gives up its place, a high one never', async () => {
+    await show(record('n1'), record('h1', high), record('n2'));
+    expect(ids()).toEqual(['h1', 'n1', 'n2']);
+    await show(record('n3'));
+    expect(ids()).toEqual(['h1', 'n2', 'n3']);
+    await show(record('h2', high), record('h3', high));
+    expect(ids()).toEqual(['h1', 'h2', 'h3']);
+    // No place, so no /shown for these: the core pushes them.
+    await show(record('n4'), record('h4', high));
+    expect(ids()).toEqual(['h1', 'h2', 'h3']);
+    expect(shown()).toEqual(['n1', 'h1', 'n2', 'n3', 'h2', 'h3']);
+  });
+
+  it('leave the ones being read where they are', async () => {
+    await show(record('n1'), record('n2'), record('n3'));
+    hold(true);
+    await show(record('n4'));
+    expect(ids()).toEqual(['n1', 'n2', 'n3']);
+  });
+
+  it('about the same thing are one, in the older one’s place', async () => {
+    await show(record('a1', { key: 'a', ...high }), record('b', high));
+    const { key } = banners.items[0];
+    await show(record('a2', { key: 'a' }));
+    expect(ids()).toEqual(['a2', 'b']);
+    expect(banners.items[0].key).toBe(key);
+    expect(shown()).toEqual(['a1', 'b', 'a2']);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('about the same thing go when a newer one shows no banner', async () => {
+    await show(record('down', { key: 'a', ...high }));
+    await show(record('up', { key: 'a', priority: 'low' }));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual(['down']);
+  });
+});
+
+describe('a request on the screen', () => {
+  const waiting = (id: string) => state(5, { approvals: [{ id }] } as Partial<State>);
+  async function asks(id: string) {
+    core.on('GET /api/v1/state', () => json({ ...waiting(id), seq }));
+    FakeEventSource.last.send(envelope(++seq, { kind: 'approval', approval: { id } }));
+    await settle();
+  }
+
+  it('is told of as shown, without a banner', async () => {
+    vi.stubGlobal('location', { pathname: '/approve/r1' });
+    await asks('r1');
+    come(request('r1'));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual([]);
+    await frame();
+    expect(shown()).toEqual(['request:r1']);
+    await show(request('r2'));
+    expect(ids()).toEqual(['request:r2']);
+  });
+
+  it('is not told of when the app is hidden before the next frame', async () => {
+    vi.stubGlobal('location', { pathname: '/waiting' });
+    await asks('r1');
+    come(request('r1'));
+    hide();
+    await frame();
+    expect(shown()).toEqual([]);
+  });
+
+  it('is its own page or the list of all, once the state has it', () => {
+    const n = request('r1');
+    expect(onScreen(n, '/approve/r1', waiting('r1'))).toBe(true);
+    expect(onScreen(n, '/waiting', waiting('r1'))).toBe(true);
+    expect(onScreen(n, '/approve/r2', waiting('r1'))).toBe(false);
+    expect(onScreen(n, '/', waiting('r1'))).toBe(false);
+    expect(onScreen(n, '/waiting', state(5))).toBe(false);
+    expect(onScreen(n, '/waiting', undefined)).toBe(false);
+    expect(onScreen(record('a'), '/waiting', waiting('r1'))).toBe(false);
+  });
+
+  it('is a project’s change too', () => {
+    const n = record('c', { event: 'requests', link: '/change/shop' });
+    const pending = state(5, { projects: { shop: { Pending: {} } } } as unknown as Partial<State>);
+    expect(onScreen(n, '/change/shop', pending)).toBe(true);
+    expect(onScreen(n, '/waiting', pending)).toBe(true);
+    expect(onScreen(n, '/change/blog', pending)).toBe(false);
+    expect(onScreen(n, '/change/shop', state(5))).toBe(false);
+  });
+
+  it('takes its banner away once it is answered', async () => {
+    await show(request('r1'), request('r2'), record('a'));
+    dropAnswered(new Set(['r2']));
+    expect(ids()).toEqual(['request:r2', 'a']);
+  });
+});
