@@ -134,11 +134,13 @@
 
   // Not paired, every route shows how to pair instead.
   const signedOut = $derived(appState.connection === 'signed-out');
-  // A preview and the reader fill the space below the header with their frame.
+  // A preview, the reader and a collection fill the space below the header.
   const fill = $derived(
     !signedOut &&
       !offline &&
-      (page.route.id === '/projects/[name]' || page.route.id === '/files/d/[...path]'),
+      (page.route.id === '/projects/[name]' ||
+        page.route.id === '/files/d/[...path]' ||
+        page.route.id === '/files/m/[id]'),
   );
   // The setup forms are full-screen: no sections beside or below them.
   const bare = $derived(!signedOut && !offline && isSetupRoute(page.route.id));
@@ -153,7 +155,7 @@
   );
 </script>
 
-<!-- A preview or a document fills the space below the header with its frame; every other page has the sections. -->
+<!-- A preview, a document or a collection fills the space below the header; every other page has the sections. -->
 {#snippet sidebar()}<Sidebar {known} dimmed={offline} />{/snippet}
 {#snippet tabs()}<SectionTabs />{/snippet}
 <Shell {fill} sidebar={fill || bare ? undefined : sidebar} tabs={fill || bare ? undefined : tabs}>

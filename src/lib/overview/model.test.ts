@@ -6,6 +6,7 @@ import {
   addressOf,
   unservedReason,
   documentCount,
+  servedCount,
   filterGroups,
   groupByMachine,
   machineHash,
@@ -265,6 +266,15 @@ describe('labels and counts', () => {
       ] as State['documents'],
     });
     expect(documentCount(s)).toBe(3);
+  });
+
+  it('counts a collection as one beside the documents, and none from a core without media', () => {
+    const documents = [{ Docs: [{}, {}] }] as State['documents'];
+    const s = state(1, { documents, media: [{}, {}] as State['media'] });
+    expect(servedCount(s)).toBe(4);
+    delete (s as Partial<State>).media;
+    expect(servedCount(s)).toBe(2);
+    expect(servedCount(undefined)).toBe(0);
   });
 });
 

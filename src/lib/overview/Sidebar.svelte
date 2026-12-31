@@ -1,12 +1,12 @@
 <script lang="ts">
   // The sidebar on a wide screen: the machine, the app's sections with what waits and the number
-  // of documents, the machines the projects run on, and who this device is paired as.
+  // of documents and collections, the machines the projects run on, and who this device is paired as.
   import { page } from '$app/state';
   import { resolve } from '$app/paths';
   import Icon from '#lib/ui/Icon.svelte';
   import { appState } from '#lib/state.svelte.js';
   import { notifications } from '#lib/notifications/list.svelte.js';
-  import { documentCount, groupByMachine, machineHash, waitingCount } from './model.js';
+  import { groupByMachine, machineHash, servedCount, waitingCount } from './model.js';
 
   let {
     known,
@@ -20,7 +20,7 @@
 
   const machine = $derived(appState.session?.machine || known || 'This machine');
   const waiting = $derived(waitingCount(appState.state));
-  const documents = $derived(documentCount(appState.state));
+  const served = $derived(servedCount(appState.state));
   const groups = $derived(appState.state ? groupByMachine(appState.state, machine) : []);
   const servers = $derived.by(() => {
     const names = Object.keys(appState.state?.servers ?? {});
@@ -71,7 +71,7 @@
     {/if}
     <a href={resolve('/files')} aria-current={files ? 'page' : undefined}>
       <Icon name="document" stroke={files ? 2 : 1.5} /><span class="grow"> Files </span>
-      {#if documents > 0}<span class="count">{documents}</span>{/if}
+      {#if served > 0}<span class="count">{served}</span>{/if}
     </a>
     <a href={resolve('/machine')} aria-current={current('/machine')}>
       <Icon name="device" stroke={path === '/machine' ? 2 : 1.5} />This machine

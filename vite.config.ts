@@ -72,6 +72,8 @@ export default defineConfig({
           'script-src': ['self'],
           'style-src': ['self', 'unsafe-inline'],
           'img-src': ['self', 'data:'],
+          // The video and sound of a collection, from the page's own origin, at /d/.
+          'media-src': ['self'],
           'font-src': ['self'],
           'connect-src': ['self'],
           // The preview's frame shows the projects' own sites, which are only ever https, at hosts

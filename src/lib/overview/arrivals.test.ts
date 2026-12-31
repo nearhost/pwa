@@ -42,6 +42,19 @@ describe('Arrivals', () => {
     expect(arrivals.see([next])).toBeUndefined();
   });
 
+  it('returns a collection that is shown again, though nothing else of it is new', () => {
+    const shown = (opened: string): OpenedEntry => ({
+      ...entry('C1', opened, ''),
+      kind: 'collection',
+      href: '/files/m/C1',
+    });
+    const arrivals = new Arrivals();
+    arrivals.see([shown('2026-11-27T10:00:00Z')]);
+    const again = shown('2026-11-27T10:00:01Z');
+    expect(arrivals.see([again])).toEqual(again);
+    expect(arrivals.see([again])).toBeUndefined();
+  });
+
   it('returns the newest of two arrivals at once', () => {
     const arrivals = new Arrivals();
     arrivals.see([]);

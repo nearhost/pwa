@@ -1,6 +1,6 @@
 <script lang="ts">
   // Something was opened for the person while the app is in front, on a networked core that opens
-  // nothing in a browser of its own: a slim bar below the header says what, with Open to read it
+  // nothing in a browser of its own: a slim bar below the header says what, with Open to see it
   // here (Open in browser for a passthrough) and Not now to hide the bar (its row stays in the
   // overview's Opened list). What it shows follows the state: if the entry goes, is dismissed or
   // changes its address, the bar follows. Only arrivals raise it: the first state the app sees is
@@ -9,11 +9,12 @@
   import { tick } from 'svelte';
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
-  import { readerTarget } from '#lib/documents/model.js';
+  import { readerTarget, time } from '#lib/documents/model.js';
+  import { collections } from '#lib/files/model.js';
   import { dismissedAt, pruneDismissals } from '#lib/settings.js';
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { Arrivals } from '#lib/overview/arrivals.js';
-  import { openedEntries, time, type OpenedEntry } from '#lib/overview/opened.js';
+  import { openedEntries, type OpenedEntry } from '#lib/overview/opened.js';
 
   const arrivals = new Arrivals();
   let arrival = $state<OpenedEntry>();
@@ -21,15 +22,16 @@
   const machine = $derived(appState.session?.machine || 'this machine');
   const opensLinks = $derived(appState.session?.opensLinks);
 
-  // Dismissals of trees and passthroughs the core no longer has are forgotten, once, when the
-  // first state with any arrives: never on an unloaded or empty state, and with every id in it
-  // (a dismissed entry is hidden but still in the state).
+  // Dismissals of trees, collections and passthroughs the core no longer has are forgotten, once,
+  // when the first state with any arrives: never on an unloaded or empty state, and with every id
+  // in it (a dismissed entry is hidden but still in the state).
   let pruned = false;
   $effect(() => {
     const state = appState.state;
     if (!state || pruned) return;
     const keys = new Set([
       ...(state.documents ?? []).map((t) => t.ID),
+      ...collections(state).map((c) => c.ID),
       ...(state.passthroughs ?? []).map((p) => p.ID),
     ]);
     if (keys.size === 0) return;
@@ -63,13 +65,17 @@
   });
 
   // The arrival as the state has it now: gone when its entry is gone or dismissed (in the
-  // overview's list too), and showing its current address if that changed.
+  // overview's list too), and showing its current address if that changed. A collection shown again
+  // is the same one, so the bar stays as it is, with what has focus in it.
   const current = $derived.by(() => {
     void dismissals.version;
     const was = arrival;
     if (!was) return undefined;
     return openedEntries(appState.state, machine, dismissedAt).find(
-      (e) => e.key === was.key && time(e.opened) === time(was.opened),
+      (e) =>
+        e.key === was.key &&
+        (time(e.opened) === time(was.opened) ||
+          (e.kind === 'collection' && time(e.opened) > time(was.opened))),
     );
   });
 
@@ -78,8 +84,12 @@
     if (opensLinks === true) arrival = undefined;
   });
 
-  // On the reader of that same document, the banner has nothing to say.
+  // On the reader of that same document, or the page of that collection, the banner has nothing to
+  // say.
   const reading = $derived.by(() => {
+    if (current?.kind === 'collection') {
+      return page.route.id?.startsWith('/files/m/') === true && page.params.id === current.key;
+    }
     if (current?.kind !== 'document') return false;
     const target = readerTarget(page.params.path ?? '');
     return page.route.id?.startsWith('/files/d/') === true
@@ -101,12 +111,12 @@
   {#if visible}
     <div class="opened" data-opened-banner onfocusin={took}>
       <p>
-        {visible.requester} opened {visible.inSentence}{visible.kind === 'passthrough'
-          ? ` on ${visible.where}`
-          : ''}.
+        <bdi>{visible.requester}</bdi> opened {#if visible.count}<bdi>{visible.title}</bdi>, {visible.count}{:else}<bdi>
+            {visible.inSentence}
+          </bdi>{/if}{visible.kind === 'passthrough' ? ` on ${visible.where}` : ''}.
       </p>
       <div class="actions">
-        <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own reader path, or a passthrough's network address -->
+        <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own path, or a passthrough's network address -->
         {#if visible.kind === 'passthrough'}
           <a
             class="open"

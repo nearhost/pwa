@@ -1,6 +1,7 @@
 // The overview's view of the state: projects grouped by the machine they run on, the addresses
 // they open at, and how much waits for the user (#lib/approvals says what).
 import type { State } from '#lib/api/types.js';
+import { collections } from '#lib/files/model.js';
 import type { OpenProjectsIn } from '#lib/settings.js';
 
 export type ProjectStatus = NonNullable<State['projects']>[string];
@@ -181,6 +182,11 @@ export function documentCount(state: State | undefined): number {
   let n = 0;
   for (const tree of state?.documents ?? []) n += tree.Docs?.length ?? 0;
   return n;
+}
+
+/** The number beside Files: the documents, and each collection of media as one. */
+export function servedCount(state: State | undefined): number {
+  return collections(state).length + documentCount(state);
 }
 
 /**

@@ -133,8 +133,14 @@ export function startState(
 
   // Each read's number: an older read that answers after a newer one is ignored.
   let sessionReads = 0;
+  // Whether the session has been asked for since the state was last read, and whether to ask for it
+  // once the state is read again.
+  let sessionAsked = false;
+  let sessionDue = false;
   const readSession = () => {
     const n = ++sessionReads;
+    sessionAsked = true;
+    sessionDue = false;
     return client.session().then(
       (session) => {
         if (!signal.aborted && n === sessionReads) appState.session = session;
@@ -152,12 +158,18 @@ export function startState(
     EventSource: opts.EventSource,
     onState(state) {
       appState.state = state;
-      if (!appState.session) void readSession();
+      sessionAsked = false;
+      if (sessionDue || !appState.session) void readSession();
     },
     onEnvelope(envelope, info) {
       answered();
       // A config applied may switch networking on or off, or rename the machine: the session says.
-      if (envelope.kind === 'config') void readSession();
+      // It is read once for all that come together, as the state is: after the state read that
+      // the first leads to, or now for one that read already included, unless that has been done.
+      if (envelope.kind === 'config') {
+        if (!info.inState) sessionDue = true;
+        else if (!sessionAsked) void readSession();
+      }
       // One the state already includes changes nothing there; without a state, read it.
       let again = false;
       if (!info.inState) again = appState.state ? applyEnvelope(appState.state, envelope) : true;

@@ -1695,7 +1695,7 @@ test.describe('the settings', () => {
     await expect(page.getByRole('switch')).toHaveText([
       device,
       'Requests waiting for you',
-      'Documents and ports opened without asking',
+      'Documents, media and ports opened without asking',
       'New projects',
       'Projects and servers with problems',
       'New devices',
@@ -2160,7 +2160,7 @@ for (const size of [
         expect(menu.x + menu.width).toBeLessThanOrEqual(size.viewport.width);
         await shot('1-detail-menu');
         await page.getByRole('menuitemcheckbox').click();
-        await expect(said(page)).toContainText('no longer hears about documents and ports');
+        await expect(said(page)).toContainText('no longer hears about documents, media and ports');
         await fits(page, ['Undo']);
         await shot('2-detail-undo');
         await page.getByRole('link', { name: 'All notifications' }).click();

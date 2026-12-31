@@ -3,7 +3,8 @@
 // an init script puts a stand-in EventSource on the page, which the test drives from Node: open
 // the stream, send envelopes and heartbeats, drop it. Nothing is shared between tests, so they run
 // in parallel and in any browser. See the README's "End-to-end tests and the fake API".
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { extname } from 'node:path';
 import type { Page, Request } from '@playwright/test';
 import { session as makeSession, state as makeState } from '../src/lib/api/testing.js';
 import type {
@@ -100,6 +101,11 @@ export interface FakeApi {
   documents: Record<string, FakeDocument>;
   /** Every request below /d/, path and query, oldest first. */
   documentRequests: string[];
+  /**
+   * What a file of a collection in the state is answered with instead of itself, by path without
+   * the query (`/d/C1/2/hero-stack.jpg`): a status, such as 404 for one that is gone.
+   */
+  mediaStatus: Record<string, number>;
   /** This device's pushes. */
   push: FakePush;
   /**
@@ -190,6 +196,7 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
     streams: () => page.evaluate(() => window.__nearhostFakeEvents?.instances.length ?? 0),
     documents: {},
     documentRequests: [],
+    mediaStatus: {},
     push: {
       info: opts.push && {
         available: true,
@@ -452,6 +459,11 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
   await page.route(/^https?:\/\/localhost(:\d+)?\/d\//, (route) => {
     const url = new URL(route.request().url());
     api.documentRequests.push(url.pathname + url.search);
+    const file = mediaFile(api.state, url.pathname);
+    if (file) {
+      const status = api.mediaStatus[url.pathname];
+      return route.fulfill(status ? { status, body: '' } : serveMedia(file, route.request()));
+    }
     return route.fulfill(serveDocument(api.documents[url.pathname], url.searchParams));
   });
 
@@ -538,6 +550,58 @@ export function serveDocument(doc: FakeDocument | undefined, query: URLSearchPar
     headers: { 'Content-Security-Policy': theme ? csp.themedHTML : csp.html },
     body,
   };
+}
+
+// The file a path names, /d/<collection id>/<n>/<file name>: only a listed number answers, and
+// only with its own name.
+function mediaFile(state: State, path: string): string | undefined {
+  const [, , id, n, name, ...more] = path.split('/').map(decodeURIComponent);
+  const file = state.media?.find((c) => c.ID === id)?.Files[Number(n) - 1];
+  return more.length === 0 && file?.Name === name ? name : undefined;
+}
+
+// One small file of each type, under the name it has in the heroes fixture.
+const mediaTypes: Record<string, { type: string; stand: string }> = {
+  '.jpg': { type: 'image/jpeg', stand: 'hero-linen.jpg' },
+  '.mp4': { type: 'video/mp4', stand: 'checkout-demo.mp4' },
+  '.mp3': { type: 'audio/mpeg', stand: 'order-placed.mp3' },
+};
+
+/**
+ * Answers for a collection's file as the core does, with single byte ranges, HEAD and 416: the
+ * file in tests/media of that name, or one of the same type for a name that isn't there.
+ */
+export function serveMedia(name: string, request: Pick<Request, 'method' | 'headers'>) {
+  const known = mediaTypes[extname(name).toLowerCase()];
+  if (!known) throw new Error(`tests/media has no file to stand in for ${name}`);
+  const own = new URL(`media/${encodeURIComponent(name)}`, import.meta.url);
+  const body = readFileSync(
+    existsSync(own) ? own : new URL(`media/${known.stand}`, import.meta.url),
+  );
+  const size = body.length;
+  const headers: Record<string, string> = {
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-cache',
+    ETag: `"${size.toString(16)}"`,
+    'X-Content-Type-Options': 'nosniff',
+  };
+  const answer = (status: number, part: Buffer, more: Record<string, string> = {}) => ({
+    status,
+    contentType: known.type,
+    headers: { ...headers, ...more },
+    body: request.method() === 'HEAD' ? '' : part,
+  });
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers()['range'] ?? '');
+  if (!range || (!range[1] && !range[2])) return answer(200, body);
+  // bytes=-n is the last n.
+  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (start >= size || end < start) {
+    return answer(416, Buffer.alloc(0), { 'Content-Range': `bytes */${size}` });
+  }
+  return answer(206, body.subarray(start, end + 1), {
+    'Content-Range': `bytes ${start}-${end}/${size}`,
+  });
 }
 
 // The state with a route's networkUrl only where the proxy serves its project, as a networked core

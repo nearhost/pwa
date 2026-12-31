@@ -108,6 +108,12 @@ export function findDocument(
   return { tree };
 }
 
+/** Go may write differing fractional-second lengths, so times are compared as times. */
+export const time = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? 0 : t;
+};
+
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const two = (n: number) => String(n).padStart(2, '0');
 

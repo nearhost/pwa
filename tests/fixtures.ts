@@ -179,6 +179,33 @@ export const trees: Tree[] = [
   },
 ];
 
+type Collection = NonNullable<State['media']>[number];
+type MediaFile = Collection['Files'][number];
+
+const hero = (Name: string, Caption: string, Kind: MediaFile['Kind']): MediaFile => ({
+  Name,
+  Caption,
+  Kind,
+  Path: `/Users/ecs/Code/storefront/public/${Name}`,
+});
+
+/** Claude Code's six files on this machine, which the fake core serves from tests/media. */
+export const heroes: Collection = {
+  ID: 'C1',
+  Server: 'local',
+  Requester: 'claude-code',
+  Title: 'Homepage hero options',
+  Files: [
+    hero('hero-linen.jpg', 'Linen, full width', 'image'),
+    hero('hero-stack.jpg', 'Stacked blankets', 'image'),
+    hero('hero-split.jpg', 'Split with a cushion', 'image'),
+    hero('hero-type.jpg', 'Type only', 'image'),
+    hero('checkout-demo.mp4', 'New checkout on a phone', 'video'),
+    hero('order-placed.mp3', 'Order placed sound', 'audio'),
+  ],
+  Opened: '2026-11-27T14:20:00Z',
+};
+
 /** The body the core's Markdown renderer gives the checkout plan (goldmark with chroma classes). */
 export const checkoutPlan = `<h1 id="checkout-redesign">Checkout redesign</h1>
 <p>Move the shipping step ahead of payment, so the total a customer sees on the payment page is the total they pay. Today a <a href="https://storefront.lab.example.dev/cart">cart</a> over £50 shows free delivery until the address is in.</p>

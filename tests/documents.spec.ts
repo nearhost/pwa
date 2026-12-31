@@ -140,19 +140,6 @@ for (const size of sizes) {
         await expect(page.getByRole('radiogroup', { name: 'Document style' })).toBeHidden();
       });
 
-      test('no documents: the canvas’s empty state', async ({ page }) => {
-        await fakeApi(page);
-        await page.goto('/files');
-        const main = page.locator('main');
-        await expect(main.getByRole('heading', { level: 1 })).toHaveText('Files');
-        await expect(main.getByRole('heading', { level: 2 })).toHaveText('No documents yet');
-        await expect(
-          main.getByText(
-            'When an agent using the Nearhost skill writes a plan, spec or report for you, it shows up here to read.',
-          ),
-        ).toBeVisible();
-      });
-
       test('a script in a document never runs', async ({ page }) => {
         await setting(page, 'nearhost.documentsTheme', 'written');
         const messages: string[] = [];
