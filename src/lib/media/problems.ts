@@ -36,6 +36,9 @@ export function failedCount(n: number): string {
   return n === 1 ? '1 file can’t be shown' : `${n} files can’t be shown`;
 }
 
+/** What is said, once, when every file that failed is there after all. */
+export const allShown = 'All files are shown';
+
 const unplayable = {
   image: { title: 'This device can’t show this image', instead: 'a PNG' },
   video: { title: 'This device can’t play this video', instead: 'an MP4' },

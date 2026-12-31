@@ -17,7 +17,7 @@
     usualRatio,
   } from './layout.js';
   import { Loads } from './loads.svelte.js';
-  import { failedCount, failureOf, failureText } from './problems.js';
+  import { allShown, failedCount, failureOf, failureText } from './problems.js';
   import Tile, { type Details } from './Tile.svelte';
 
   let { collection, machine }: { collection: Collection; machine: string } = $props();
@@ -60,6 +60,13 @@
   $effect(() => {
     const srcs = tiles.map((t) => t.src);
     untrack(() => loads.keep(srcs));
+  });
+  // Before any is wanted, as the page may open out of view.
+  $effect(() => {
+    const seen = () => loads.show(document.visibilityState === 'visible');
+    untrack(seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
   });
 
   let list = $state<HTMLUListElement>();
@@ -236,14 +243,29 @@
     return failureText(failureOf(status, connected), t.kind, whereOf(collection.Server, machine));
   }
 
-  // Said once for those that fail together.
+  // Said once for those that fail together, and once when all of them are back.
   let said = $state('');
   let saying: ReturnType<typeof setTimeout> | undefined;
+  let told = false;
   const failures = $derived(tiles.filter((t) => loads.get(t.src).phase === 'failed').length);
+  // Those that failed and haven't loaded since, by key.
+  const missing = new SvelteSet<string>();
   $effect(() => {
-    const words = failedCount(failures);
+    for (const t of tiles) {
+      const { phase } = loads.get(t.src);
+      if (phase === 'failed') missing.add(t.key);
+      else if (phase === 'loaded') missing.delete(t.key);
+    }
+  });
+  const back = $derived(!tiles.some((t) => missing.has(t.key)));
+  $effect(() => {
+    const [count, all] = [failures, back];
     clearTimeout(saying);
-    saying = setTimeout(() => (said = words), 1000);
+    saying = setTimeout(() => {
+      if (count === 0 && !told) return;
+      told = count > 0 || !all;
+      said = told ? failedCount(count) : allShown;
+    }, 1000);
   });
 </script>
 

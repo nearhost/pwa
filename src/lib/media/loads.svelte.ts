@@ -1,7 +1,7 @@
 // The loading of a collection's files: few at once, the most urgent first (nextLoads has the
 // rules), and what became of each. The page says which it wants and what its elements tell it.
 import { SvelteMap } from 'svelte/reactivity';
-import { nextLoads, nextLook, type Running, type Waiting } from './layout.js';
+import { allowance, nextLoads, nextLook, type Queue } from './layout.js';
 import { loadsAgain } from './problems.js';
 
 // How long the core may take to say what is wrong with a file.
@@ -26,11 +26,15 @@ export class Loads {
   // What only the choosing of loads needs, so nothing renders by it.
   /* eslint-disable svelte/prefer-svelte-reactivity */
   #running = new Map<string, { started: number; moved: number }>();
+  // How often each gave up its request, the last to do so last.
   #gaveUp = new Map<string, number>();
   #questions = new Map<string, AbortController>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
   #wanted: string[] = [];
   #sounding: string | undefined;
+  #visible = true;
+  // When a load last finished or showed progress, or the page was last shown.
+  #quietSince = performance.now();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #stopped = false;
 
@@ -68,12 +72,20 @@ export class Loads {
   /** More of it came. */
   moved(src: string) {
     const run = this.#running.get(src);
-    if (run) run.moved = performance.now();
+    if (run) run.moved = this.#quietSince = performance.now();
+  }
+
+  /** Whether the page can be seen: while it can't, what loads goes on, but nothing starts. */
+  show(visible: boolean) {
+    if (visible === this.#visible) return;
+    this.#visible = visible;
+    if (visible) this.#quietSince = performance.now();
+    this.#choose();
   }
 
   /** What the page needs of it is here, whoever asked for it. */
   ready(src: string) {
-    this.#running.delete(src);
+    this.#finish(src);
     this.#set(src, { phase: 'loaded', second: false });
     this.#choose();
   }
@@ -106,7 +118,7 @@ export class Loads {
       this.#running.set(src, { started: again, moved: again });
       this.#set(src, { phase: 'loading', attempt: attempt + 1, second: true });
     } else {
-      this.#running.delete(src);
+      this.#finish(src);
       this.#set(src, { phase: 'failed', status });
     }
     this.#choose();
@@ -114,7 +126,7 @@ export class Loads {
 
   /** It was read, but has nothing this browser can show. */
   undecodable(src: string) {
-    this.#running.delete(src);
+    this.#finish(src);
     this.#set(src, { phase: 'failed', status: 200 });
     this.#choose();
   }
@@ -127,9 +139,11 @@ export class Loads {
 
   /**
    * Loads what failed afresh, and what is being asked about, whose answer may be of a time when
-   * the core was away; with all, also what loads now, whose request may never end.
+   * the core was away; with all, also what loads now, whose request may never end, and those that
+   * gave up have their first allowance again.
    */
   restart(all: boolean) {
+    if (all) this.#gaveUp.clear();
     for (const [src, { phase }] of [...this.#files]) {
       if (phase === 'failed' || phase === 'asking') this.#afresh(src);
       else if (all && phase === 'loading' && src !== this.#sounding) this.#afresh(src);
@@ -162,6 +176,10 @@ export class Loads {
     this.#files.set(src, { ...this.get(src), ...change });
   }
 
+  #finish(src: string) {
+    if (this.#running.delete(src)) this.#quietSince = performance.now();
+  }
+
   #afresh(src: string) {
     this.#drop(src, { ...idle, attempt: this.get(src).attempt + 1 });
   }
@@ -185,47 +203,42 @@ export class Loads {
       this.#running.delete(src);
       this.#set(src, { phase: 'idle' });
     }
-    for (const src of [...this.#gaveUp.keys()]) if (!wanted.includes(src)) this.#gaveUp.delete(src);
 
     const sounding = this.#sounding;
-    const running: Running[] = [...this.#running].map(([src, run]) => ({
-      src,
-      ...run,
-      fixed: src === sounding || this.get(src).phase === 'asking',
-    }));
-    const waits = wanted.filter((src) => this.get(src).phase === 'idle' && src !== sounding);
-    const waiting: Waiting[] = [
-      ...waits.filter((src) => !this.#gaveUp.has(src)).map((src) => ({ src })),
-      ...[...this.#gaveUp]
-        .filter(([src]) => waits.includes(src))
-        .map(([src, gaveUp]) => ({ src, gaveUp })),
-    ];
+    const waits = (src: string) => this.get(src).phase === 'idle' && src !== sounding;
+    const queue = (): Queue => ({
+      running: [...this.#running].map(([src, run]) => ({
+        src,
+        ...run,
+        allowed: allowance(this.#gaveUp.get(src) ?? 0),
+        fixed: src === sounding || this.get(src).phase === 'asking',
+      })),
+      // Those that gave up go behind the rest, the first to do so first.
+      waiting: [
+        ...wanted.filter((src) => waits(src) && !this.#gaveUp.has(src)),
+        ...[...this.#gaveUp.keys()].filter((src) => waits(src) && wanted.includes(src)),
+      ],
+      quietSince: this.#quietSince,
+      visible: this.#visible,
+      sounds: sounding && !this.#running.has(sounding) ? 1 : 0,
+    });
     const now = performance.now();
-    const sounds = sounding && !this.#running.has(sounding) ? 1 : 0;
-    const { start, stop, giveUp } = nextLoads(running, waiting, now, sounds);
+    const { start, stop, giveUp } = nextLoads(queue(), now);
     for (const src of stop) {
       this.#running.delete(src);
       this.#set(src, { phase: 'idle' });
     }
     for (const src of giveUp) {
+      const times = this.#gaveUp.get(src) ?? 0;
       this.#afresh(src);
-      this.#gaveUp.set(src, now);
+      this.#gaveUp.set(src, times + 1);
     }
     for (const src of start) {
-      this.#gaveUp.delete(src);
       this.#running.set(src, { started: now, moved: now });
       this.#set(src, { phase: 'loading' });
     }
 
-    const left: Waiting[] = [
-      ...waiting.filter(({ src }) => !start.includes(src)),
-      ...[...stop, ...giveUp].map((src) => ({ src, gaveUp: this.#gaveUp.get(src) })),
-    ];
-    const next = nextLook(
-      [...this.#running].map(([src, run]) => ({ src, ...run })),
-      left,
-      now,
-    );
+    const next = nextLook(queue(), now);
     if (next !== undefined) this.#timer = setTimeout(() => this.#choose(), next - now + 1);
   }
 }

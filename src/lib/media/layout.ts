@@ -62,70 +62,101 @@ export function ahead(room: number, pitch: number, inRow: number): number {
   return room <= 0 ? 0 : Math.min(4, Math.ceil(room / pitch) * inRow);
 }
 
-/** How many files load at once, and how many when some of them have stalled. */
+/** How many loads count at once, and how many there may be with those that have stalled. */
 export const mostLoads = 4;
 export const mostRequests = 8;
 
-/** How long a load may show no progress, in ms, before another may start beside it. */
-export const stallAfter = 10_000;
+/**
+ * How long a load may show no progress, in ms, before it no longer counts and another may start
+ * beside it. It goes on: a browser tells of no progress for an image, however well it comes.
+ */
+export const stallAfter = 20_000;
+
+/** How long nothing may come of any load, in ms, before one gives up its request for others. */
+export const quietFor = 60_000;
+
+/** How long a file may load, in ms, before it may have to give up, by how often it has. */
+export function allowance(gaveUp: number): number {
+  return 60_000 * 2 ** gaveUp;
+}
 
 export interface Running {
   src: string;
   /** When it started, and when it last showed progress. */
   started: number;
   moved: number;
+  /** Its allowance. */
+  allowed: number;
   /** Not to be stopped: a sound someone started, or a question about a file that failed. */
   fixed?: boolean;
 }
 
-export interface Waiting {
-  src: string;
-  /** When it gave up its request for others, if it did. */
-  gaveUp?: number;
+export interface Queue {
+  running: Running[];
+  /** The files that wait, the first to go first. */
+  waiting: string[];
+  /** When a load last finished or showed progress, or the page was last shown. */
+  quietSince: number;
+  visible: boolean;
+  /** How many files play that aren't in running. */
+  sounds?: number;
 }
 
+const stalled = (r: Running, now: number) => now - r.moved >= stallAfter;
+
 /**
- * What to do so that the files waiting, the first to go first, load as they may. A load that has
- * stalled goes on, as a large picture over a slow link has to, but another starts beside it. With
- * mostRequests running, the one that has run longest gives up its request, to wait behind the rest.
- * That is not for one that has just given up its own: it waits as long as a load takes to stall.
- * sounds is how many files play that aren't in running; for one, the last load started stops.
+ * What to do so that the files waiting load as they may. A large picture over a slow link looks
+ * the same as one that never answers, so a load gives up its request only when mostRequests run,
+ * nothing has come of any for quietFor, and it has had its own allowance: a stalled one first, then
+ * the one that has run longest. While the page is hidden nothing starts and none gives up. For a
+ * sound that plays, the last load started stops.
  */
 export function nextLoads(
-  running: Running[],
-  waiting: Waiting[],
+  { running, waiting, quietSince, visible, sounds = 0 }: Queue,
   now: number,
-  sounds = 0,
 ): { start: string[]; stop: string[]; giveUp: string[] } {
-  const stalled = (r: Running) => now - r.moved >= stallAfter;
-  const byAge = [...running].sort((a, b) => a.started - b.started);
-  const movable = byAge.filter((r) => !r.fixed);
-  const active = byAge.filter((r) => !stalled(r));
+  const active = running.filter((r) => !stalled(r, now));
   let free = mostLoads - sounds - active.length;
   const over = sounds > 0 && free < 0 ? free : 0;
-  const stop = over < 0 ? movable.filter((r) => !stalled(r)).slice(over) : [];
+  const byAge = (a: Running, b: Running) => a.started - b.started;
+  const movable = active.filter((r) => !r.fixed).sort(byAge);
+  const stop = over < 0 ? movable.slice(over).map((r) => r.src) : [];
   const start: string[] = [];
   const giveUp: string[] = [];
-  for (const { src, gaveUp } of waiting) {
+  if (!visible) return { start, stop, giveUp };
+
+  const spent =
+    now - quietSince < quietFor
+      ? []
+      : running
+          .filter((r) => !r.fixed && now - r.started >= r.allowed)
+          .sort((a, b) => Number(stalled(b, now)) - Number(stalled(a, now)) || byAge(a, b));
+  for (const src of waiting) {
     if (free <= 0) break;
     if (running.length - giveUp.length + start.length + sounds >= mostRequests) {
-      if (gaveUp !== undefined && now - gaveUp < stallAfter) continue;
-      const longest = movable.shift();
-      if (!longest) break;
-      giveUp.push(longest.src);
-      if (!stalled(longest)) free++;
+      const out = spent.shift();
+      if (!out) break;
+      giveUp.push(out.src);
+      if (!stalled(out, now)) free++;
     }
     start.push(src);
     free--;
   }
-  return { start, stop: stop.map((r) => r.src), giveUp };
+  return { start, stop, giveUp };
 }
 
 /** When nextLoads may next answer otherwise by itself, if it may. */
-export function nextLook(running: Running[], waiting: Waiting[], now: number): number | undefined {
-  if (waiting.length === 0) return undefined;
-  const times = [...running.map((r) => r.moved), ...waiting.map((w) => w.gaveUp ?? -Infinity)];
-  const next = Math.min(...times.map((t) => t + stallAfter).filter((t) => t > now));
+export function nextLook(
+  { running, waiting, quietSince, visible, sounds = 0 }: Queue,
+  now: number,
+): number | undefined {
+  if (!visible || waiting.length === 0) return undefined;
+  const times = running.map((r) => r.moved + stallAfter);
+  if (running.length + sounds >= mostRequests) {
+    for (const r of running)
+      if (!r.fixed) times.push(Math.max(r.started + r.allowed, quietSince + quietFor));
+  }
+  const next = Math.min(...times.filter((t) => t > now));
   return Number.isFinite(next) ? next : undefined;
 }
 

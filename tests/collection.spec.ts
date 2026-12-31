@@ -105,6 +105,16 @@ async function stopClock(page: Page) {
   await page.clock.pauseAt(new Date('2026-12-31T12:00:01'));
 }
 
+/** Passes time with the clock stopped, while the core goes on saying that it is there. */
+async function pass(page: Page, api: FakeApi, seconds: number) {
+  for (let left = seconds; left > 0; left -= 10) {
+    await page.clock.runFor(Math.min(left, 10) * 1000);
+    await api.heartbeat();
+    // For what was asked for to get here.
+    await page.waitForTimeout(20);
+  }
+}
+
 /** The set comes again: its files have new addresses. */
 async function showAgain(api: FakeApi, set: Collection, seq = 2) {
   const Opened = `2026-11-27T14:${20 + seq}:00Z`;
@@ -738,19 +748,22 @@ for (const [n, hung] of [
   test(`of ${n} pictures the first ${hung} never answer, and the rest load`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1000 });
     const Files = copies(linen, n);
-    const { asked, answers } = await open(page, collection(Files));
+    const { api, asked, answers } = await open(page, collection(Files));
     for (const { Name } of Files.slice(0, hung)) hold(answers, Name);
     await stopClock(page);
     await page.goto('/files/m/C1');
+    await attached(api);
     await expect.poll(() => names(asked).length).toBe(4);
-    await page.clock.runFor(9000);
+    await pass(page, api, 19);
+    await page.waitForTimeout(200);
     expect(names(asked)).toHaveLength(4);
-    await page.clock.runFor(1500);
+    await pass(page, api, 1.5);
     if (hung === 8) {
       await expect.poll(() => names(asked).length).toBe(8);
-      await page.clock.runFor(9000);
+      await pass(page, api, 38);
+      await page.waitForTimeout(200);
       expect(names(asked)).toHaveLength(8);
-      await page.clock.runFor(1500);
+      await pass(page, api, 2);
     }
     await pictures(page, n - hung);
     for (const { Name } of Files.slice(hung))
@@ -758,15 +771,16 @@ for (const [n, hung] of [
   });
 }
 
-test('a picture that takes twelve seconds is shown, and was asked for once', async ({ page }) => {
+test('a picture that takes 25 seconds is shown, and was asked for once', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   const Files = copies(linen, 6);
-  const { answers, askedFor } = await open(page, collection(Files));
+  const { api, answers, askedFor } = await open(page, collection(Files));
   const all = Files.slice(0, 4).map(({ Name }) => hold(answers, Name));
   await stopClock(page);
   await page.goto('/files/m/C1');
+  await attached(api);
   await expect.poll(() => askedFor(Files[3].Name).length).toBe(1);
-  await page.clock.runFor(12_000);
+  await pass(page, api, 25);
   await pictures(page, 2);
   for (const go of all) go();
   await pictures(page, 6);
@@ -952,4 +966,69 @@ test('a reader at the top stays there as a set comes again and as the screen tur
     await page.waitForTimeout(300);
     expect(await top()).toBe(0);
   }
+});
+
+test('files that never answer are asked for less and less, and not while the page is hidden', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const Files = copies(linen, 14);
+  const { api, asked, askedFor, answers } = await open(page, collection(Files));
+  const hung = Files.slice(0, 12);
+  for (const { Name } of hung) hold(answers, Name);
+  await stopClock(page);
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect.poll(() => names(asked).length).toBe(4);
+  await pass(page, api, 90);
+  await pictures(page, 2);
+  await pass(page, api, 210);
+  const half = asked.length;
+  await pass(page, api, 300);
+  // Each runs for 1, 2, then 4 minutes before it gives up: a fifth request is after 15.
+  for (const { Name } of hung) expect(askedFor(Name).length).toBeLessThanOrEqual(4);
+  expect(asked.length - half).toBeLessThan(half);
+
+  const see = (state: string) =>
+    page.evaluate((state) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+  await see('hidden');
+  await page.waitForTimeout(200);
+  const before = asked.length;
+  await pass(page, api, 1200);
+  expect(asked).toHaveLength(before);
+  await see('visible');
+  await pass(page, api, 70);
+  await expect.poll(() => asked.length).toBeGreaterThan(before);
+});
+
+test('that every file is shown after failures is said once', async ({ page }) => {
+  const { api } = await open(page, collection([linen, stack, split]));
+  api.mediaStatus['/d/C1/1/hero-linen.jpg'] = 500;
+  api.mediaStatus['/d/C1/2/hero-stack.jpg'] = 500;
+  await page.goto('/files/m/C1');
+  await attached(api);
+  const status = main(page).getByRole('status');
+  await expect(status).toHaveText('2 files can’t be shown');
+  await status.evaluate((e) => {
+    const said: string[] = [];
+    Object.assign(window, { said });
+    new MutationObserver(() => said.push(e.textContent)).observe(e, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  api.mediaStatus = {};
+  await tile(page, linen.Name).getByRole('button', { name: 'Try again' }).click();
+  await expect(status).toHaveText('1 file can’t be shown');
+  await tile(page, stack.Name).getByRole('button', { name: 'Try again' }).click();
+  await expect(status).toHaveText('All files are shown');
+  await page.waitForTimeout(1200);
+  expect(await page.evaluate(() => (window as unknown as { said: string[] }).said)).toEqual([
+    '1 file can’t be shown',
+    'All files are shown',
+  ]);
 });

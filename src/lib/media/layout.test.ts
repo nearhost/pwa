@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ahead,
+  allowance,
   clock,
   gridOf,
   nextLoads,
@@ -9,7 +10,9 @@ import {
   tileRatio,
   keptTop,
   nextLook,
+  quietFor,
   stallAfter,
+  type Queue,
   type Running,
 } from './layout.js';
 
@@ -92,69 +95,80 @@ describe('ahead', () => {
   });
 });
 
+describe('allowance', () => {
+  it('is a minute, and twice as long each time a file gives up', () => {
+    expect([0, 1, 2, 3].map(allowance)).toEqual([60_000, 120_000, 240_000, 480_000]);
+  });
+});
+
 describe('nextLoads', () => {
   const run = (src: string, started = 0, over: Partial<Running> = {}): Running => ({
     src,
     started,
     moved: started,
+    allowed: allowance(0),
     ...over,
   });
-  const wait = (...all: string[]) => all.map((src) => ({ src }));
+  const queue = (running: Running[], waiting: string, over: Partial<Queue> = {}): Queue => ({
+    running,
+    waiting: waiting.split(''),
+    quietSince: 0,
+    visible: true,
+    ...over,
+  });
   const nothing = { start: [], stop: [], giveUp: [] };
+  const four = [...'abcd'].map((s) => run(s));
+  const eight = [...four, ...[...'efgh'].map((s) => run(s, stallAfter))];
 
   it('starts the most urgent, up to four', () => {
-    expect(nextLoads([], wait('a', 'b', 'c', 'd', 'e'), 0).start).toEqual(['a', 'b', 'c', 'd']);
-    expect(
-      nextLoads(
-        ['a', 'b', 'c'].map((s) => run(s)),
-        wait('d', 'e'),
-        1,
-      ).start,
-    ).toEqual(['d']);
+    expect(nextLoads(queue([], 'abcde'), 0).start).toEqual(['a', 'b', 'c', 'd']);
+    expect(nextLoads(queue(four.slice(1), 'ef'), 1).start).toEqual(['e']);
   });
 
-  const four = ['a', 'b', 'c', 'd'].map((s) => run(s));
-
-  it('leaves what runs alone while it makes progress', () => {
-    expect(nextLoads(four, wait('e'), stallAfter - 1)).toEqual(nothing);
-    const moving = four.map((r) => ({ ...r, moved: 50_000 }));
-    expect(nextLoads(moving, wait('e'), 50_001)).toEqual(nothing);
+  it('starts another beside each that has shown no progress for 20 s, which goes on', () => {
+    expect(stallAfter).toBe(20_000);
+    expect(nextLoads(queue(four, 'e'), stallAfter - 1)).toEqual(nothing);
+    expect(nextLoads(queue(four, 'ef'), stallAfter)).toEqual({ ...nothing, start: ['e', 'f'] });
+    const one = four.map((r, i) => ({ ...r, moved: i === 0 ? 0 : 5000 }));
+    expect(nextLoads(queue(one, 'ef'), stallAfter).start).toEqual(['e']);
   });
 
-  it('starts another beside each that has stalled, which goes on', () => {
-    const now = stallAfter;
-    expect(nextLoads(four, wait('e', 'f'), now)).toEqual({ ...nothing, start: ['e', 'f'] });
-    const one = [{ ...four[0] }, ...four.slice(1).map((r) => ({ ...r, moved: 5000 }))];
-    expect(nextLoads(one, wait('e', 'f'), now).start).toEqual(['e']);
+  it('has none give up before a minute, its own and one without anything from any', () => {
+    expect(quietFor).toBe(60_000);
+    expect(nextLoads(queue(eight, 'ij'), 59_999)).toEqual(nothing);
+    const out = { ...nothing, start: ['i', 'j'], giveUp: ['a', 'b'] };
+    expect(nextLoads(queue(eight, 'ij'), 60_000)).toEqual(out);
+    // Those that have run for less stay, whatever waits.
+    expect(nextLoads(queue(eight, 'ijklmn'), 60_000).giveUp).toEqual(['a', 'b', 'c', 'd']);
+    expect(nextLoads(queue(eight, 'ij', { quietSince: 1 }), 60_000)).toEqual(nothing);
+    expect(nextLoads(queue(eight, 'ij', { quietSince: 1 }), 60_001)).toEqual(out);
   });
 
-  const eight = [...four, ...['e', 'f', 'g', 'h'].map((s) => run(s, stallAfter))];
-
-  it('with eight running, has the longest one give up for each that waits', () => {
-    const now = 2 * stallAfter;
-    expect(nextLoads(eight, wait('i', 'j'), now)).toEqual({
-      ...nothing,
-      start: ['i', 'j'],
-      giveUp: ['a', 'b'],
-    });
-    expect(nextLoads(eight, [], now)).toEqual(nothing);
-    // Whatever waits, those started with it are four.
-    const many = wait('i', 'j', 'k', 'l', 'm', 'n');
-    expect(nextLoads(eight, many, now).giveUp).toEqual(['a', 'b', 'c', 'd']);
+  it('has none give up unless eight run, files wait and the page is visible', () => {
+    expect(nextLoads(queue(eight.slice(1), 'i'), 60_000)).toEqual({ ...nothing, start: ['i'] });
+    expect(nextLoads(queue(eight, ''), 60_000)).toEqual(nothing);
+    expect(nextLoads(queue(eight, 'i', { visible: false }), 60_000)).toEqual(nothing);
   });
 
-  it('has none give up for one that has just done so itself', () => {
-    const now = 2 * stallAfter;
-    const waiting = [{ src: 'z', gaveUp: now - 1 }];
-    expect(nextLoads(eight, waiting, now)).toEqual(nothing);
-    expect(nextLoads(eight, waiting, now + stallAfter).giveUp).toEqual(['a']);
-    expect(nextLoads(eight.slice(1), waiting, now).start).toEqual(['z']);
+  it('starts nothing while the page is hidden', () => {
+    expect(nextLoads(queue([], 'ab', { visible: false }), 0)).toEqual(nothing);
+    expect(nextLoads(queue(four, 'e', { visible: false }), stallAfter)).toEqual(nothing);
+  });
+
+  it('gives one that gave up before longer', () => {
+    const longer = eight.map((r) => (r.src === 'a' ? { ...r, allowed: allowance(1) } : r));
+    expect(nextLoads(queue(longer, 'i'), 60_000).giveUp).toEqual(['b']);
+    expect(nextLoads(queue(longer, 'i'), 120_000).giveUp).toEqual(['a']);
+  });
+
+  it('has a stalled one give up before one that is progressing, though that ran longer', () => {
+    const moving = eight.map((r) => (r.src === 'a' ? { ...r, moved: 75_000 } : r));
+    expect(nextLoads(queue(moving, 'i'), 80_000).giveUp).toEqual(['b']);
   });
 
   it('never stops a question or a sound', () => {
     const fixed = eight.map((r) => ({ ...r, fixed: r.src !== 'c' }));
-    const now = 2 * stallAfter;
-    expect(nextLoads(fixed, wait('i', 'j'), now)).toEqual({
+    expect(nextLoads(queue(fixed, 'ij'), 60_000)).toEqual({
       ...nothing,
       start: ['i'],
       giveUp: ['c'],
@@ -163,16 +177,19 @@ describe('nextLoads', () => {
 
   it('makes room for a sound that plays, by the last started', () => {
     const running = four.map((r, i) => ({ ...r, started: i }));
-    expect(nextLoads(running, wait('e'), 10, 1)).toEqual({ ...nothing, stop: ['d'] });
-    expect(nextLoads(running.slice(1), wait('e'), 10, 1)).toEqual(nothing);
+    expect(nextLoads(queue(running, 'e', { sounds: 1 }), 10)).toEqual({ ...nothing, stop: ['d'] });
+    expect(nextLoads(queue(running.slice(1), 'e', { sounds: 1 }), 10)).toEqual(nothing);
   });
 
-  it('is to be asked again when the next one stalls or may go again', () => {
-    expect(nextLook(four, [], 5)).toBeUndefined();
-    expect(nextLook(four, wait('e'), 5)).toBe(stallAfter);
-    expect(nextLook(eight, wait('i'), stallAfter)).toBe(2 * stallAfter);
-    expect(nextLook(four, [{ src: 'z', gaveUp: 500 }], stallAfter)).toBe(stallAfter + 500);
-    expect(nextLook(four, wait('e'), stallAfter)).toBeUndefined();
+  it('is to be asked again when one stalls or may give up, and never while hidden', () => {
+    expect(nextLook(queue(four, ''), 5)).toBeUndefined();
+    expect(nextLook(queue(four, 'e'), 5)).toBe(stallAfter);
+    expect(nextLook(queue(four, 'e', { visible: false }), 5)).toBeUndefined();
+    expect(nextLook(queue(eight, 'i'), stallAfter)).toBe(2 * stallAfter);
+    expect(nextLook(queue(eight, 'i'), 2 * stallAfter)).toBe(60_000);
+    expect(nextLook(queue(eight, 'i', { quietSince: 30_000 }), 60_000)).toBe(90_000);
+    // Four run, so none has to give up.
+    expect(nextLook(queue(four, 'e'), stallAfter)).toBeUndefined();
   });
 });
 
