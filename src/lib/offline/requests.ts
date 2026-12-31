@@ -21,7 +21,7 @@ export interface RequestLike {
 }
 
 // The core's own paths, as its appServerPath has them: whatever answers there is never the app.
-const serverPrefixes = ['/api', '/pair'];
+const serverPrefixes = ['/api', '/ntfy', '/pair'];
 const serverPaths = ['/pair.js', '/auth', '/profile.mobileconfig'];
 const serverTrees = ['/d/', '/.well-known/', '/.nearhost/'];
 
