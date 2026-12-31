@@ -218,6 +218,33 @@ test.describe('the reader', () => {
     expect(api.documentRequests.filter((r) => r === '/d/T2/docs/rate-limits.html')).toHaveLength(2);
   });
 
+  test('the header shows what a name hides, and the frame asks for the name as it is', async ({
+    page,
+  }) => {
+    const Path = 'pl\u200bans/a\u202eb.md';
+    const api = await withDocuments(page, {
+      documents: [
+        {
+          ...trees[1],
+          Requester: 'x\u200by',
+          Docs: [{ Path, Opened: '2026-11-27T10:00:00Z' }],
+        },
+      ],
+    });
+    const raw = `T1/${Path.split('/').map(encodeURIComponent).join('/')}`;
+    api.documents[`/d/${raw}`] = { markdown: '<h1>Hidden</h1>', title: 'hidden' };
+    await page.goto(`/files/d/${raw}`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('a<U+202E>b.md');
+    await expect(
+      page.getByText('leto · /Users/ecs/Code/storefront/pl<U+200B>ans/a<U+202E>b.md'),
+    ).toBeVisible();
+    await expect(reader(page)).toHaveAttribute('title', 'a<U+202E>b.md, the document');
+    await expect(reader(page)).toHaveAttribute('src', `/d/${raw}?theme=paper`);
+    await expect(inFrame(page).getByRole('heading', { level: 1 })).toHaveText('Hidden');
+    await page.getByRole('button', { name: 'Document style' }).click();
+    await expect(page.getByText('Markdown from x<U+200B>y')).toBeVisible();
+  });
+
   test('a document that isn’t served any more says so', async ({ page }) => {
     await withDocuments(page);
     await page.goto('/files/d/T9/plans/gone.md');

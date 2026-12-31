@@ -12,6 +12,7 @@
   import { requesterName } from '#lib/approvals/model.js';
   import DocumentFrame from '#lib/documents/DocumentFrame.svelte';
   import ThemeSwitch from '#lib/documents/ThemeSwitch.svelte';
+  import { agentText } from '#lib/files/model.js';
   import { currentScheme, followScheme } from '#lib/documents/scheme.js';
   import {
     documentSrc,
@@ -24,7 +25,7 @@
 
   const rest = $derived(page.params.path ?? '');
   const target = $derived(readerTarget(rest));
-  const title = $derived(titleOf(target?.path ?? rest) || 'Document');
+  const title = $derived(agentText(titleOf(target?.path ?? rest)) || 'Document');
   const machine = $derived(appState.session?.machine || 'this machine');
   const found = $derived(target && findDocument(appState.state, target.id, target.path));
 
@@ -65,7 +66,9 @@
       {#if found && target}
         <span class="sub">
           <bdi>{whereOf(found.tree.Server, machine)}</bdi> ·
-          <bdi>{displayPath(`${found.tree.Root.replace(/\/$/, '')}/${target.path}`)}</bdi>
+          <bdi>
+            {agentText(displayPath(`${found.tree.Root.replace(/\/$/, '')}/${target.path}`))}
+          </bdi>
         </span>
       {/if}
     </div>
@@ -91,7 +94,7 @@
   {#if found && switching}
     <ThemeSwitch
       value={theme}
-      about={`${kind} from ${requesterName(found.tree.Requester)}`}
+      about={`${kind} from ${agentText(requesterName(found.tree.Requester))}`}
       onchange={choose}
       onclose={close}
     />

@@ -231,6 +231,77 @@ test('a picture or video that fails leaves an icon, and is tried again once its 
     .toBe(180);
 });
 
+// Sets on this machine and on a server that stays connected: it is the app that lost the core.
+for (const [how, lose] of [
+  ['the app reaches the core again', (_: Page, api: FakeApi) => api.drop()],
+  [
+    'the app is shown again, and says live throughout',
+    (page: Page) =>
+      page.evaluate(() => {
+        for (const now of ['hidden', 'visible']) {
+          Object.defineProperty(document, 'visibilityState', { value: now, configurable: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+      }),
+  ],
+] as const) {
+  test(`what failed is tried again once ${how}`, async ({ page }) => {
+    const Files = files('hero-linen.jpg', 'checkout-demo.mp4');
+    const media = [like('C1', { Files }), like('C2', { Files, Server: 'build-box' })];
+    const servers = { 'build-box': { status: 'connected' } } as unknown as State['servers'];
+    const api = await withFiles(page, { media, documents: [], servers });
+    for (const id of ['C1', 'C2']) {
+      api.mediaStatus[`/d/${id}/1/hero-linen.jpg`] = 503;
+      api.mediaStatus[`/d/${id}/2/checkout-demo.mp4`] = 503;
+    }
+    await page.goto('/files');
+    await expect.poll(() => api.streams()).toBe(1);
+    await expect(thumbs(page).locator('svg')).toHaveCount(4);
+    // Whatever was tried again as the stream first opened has failed too.
+    await page.waitForTimeout(300);
+    await expect(thumbs(page).locator('svg')).toHaveCount(4);
+    api.mediaStatus = {};
+    await lose(page, api);
+    await expect.poll(() => api.streams(), { timeout: 10_000 }).toBe(2);
+    await expect(thumbs(page).locator('img')).toHaveCount(2);
+    await expect(thumbs(page).locator('video')).toHaveCount(2);
+    await expect(thumbs(page).locator('svg')).toHaveCount(0);
+    await loaded(page);
+  });
+}
+
+test('a failed video far from the screen is tried again only once it is near', async ({ page }) => {
+  const Files = files('checkout-demo.mp4');
+  const media = Array.from({ length: 40 }, (_, i) => like(`C${i}`, { Files }));
+  media[39].Server = 'build-box';
+  const box = (status: string) => ({ 'build-box': { status } }) as unknown as State['servers'];
+  const api = await withFiles(page, { media, documents: [], servers: box('disconnected') });
+  const path = '/d/C39/1/checkout-demo.mp4';
+  api.mediaStatus[path] = 503;
+  const asked = () => api.documentRequests.filter((r) => r.startsWith(path)).length;
+  await page.goto('/files');
+  await expect.poll(() => api.streams()).toBeGreaterThan(0);
+  const last = main(page).getByRole('link').last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last.locator('[data-thumb] svg')).toBeVisible();
+  await main(page).getByRole('heading', { level: 1 }).scrollIntoViewIfNeeded();
+  await expect(last).not.toBeInViewport();
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  const before = asked();
+  api.mediaStatus = {};
+  api.state.servers = box('connected');
+  await api.send(envelope(2, { kind: 'config' }));
+  // The icon goes, as it is to be tried again, but nothing is asked for yet.
+  await expect(last.locator('[data-thumb] svg')).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(asked()).toBe(before);
+  await last.scrollIntoViewIfNeeded();
+  await expect.poll(asked).toBeGreaterThan(before);
+  await expect(last.locator('video')).toHaveCount(1);
+});
+
 test('a picture that failed is tried again when the set is shown again', async ({ page }) => {
   const media = [like('C1', { Files: files('hero-linen.jpg') })];
   const api = await withFiles(page, { media, documents: [] });

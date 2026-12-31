@@ -3,9 +3,10 @@
   // then the number of the rest. It takes the width it is given. A picture loads once it is near
   // the screen, since the files may be large and come over SSH, and one that fails leaves an icon.
   // The files are named elsewhere, so assistive technology skips all of it.
+  import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { whereOf } from '#lib/documents/model.js';
-  import { appState } from '#lib/state.svelte.js';
+  import { appState, followStream } from '#lib/state.svelte.js';
   import Icon from '#lib/ui/Icon.svelte';
   import { mediaSrc, type Collection } from './model.js';
 
@@ -33,12 +34,13 @@
     })),
   );
 
-  // An <img> waits by itself (loading="lazy"); a <video> has no such thing. One that has loaded
-  // stays as the row leaves the screen, but a set shown again then waits until the row is near.
+  // An <img> waits by itself (loading="lazy"); a <video> has no such thing. The videos
+  // taken are those the row has been near with. One stays as the row leaves the screen, but a new
+  // address waits until the row is near again.
   let near = $state(false);
-  let taken = $state('');
+  const taken = new SvelteSet<string>();
   $effect(() => {
-    if (near) taken = collection.Opened;
+    if (near) for (const { kind, src } of tiles) if (kind === 'video') taken.add(src);
   });
   function whenNear(node: HTMLElement) {
     const observer = new IntersectionObserver(
@@ -50,17 +52,29 @@
   }
 
   // The addresses that failed, as all do while the set's server is away: they are tried again once
-  // it is back, and a set shown again has new ones.
+  // it is back, and once the app is back with the core. A set shown again has new ones.
   const failed = new SvelteSet<string>();
   const connected = $derived(
     whereOf(collection.Server, '') === '' ||
       appState.state?.servers?.[collection.Server]?.status === 'connected',
   );
+  function retry() {
+    // A video that failed waits for the row as a new one does.
+    if (!near) for (const src of failed) taken.delete(src);
+    failed.clear();
+  }
   let was = false;
   $effect(() => {
-    if (connected && !was) failed.clear();
+    if (connected && !was) untrack(retry);
     was = connected;
   });
+  // The stream says so even when the app was only out of view, where the connection says live
+  // throughout.
+  onMount(() =>
+    followStream((why) => {
+      if (why === 'attached' && connected) retry();
+    }),
+  );
 
   const icons = { image: 'frame', video: 'start', audio: 'audio' } as const;
 </script>
@@ -72,7 +86,7 @@
         <Icon name={icons[kind]} size={24} />
       {:else if kind === 'image'}
         <img {src} alt="" loading="lazy" decoding="async" onerror={() => failed.add(src)} />
-      {:else if taken === collection.Opened}
+      {:else if taken.has(src)}
         <!-- The time makes Safari draw a frame, which it otherwise does only once it plays. -->
         <video
           src={`${src}#t=0.1`}
