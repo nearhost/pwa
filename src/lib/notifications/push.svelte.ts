@@ -365,7 +365,7 @@ function isIOSTab(): boolean {
   return isIOS() && standalone() === false;
 }
 
-/** On iOS an external link leaves the app only through Safari's own scheme. */
-function opens(): Flags['opens'] {
-  return isIOS() ? 'safari' : 'direct';
+/** On iOS an external link leaves the installed app only through Safari's own scheme. */
+export function opens(): Flags['opens'] {
+  return isIOS() && !isIOSTab() ? 'safari' : 'direct';
 }

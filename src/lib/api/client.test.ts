@@ -58,6 +58,25 @@ describe('createClient', () => {
     expect(JSON.parse(call.body!)).toEqual({ answer: 'yes' });
   });
 
+  it('sends a write that outlives the page when asked to', async () => {
+    const { fake } = setup();
+    const kept: (boolean | undefined)[] = [];
+    const client = createClient({
+      fetch: (input, init) => {
+        kept.push(init?.keepalive);
+        return fake.fetch(input, init);
+      },
+    });
+    fake.on(recheck, () => new Response(null, { status: 204 }));
+    fake.on('POST /api/v1/notifications/presence', () => new Response(null, { status: 204 }));
+    const keepalive = { keepalive: true };
+    await client.send('POST', '/v1/notifications/presence', { visible: false }, keepalive);
+    const shop = { name: 'shop' };
+    await client.send('POST', '/v1/projects/{name}/recheck', undefined, shop, keepalive);
+    await client.send('POST', '/v1/projects/{name}/recheck', undefined, shop);
+    expect(kept).toEqual([undefined, true, true, undefined]);
+  });
+
   it('reads the session once for many writes', async () => {
     const { fake, client } = setup();
     fake.on(recheck, () => new Response(null, { status: 204 }));

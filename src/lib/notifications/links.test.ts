@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAppPath, isSafeLink, linkHost, safariLink } from './links.js';
+import { isAppPath, isSafeLink, linkHost, safariLink, wayOut, withoutGo } from './links.js';
 
 describe('isAppPath', () => {
   it.each([
@@ -72,10 +72,57 @@ describe('safariLink', () => {
     'https://a.dev/\u200B',
     'https://a.dev/100%',
     'https://a.dev/#%zz',
+    'https://a{b}.dev',
+    'https://a}.dev',
+    'https://a`b.dev',
+    'https://a.dev/#a\nb',
   ])('gives nothing for %j', (link) => expect(safariLink(link)).toBeUndefined());
 });
 
+describe('withoutGo', () => {
+  it.each([
+    ['/notifications?open=B&go', '/notifications?open=B'],
+    ['/notifications?go&open=B&go=1&%67o', '/notifications?open=B'],
+    ['/notifications/?open=B&go=1', '/notifications?open=B'],
+    ['/%6eotifications?open=B&go', '/notifications?open=B'],
+    ['/a/../notifications?open=B&go#x', '/notifications?open=B#x'],
+    ['/notifications?go', '/notifications'],
+    // Never an address of another site's.
+    ['/.//notifications?open=B&go', '/notifications?open=B'],
+  ])('turns %s into %s', (link, safe) => expect(withoutGo(link)).toBe(safe));
+
+  it.each([
+    '/notifications?open=B',
+    '/approve/a1?go',
+    '/notifications/more?go',
+    '/%zz?go',
+    '/?go#/notifications',
+  ])('leaves %s as it is', (link) => expect(withoutGo(link)).toBe(link));
+});
+
+describe('wayOut', () => {
+  it('is through Safari’s scheme, or the link itself', () => {
+    expect(wayOut('https://a.dev/b', 'safari')).toBe('x-safari-https://a.dev/b');
+    expect(wayOut('https://a.dev/b', 'direct')).toBe('https://a.dev/b');
+  });
+
+  it.each([undefined, '', '/approve/a1', 'javascript:alert(1)', 'https://user@a.dev'])(
+    'is none for %j',
+    (link) => {
+      expect(wayOut(link, 'safari')).toBeUndefined();
+      expect(wayOut(link, 'direct')).toBeUndefined();
+    },
+  );
+});
+
 describe('linkHost and isSafeLink', () => {
+  it('refuses a long link with a line break after # without going over it again and again', () => {
+    const link = `https://a.dev/${'a'.repeat(100_000)}#\n`;
+    const before = performance.now();
+    expect(linkHost(link)).toBeUndefined();
+    expect(performance.now() - before).toBeLessThan(500);
+  });
+
   it('names the host of an external link only', () => {
     expect(linkHost('https://example.com:8443/a')).toBe('example.com:8443');
     expect(linkHost('/approve/a1')).toBeUndefined();

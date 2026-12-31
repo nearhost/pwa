@@ -1,0 +1,107 @@
+// The notifications a client keeps, by the core's rules for one (Envelope in its schema): which
+// are listed, which are read, and how the history it fetches joins the envelopes that come. And how
+// the list says when one came. It touches no DOM.
+import type { Envelope, NotificationRecord } from '#lib/api/types.js';
+import { openedLabel } from '#lib/documents/model.js';
+import type { PushPayload } from './payload.js';
+
+/** What the screens show of one: the core's record, or what a push left on this device. */
+export type Shown = Omit<PushPayload, 'v'> & {
+  /** Undefined for a pushed one of which it isn't known. */
+  read?: boolean;
+};
+
+export interface History {
+  /** Newest first. */
+  items: NotificationRecord[];
+  /** Every ID known to be read, listed or not: one that was read is never unread again. */
+  read: ReadonlySet<string>;
+}
+
+export const emptyHistory: History = { items: [], read: new Set() };
+
+/** Which of two times is later. Go writes nanoseconds, which Date.parse would drop. */
+export function compareCreated(a: string, b: string): number {
+  const [secondsA, fractionA] = parts(a);
+  const [secondsB, fractionB] = parts(b);
+  if (secondsA !== secondsB) return secondsA - secondsB;
+  return fractionA === fractionB ? 0 : fractionA > fractionB ? 1 : -1;
+}
+
+function parts(iso: string): [number, string] {
+  const fraction = /\.(\d+)/.exec(iso)?.[1] ?? '';
+  const seconds = Date.parse(iso.replace(/\.\d+/, ''));
+  return [Number.isNaN(seconds) ? 0 : seconds, fraction.padEnd(9, '0')];
+}
+
+type Listed = Pick<Shown, 'id' | 'source' | 'app' | 'key' | 'created'>;
+
+const sameSubject = (a: Listed, b: Listed) =>
+  !!a.key &&
+  a.key === b.key &&
+  (a.app ?? '') === (b.app ?? '') &&
+  a.source.kind === b.source.kind &&
+  a.source.name === b.source.name;
+
+// n in items: in the place of the one with its ID and of an older one about the same thing, or not
+// at all when a newer one about it is there.
+function put<T extends Listed>(items: T[], n: T): T[] {
+  const others = items.filter((i) => i.id !== n.id);
+  if (others.some((i) => sameSubject(i, n) && compareCreated(i.created, n.created) > 0)) {
+    return others;
+  }
+  const kept = others.filter((i) => !sameSubject(i, n));
+  const at = kept.findIndex((i) => compareCreated(i.created, n.created) <= 0);
+  return at < 0 ? [...kept, n] : [...kept.slice(0, at), n, ...kept.slice(at)];
+}
+
+/** h with these read. */
+export function markedRead(h: History, ids: Iterable<string>): History {
+  const read = new Set([...h.read, ...ids]);
+  return {
+    read,
+    items: h.items.map((n) => (!n.read && read.has(n.id) ? { ...n, read: true } : n)),
+  };
+}
+
+/** h after envelope, in whatever order envelopes come and however often one does. */
+export function applied(h: History, envelope: Envelope): History {
+  const { kind, notification, ids } = envelope;
+  if (kind === 'read' && ids) return markedRead(h, ids);
+  if (kind !== 'notification' || !notification) return h;
+  const next = { ...h, items: put(h.items, notification) };
+  return markedRead(next, notification.read ? [notification.id] : []);
+}
+
+/** The history the core answered with, and then the envelopes that came while it was fetched. */
+export function fetched(h: History, answer: NotificationRecord[], since: Envelope[]): History {
+  const known = answer.filter((n) => n.read).map((n) => n.id);
+  return since.reduce(applied, markedRead({ ...h, items: answer }, known));
+}
+
+/** h's list with the pushes kept on this device that it lacks, as while the core is away. */
+export function withStored(h: History, stored: PushPayload[]): Shown[] {
+  let all: Shown[] = h.items;
+  for (const n of stored) {
+    if (h.items.some((i) => i.id === n.id)) continue;
+    all = put(all, h.read.has(n.id) ? { ...n, read: true } : n);
+  }
+  return all;
+}
+
+/** When one came: minutes for the last hour, then the time today, then the day. */
+export function ageLabel(iso: string, now: Date): string {
+  const minutes = Math.floor((now.getTime() - Date.parse(iso)) / 60_000);
+  // A few minutes ahead is a clock that differs, not a time to come.
+  if (minutes < 1 && minutes >= -5) return 'now';
+  if (minutes >= 1 && minutes < 60) return `${minutes} min ago`;
+  return openedLabel(iso, now);
+}
+
+/** When one came, in full: the time today, else the day and the time. */
+export function whenLabel(iso: string, now: Date): string {
+  const label = openedLabel(iso, now);
+  // On its own day a time is what openedLabel gives.
+  const time = openedLabel(iso, new Date(iso));
+  return !label || label === time ? label : `${label}, ${time}`;
+}

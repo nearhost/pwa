@@ -9,6 +9,7 @@ import type {
   Response200,
   ResponseOf,
   SendArgs,
+  SendOptions,
   Session,
   WritePaths,
 } from './types.js';
@@ -59,7 +60,10 @@ export interface Client {
    * ends the read early, as fetch's does.
    */
   get<P extends GetPaths>(path: P, ...init: GetArgs<P>): Promise<Response200<P>>;
-  /** Writes to path with body; a templated path requires its parameters after the body. */
+  /**
+   * Writes to path with body; a templated path requires its parameters after the body. Last, how it
+   * is sent.
+   */
   send<P extends WritePaths, M extends MethodsOf<P>>(
     method: M,
     path: P,
@@ -128,8 +132,15 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
     return read;
   }
 
-  async function write(method: string, path: string, body: unknown, csrf: string) {
+  async function write(
+    method: string,
+    path: string,
+    body: unknown,
+    csrf: string,
+    { keepalive }: Partial<SendOptions> = {},
+  ) {
     return request(method, path, {
+      keepalive,
       headers: { 'X-Nearhost-CSRF': csrf, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -154,11 +165,15 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
         signal: init?.signal,
       }) as Promise<never>;
     },
-    async send(method, path, ...[body, params]) {
-      const filled = fill(path, params as Record<string, string> | undefined);
+    async send(method, path, ...[body, ...rest]) {
+      const [params, options] = (path.includes('{') ? rest : [undefined, ...rest]) as [
+        Record<string, string>?,
+        SendOptions?,
+      ];
+      const filled = fill(path, params);
       const csrf = await (token ?? session().then((s) => s.csrf));
       try {
-        return (await write(method, filled, body, csrf)) as never;
+        return (await write(method, filled, body, csrf, options)) as never;
       } catch (error) {
         // The token changes when the device is paired again: read it once more and retry once.
         if (
@@ -168,7 +183,7 @@ export function createClient(opts: { base?: string; fetch?: typeof fetch } = {})
         )
           throw error;
         const fresh = await session();
-        return (await write(method, filled, body, fresh.csrf)) as never;
+        return (await write(method, filled, body, fresh.csrf, options)) as never;
       }
     },
     observe(observer) {

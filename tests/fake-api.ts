@@ -10,6 +10,7 @@ import type {
   DeviceInfo,
   Envelope,
   NetworkInfo,
+  NotificationRecord,
   PushInfo,
   PushResult,
   PushSettings,
@@ -55,6 +56,8 @@ export interface FakeApiOptions {
    * from yet. Without it the core is one from before notifications: its push routes are 404.
    */
   push?: Partial<PushInfo>;
+  /** The notifications it keeps. Without it the core is one from before them: their routes are 404. */
+  notifications?: NotificationRecord[];
   /** Open the event stream as soon as the app connects (the default), or leave it to the test. */
   open?: boolean;
   /**
@@ -99,6 +102,11 @@ export interface FakeApi {
   documentRequests: string[];
   /** This device's pushes. */
   push: FakePush;
+  /**
+   * The history GET /api/v1/notifications answers with now, newest first; marking as read changes
+   * it. A test sends the envelopes itself. Undefined for a core that has none.
+   */
+  notifications: NotificationRecord[] | undefined;
   /** The setup core's servers, projects, trusted host keys and so on; set with the `setup` option. */
   setup: FakeSetup;
 }
@@ -196,6 +204,7 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
       test: { id: 'test', duplicate: false, delivered: 1 },
       sent: [],
     },
+    notifications: structuredClone(opts.notifications),
     setup: undefined as unknown as FakeSetup,
   };
   const setupCore = opts.setup ? createSetup(opts.setup, api) : undefined;
@@ -344,6 +353,15 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
     }
     const pushAnswer = answerPush(api.push, fake, url);
     if (pushAnswer) return json(pushAnswer.status ?? 200, pushAnswer.body, pushAnswer.headers);
+    if (api.notifications && url.pathname === '/api/v1/notifications' && fake.method === 'GET') {
+      const unread = api.notifications.filter((n) => !n.read).length;
+      return json(200, { notifications: api.notifications, unread });
+    }
+    if (api.notifications && url.pathname === '/api/v1/notifications/read') {
+      const { ids, all } = fake.body as { ids?: string[]; all?: boolean };
+      for (const n of api.notifications) if (all || ids?.includes(n.id)) n.read = true;
+      return json(204, undefined);
+    }
     const setupAnswer = await setupCore?.handle(fake, url);
     if (setupAnswer) return json(setupAnswer.status ?? 200, setupAnswer.body, setupAnswer.headers);
     if (fake.method === 'GET' && url.pathname === '/api/v1/session') return json(200, session);

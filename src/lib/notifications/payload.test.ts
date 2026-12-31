@@ -154,6 +154,12 @@ describe('sourceLabel', () => {
     ['Nearhost', 'nearhost', '', undefined],
     ['Unknown sender', 'machine', '', undefined],
     ['backup from an unknown sender', 'machine', '', 'backup'],
+    // Not Nearhost itself, whatever the user called it.
+    ['nearhost (a token)', 'token', 'nearhost', undefined],
+    ['NearHost (a machine)', 'machine', 'NearHost', undefined],
+    ['backup via Nearhost (a token)', 'token', 'Nearhost', 'backup'],
+    ['backup on nearhost (a machine)', 'machine', 'nearhost', 'backup'],
+    ['nearhost-box', 'machine', 'nearhost-box', undefined],
   ] as const)('says %s', (label, kind, name, app) => {
     expect(sourceLabel({ app, source: { kind, name } })).toBe(label);
   });
