@@ -6,6 +6,7 @@ import { apiClient, appState, type EnvelopeInfo } from '#lib/state.svelte.js';
 import { markRead, notifications } from './list.svelte.js';
 import { isMuted, sameSubject } from './model.js';
 import { push, pushSettings } from './push.svelte.js';
+import { isQuietPage } from './quiet-pages.js';
 
 /** How many are shown at once: what fits a phone above the sections. */
 export const most = 3;
@@ -39,8 +40,8 @@ interface Entry extends Banner {
 // place of another, which waits here to come back.
 let entries = $state.raw<Entry[]>([]);
 let room = $state(most);
-// Whether a request is being answered: no banner is shown over what the person decides by.
-let answering = $state(false);
+// Whether the page is one that none is shown over.
+let quiet = $state(false);
 // Whether the page has them in sight, which a keyboard may take.
 let sighted = true;
 let keys = 0;
@@ -49,8 +50,7 @@ let held = false;
 
 // One that is read, here or elsewhere, or replaced in the list is over.
 const current = (e: Entry) => notifications.items.some((n) => n.id === e.n.id && !n.read);
-const placed = () => (answering ? [] : entries.filter(current).slice(0, room));
-const isAnswered = (path: string) => /^\/(approve|change)\//.test(path);
+const placed = () => (quiet ? [] : entries.filter(current).slice(0, room));
 
 export const banners = {
   /** Those the page is to show. */
@@ -72,7 +72,7 @@ export function startBanners(): () => void {
     keepOnly(() => false);
     held = false;
     room = most;
-    answering = false;
+    quiet = false;
     sighted = true;
   };
 }
@@ -92,8 +92,9 @@ export function arrived(n: NotificationRecord, { inState, came }: EnvelopeInfo) 
     if (older) remove(older);
     return;
   }
-  const place = placeOf(n, location.pathname, appState.state);
-  if (isAnswered(location.pathname)) {
+  const address = location.pathname + location.search;
+  const place = placeOf(n, address, appState.state);
+  if (isQuietPage(address)) {
     if (older) remove(older);
     if (place === 'page') whenDrawn(() => isAskInView() && void tellShown(n.id, came));
   } else if (place === 'list') {
@@ -145,17 +146,25 @@ function requestLink(n: Pick<NotificationRecord, 'approval' | 'event' | 'link'>)
 }
 
 /**
- * Where the page at path has the request that n is about: it is the request's own page, or the list
- * of all that wait, where its row may be out of view. Only once the state has the request, as before
- * that neither page does.
+ * Where the page at address has the request that n is about: it is the request's own page or the form
+ * its proposal is open in, or the list of all that wait, where its row may be out of view. Only once
+ * the state has the request, as before that no page does.
  */
 export function placeOf(
   n: Pick<NotificationRecord, 'approval' | 'event' | 'link'>,
-  path: string,
+  address: string,
   state: State | undefined,
 ): 'page' | 'list' | undefined {
   const own = requestLink(n);
-  if (!own || (path !== own && path !== '/waiting')) return undefined;
+  if (!own) return undefined;
+  const [path, query] = address.split('?');
+  const isForm =
+    path === '/add/project' &&
+    !!n.approval &&
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read once, never kept
+    new URLSearchParams(query).get('proposal') === n.approval;
+  const isOwn = path === own || isForm;
+  if (!isOwn && path !== '/waiting') return undefined;
   const waits = n.approval
     ? state?.approvals?.some((a) => a.id === n.approval)
     : // The project says that its change waits.
@@ -163,7 +172,7 @@ export function placeOf(
         ([name, project]) => project.Pending && own === `/change/${encodeURIComponent(name)}`,
       );
   if (!waits) return undefined;
-  return path === own ? 'page' : 'list';
+  return isOwn ? 'page' : 'list';
 }
 
 /** Whether all of it is where the person can see, above a keyboard that is up. */
@@ -191,10 +200,10 @@ function isRowInView(link: string | undefined): boolean {
   return !!row && isInView(row);
 }
 
-/** Whether a request's own page has its question in view. */
+/** Whether a request's own page has its question in view; the form, that an agent asks for it. */
 function isAskInView(): boolean {
-  const heading = document.querySelector('#request-title');
-  return !!heading && isInView(heading);
+  const ask = document.querySelector('#request-title, [data-proposal-banner]');
+  return !!ask && isInView(ask);
 }
 
 /** The banner of the one with id is on the page: with the next frame it is shown. */
@@ -238,7 +247,7 @@ export function hold(on: boolean) {
 }
 
 // Has the time run of those in view, but for the high ones, and stand still of the others: while
-// the app is hidden or a request is answered, and of one that gave its place to a high one.
+// the app is hidden or the page is a quiet one, and of one that gave its place to a high one.
 function time() {
   const isStill = held || !sighted || document.visibilityState !== 'visible';
   const seen = isStill ? [] : placed();
@@ -268,17 +277,17 @@ export function opened(id: string) {
 }
 
 /**
- * The page at path is open with this state: closes those whose request the person has come to, as it
- * is on the screen now, and has the others wait while a request is answered there.
+ * The page at address is open with this state: closes those whose request the person has come to, as
+ * it is on the screen now, and has the others wait while the page is a quiet one.
  */
-export function onPage(path: string, state: State | undefined) {
+export function onPage(address: string, state: State | undefined) {
   const come = (e: Entry) => {
     if (!entries.includes(e)) return;
     if (!e.drawn) void tellShown(e.n.id, e.came);
     remove(e);
   };
   for (const e of entries) {
-    const place = placeOf(e.n, path, state);
+    const place = placeOf(e.n, address, state);
     // The list may scroll as it opens, so its rows are looked for in the next frame.
     if (place === 'list') whenDrawn(() => isRowInView(requestLink(e.n)) && come(e));
     else if (place === 'page') {
@@ -286,7 +295,7 @@ export function onPage(path: string, state: State | undefined) {
       remove(e);
     }
   }
-  answering = isAnswered(path);
+  quiet = isQuietPage(address);
   time();
 }
 

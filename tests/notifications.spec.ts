@@ -1305,8 +1305,8 @@ test.describe('while the app is open', () => {
     await expect(banner(page)).toHaveCount(2);
   });
 
-  for (const path of ['/approve/r1', '/change/storefront']) {
-    test(`has none over a request being answered, at ${path}`, async ({ page }) => {
+  for (const path of ['/approve/r1', '/change/storefront', '/add/project']) {
+    test(`has none where something is decided, at ${path}`, async ({ page }) => {
       await page.clock.install();
       const { api, come } = await openAt(page, '/', {
         state: { ...withChange, approvals: [pass] },
@@ -1318,7 +1318,7 @@ test.describe('while the app is open', () => {
       await page.evaluate((to) => {
         document.querySelector<HTMLElement>(`main a[href="${to}"]`)!.click();
       }, path);
-      await expect(page.locator('[data-answers]')).toBeVisible();
+      await expect(page.locator('[data-answers], [data-setup-page]')).toBeVisible();
       await expect(page.locator('[data-banner]')).toHaveCount(0);
       await come(now('during', high));
       await page.clock.runFor(12_000);
@@ -1349,42 +1349,45 @@ test.describe('while the app is open', () => {
     await expect(page.locator('[data-banner]')).toHaveCount(0);
   });
 
-  for (const [name, viewport, path] of [
-    ['a phone', { width: 390, height: 844 }, '/'],
-    ['a form on an iPad', { width: 834, height: 1194 }, '/add/project'],
-  ] as const) {
-    test(`tells of none that is out of sight with the keyboard up, on ${name}`, async ({
-      page,
-    }) => {
-      await page.setViewportSize(viewport);
-      const { api, come } = await openAt(page, path);
-      // A phone's keyboard takes from what is in sight, and may move it, but not from the page.
-      const sight = (offsetTop: number, height: number) =>
-        page.evaluate(
-          (now) => {
-            const it = Object.assign(new EventTarget(), now);
-            Object.defineProperty(window, 'visualViewport', { value: it, configurable: true });
-          },
-          { offsetTop, height },
-        );
-      await sight(200, 440);
-      await come(now('a', high));
-      await expect(page.locator('[data-banner]')).toHaveCount(1);
-      await expect(banner(page, 'a')).toBeHidden();
-      await expect(page.locator('[data-banner]')).toHaveCount(0);
-      expect(shownOf(api)).toEqual([]);
-      await sight(0, path === '/' ? 440 : viewport.height);
-      await come(now('b', high));
-      await expect(banner(page, 'b')).toBeVisible();
-      await expect.poll(() => shownOf(api)).toEqual(['b']);
-      // It opens under one that is up.
-      await page.evaluate(() => {
-        Object.assign(window.visualViewport!, { offsetTop: 300, height: 440 });
-        window.visualViewport!.dispatchEvent(new Event('resize'));
-      });
-      await expect(banner(page, 'b')).toBeHidden();
+  test('counts a proposal as shown on the form it is open in', async ({ page }) => {
+    const { api, come } = await openAt(page, '/add/project?proposal=a1', {
+      state: { ...canvas, approvals: [requests.proposal('a1')] },
     });
-  }
+    await expect(page.locator('[data-proposal-banner]')).toBeInViewport();
+    await come({ ...asks(), id: 'request:a1', approval: 'a1', link: '/approve/a1' });
+    await expect.poll(() => shownOf(api)).toEqual(['request:a1']);
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+  });
+
+  test('tells of none that is out of sight with the keyboard up', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { api, come } = await openAt(page, '/');
+    // A phone's keyboard takes from what is in sight, and may move it, but not from the page.
+    const sight = (offsetTop: number, height: number) =>
+      page.evaluate(
+        (now) => {
+          const it = Object.assign(new EventTarget(), now);
+          Object.defineProperty(window, 'visualViewport', { value: it, configurable: true });
+        },
+        { offsetTop, height },
+      );
+    await sight(200, 440);
+    await come(now('a', high));
+    await expect(page.locator('[data-banner]')).toHaveCount(1);
+    await expect(banner(page, 'a')).toBeHidden();
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+    expect(shownOf(api)).toEqual([]);
+    await sight(0, 440);
+    await come(now('b', high));
+    await expect(banner(page, 'b')).toBeVisible();
+    await expect.poll(() => shownOf(api)).toEqual(['b']);
+    // It opens under one that is up.
+    await page.evaluate(() => {
+      Object.assign(window.visualViewport!, { offsetTop: 300, height: 440 });
+      window.visualViewport!.dispatchEvent(new Event('resize'));
+    });
+    await expect(banner(page, 'b')).toBeHidden();
+  });
 
   test('says where Open leads on a phone on its side, however long the sender’s name', async ({
     page,
@@ -1523,22 +1526,6 @@ for (const [name, viewport] of [
         await page.screenshot({ path: info.outputPath('three.png') });
         await page.evaluate(() => scrollTo(0, 400));
         await clear(page);
-      });
-
-      // Its primary button saves, and for an agent's proposal that is the answer.
-      test('they leave the buttons of a form free', async ({ page }, info) => {
-        const { api, come } = await openAt(page, '/add/project');
-        await come(wordy('a'));
-        await expect.poll(() => shownOf(api)).toEqual(['a']);
-        const own = (await banner(page).boundingBox())!;
-        const save = (await page
-          .locator('[data-setup-page] button.primary:visible')
-          .first()
-          .boundingBox())!;
-        expect(own.y + own.height <= save.y || save.y + save.height <= own.y).toBe(true);
-        expect(own.y).toBeGreaterThanOrEqual(65);
-        expect(own.y + own.height).toBeLessThanOrEqual(viewport.height);
-        await page.screenshot({ path: info.outputPath('form.png') });
       });
     });
   }

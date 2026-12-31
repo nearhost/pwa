@@ -29,7 +29,7 @@ let page: EventTarget & {
   elementFromPoint: (x: number, y: number) => unknown;
 };
 /**
- * The rows of the list of all that wait, and the heading of a request's page as '#request-title':
+ * The rows of the list of all that wait, and what a request's page asks, by its selector:
  * where each one is on a screen that shows 65 to 600.
  */
 let rows: Record<string, number>;
@@ -83,6 +83,10 @@ function turn(visibility: DocumentVisibilityState) {
   page.visibilityState = visibility;
   page.dispatchEvent(new Event('visibilitychange'));
 }
+function goTo(address: string) {
+  const { pathname, search } = new URL(address, 'https://leto.example.com');
+  vi.stubGlobal('location', { pathname, search });
+}
 const hide = () => turn('hidden');
 
 beforeEach(async () => {
@@ -98,7 +102,8 @@ beforeEach(async () => {
     }));
   page = Object.assign(new EventTarget(), {
     visibilityState: 'visible' as const,
-    querySelector: (selector: string) => all().find((e) => e.href === selector) ?? null,
+    querySelector: (selector: string) =>
+      all().find((e) => selector.split(', ').includes(e.href)) ?? null,
     querySelectorAll: () => all(),
     elementFromPoint: (_x: number, y: number) => {
       const at = Object.entries(rows).find(([, top]) => y >= top && y < top + 80);
@@ -108,7 +113,7 @@ beforeEach(async () => {
   rows = {};
   vi.stubGlobal('document', page);
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('location', { pathname: '/' });
+  goTo('/');
   vi.stubGlobal('requestAnimationFrame', (f: () => void) => setTimeout(f, 16));
   core = fakeFetch();
   core.on('GET /api/v1/session', () => json(session()));
@@ -380,15 +385,15 @@ describe('several', () => {
   it('are gone while a request is answered, and come back with the time they had left', async () => {
     await show(record('h', high), record('n'));
     await vi.advanceTimersByTimeAsync(5_000);
-    for (const pathname of ['/approve/r1', '/change/shop']) {
-      vi.stubGlobal('location', { pathname });
+    for (const pathname of ['/approve/r1', '/change/shop', '/add/project', '/servers/box/edit']) {
+      goTo(pathname);
       onPage(pathname, state(5));
       expect(ids()).toEqual([]);
       await show(record(`during ${pathname}`, high), record('h2', { key: 'k', ...high }));
       expect(ids()).toEqual([]);
       await vi.advanceTimersByTimeAsync(60_000);
     }
-    vi.stubGlobal('location', { pathname: '/' });
+    goTo('/');
     onPage('/', state(5));
     expect(ids()).toEqual(['h', 'n']);
     await back();
@@ -435,7 +440,7 @@ describe('a request on the screen', () => {
   }
 
   it('is told of as shown, without a banner', async () => {
-    vi.stubGlobal('location', { pathname: '/approve/r1' });
+    goTo('/approve/r1');
     rows = { '#request-title': 100 };
     await asks('r1');
     come(request('r1'));
@@ -454,7 +459,7 @@ describe('a request on the screen', () => {
     ['behind the keyboard', 400, { offsetTop: 0, height: 420 }],
     ['above what is in sight', 100, { offsetTop: 150, height: 420 }],
   ])('is not told of while its page’s heading is %s', async (_, top, visualViewport) => {
-    vi.stubGlobal('location', { pathname: '/approve/r1' });
+    goTo('/approve/r1');
     vi.stubGlobal('window', Object.assign(new EventTarget(), { visualViewport }));
     rows = { '#request-title': top };
     await asks('r1');
@@ -464,8 +469,24 @@ describe('a request on the screen', () => {
     expect(shown()).toEqual([]);
   });
 
+  it('is told of as shown on the form its proposal is open in', async () => {
+    rows = { '[data-proposal-banner]': 150 };
+    await asks('r1');
+    goTo('/add/project?proposal=r1');
+    await show(request('r1'), request('r2'));
+    expect(ids()).toEqual([]);
+    expect(shown()).toEqual(['request:r1']);
+    // The form alone says nothing of it, nor does one scrolled down.
+    goTo('/add/project');
+    await show({ ...request('r1'), id: 'plain' });
+    goTo('/add/project?proposal=r1');
+    rows = { '[data-proposal-banner]': -100 };
+    await show({ ...request('r1'), id: 'scrolled' });
+    expect(shown()).toEqual(['request:r1']);
+  });
+
   it('in the list of all is told of as shown when its row is in view', async () => {
-    vi.stubGlobal('location', { pathname: '/waiting' });
+    goTo('/waiting');
     rows = { '/approve/r1': 200 };
     await asks('r1');
     await show(request('r1'));
@@ -478,7 +499,7 @@ describe('a request on the screen', () => {
     ['under the header', 30],
     ['not there', undefined],
   ])('in the list of all has a banner when its row is %s', async (_, top) => {
-    vi.stubGlobal('location', { pathname: '/waiting' });
+    goTo('/waiting');
     if (top !== undefined) rows = { '/approve/r1': top };
     await asks('r1');
     come(request('r1'));
@@ -499,7 +520,7 @@ describe('a request on the screen', () => {
   });
 
   it('is not told of when the app is hidden before the next frame', async () => {
-    vi.stubGlobal('location', { pathname: '/waiting' });
+    goTo('/waiting');
     rows = { '/approve/r1': 200 };
     await asks('r1');
     come(request('r1'));
@@ -512,6 +533,10 @@ describe('a request on the screen', () => {
     const n = request('r1');
     expect(placeOf(n, '/approve/r1', waiting('r1'))).toBe('page');
     expect(placeOf(n, '/waiting', waiting('r1'))).toBe('list');
+    expect(placeOf(n, '/approve/r1?from=push', waiting('r1'))).toBe('page');
+    expect(placeOf(n, '/waiting?from=push', waiting('r1'))).toBe('list');
+    expect(placeOf(n, '/add/project?server=box&proposal=r1', waiting('r1'))).toBe('page');
+    expect(placeOf(n, '/add/project?proposal=r2', waiting('r1'))).toBeUndefined();
     expect(placeOf(n, '/approve/r2', waiting('r1'))).toBeUndefined();
     expect(placeOf(n, '/', waiting('r1'))).toBeUndefined();
     expect(placeOf(n, '/waiting', state(5))).toBeUndefined();

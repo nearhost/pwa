@@ -1,7 +1,7 @@
 <script lang="ts">
   // The notifications that come while the app is open, over the page: below the header on the right,
   // or across a phone. They take no focus and move nothing on the page. There are none on the pages
-  // where a request is answered (see banners.svelte.ts). The live region is always there, so a
+  // where something is decided (see quiet-pages.ts). The live region is always there, so a
   // screen reader hears each one as it comes. The title and text are a sender's: text only.
   import { tick } from 'svelte';
   import { resolve } from '$app/paths';
@@ -19,7 +19,6 @@
     onPage,
     opened,
   } from './banners.svelte.js';
-  import { isSetupRoute } from '#lib/setup/routes.js';
   import { isAppPath, linkHost, wayOut } from './links.js';
   import { sourceLabel } from './payload.js';
   import { opens } from './push.svelte.js';
@@ -29,7 +28,7 @@
   const items = $derived(banners.items);
   const isUp = $derived(items.length > 0);
 
-  $effect(() => onPage(page.url.pathname, appState.state));
+  $effect(() => onPage(page.url.pathname + page.url.search, appState.state));
 
   // ---- where they are
 
@@ -37,9 +36,6 @@
   let anchor = $state<HTMLElement>();
   let stack = $state<HTMLElement>();
   let seen = $state(true);
-  // A form's primary button is where they would be, at its top from 768px: there they go to the
-  // bottom. For an agent's proposal that button is the answer.
-  const low = $derived(isSetupRoute(page.route.id));
 
   // The bars above may push the place down, and the sections or a keyboard end it. With 126px for
   // each, and some of the page left in view.
@@ -129,7 +125,6 @@
 <div class="anchor" bind:this={anchor}>
   <div
     class="stack"
-    class:low
     class:away={!seen}
     role="status"
     aria-atomic="false"
@@ -197,16 +192,6 @@
     flex-direction: column;
     gap: 8px;
     width: min(400px, 100% - 2 * var(--nh-gutter));
-  }
-
-  /* No sections there: a form has the whole screen. */
-  @media (min-width: 768px) {
-    .stack.low {
-      position: fixed;
-      top: auto;
-      right: calc(var(--nh-gutter) + env(safe-area-inset-right, 0px));
-      bottom: calc(8px + var(--pwa-inset-bottom));
-    }
   }
 
   .stack.away {

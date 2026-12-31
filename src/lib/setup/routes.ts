@@ -1,6 +1,6 @@
 // The routes of the setup forms. They are full-screen: the shell shows no sections beside or
 // below them, as in the canvas.
-const setupRoutes = new Set([
+export const setupRoutes: ReadonlySet<string> = new Set([
   '/add/server',
   '/add/project',
   '/servers/[name]/edit',
