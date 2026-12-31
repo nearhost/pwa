@@ -67,8 +67,18 @@
   // Media's notes and answers, and how they fit in the window.
   let decide: HTMLElement | undefined = $state();
   let fit: Fit = $state.raw({ stick: false, clear: '' });
+  // When the answers last moved because the layout changed. A press just after was meant for what was
+  // there before, so it does nothing; the first layout is no change.
+  let movedAt = -Infinity;
+  const settling = 400;
   $effect(() => {
-    if (decide) return followFit(decide, (f) => (fit = f));
+    if (!decide) return;
+    let first = true;
+    return followFit(decide, (f) => {
+      if (!first && f.stick !== fit.stick) movedAt = performance.now();
+      first = false;
+      fit = f;
+    });
   });
 
   const shown = $derived(current ?? kept);
@@ -175,6 +185,7 @@
   };
 
   function answer(kind: Kind, a: 'yes' | 'no' | 'always') {
+    if (performance.now() - movedAt < settling) return;
     void send(a, async () => {
       const [body, params] = [{ answer: a }, { id }];
       if (kind === 'pass') {
@@ -392,7 +403,7 @@
             <dd dir="auto"><Said segments={field.value} /></dd>
           {/each}
         </dl>
-        {#each v.notes as note, i (note)}
+        {#each v.notes, i}
           {@render noteAt(v, i)}
         {/each}
         {@render problem()}
@@ -423,7 +434,7 @@
         <div class="decide" class:stick={fit.stick} style={fit.clear} bind:this={decide}>
           {#if fit.stick}
             <div class="notes">
-              {#each v.notes as note, i (note)}
+              {#each v.notes, i}
                 {@render noteAt(v, i)}
               {/each}
             </div>
@@ -501,7 +512,11 @@
 
   /* An answer that takes the focus is scrolled clear of the bars and the notes. */
   .decide :global(button) {
-    scroll-margin: var(--clear-top) 0 var(--clear-bottom);
+    scroll-margin: var(--clear-top-show) 0 var(--clear-bottom);
+  }
+
+  .decide :global(button + button) {
+    scroll-margin-top: var(--clear-top-decline);
   }
 
   .decide :global(button.always) {

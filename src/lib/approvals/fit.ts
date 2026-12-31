@@ -1,6 +1,7 @@
 // Whether what the answers do can stay in view beside them as a long list scrolls: only when the
 // header, both notes, the tallest answer and the bars all fit in the window. It is measured, as
 // the names, the text size and an installed app's insets all change it.
+import { tick } from 'svelte';
 
 /** How the notes and the answers are laid out. */
 export interface Fit {
@@ -39,30 +40,45 @@ function measure(decide: HTMLElement, stuck: boolean): Fit {
     const from = button.getBoundingClientRect().top - note.getBoundingClientRect().top;
     return from > 0 && from + button.offsetHeight + 2 * edge <= room ? from : 0;
   };
-  const always = decide.querySelector<HTMLElement>('button.always') ?? undefined;
-  const top = (extra: number) => `${above + edge + extra}px`;
-  const clear = [
-    `--clear-top: ${top(stick ? noteHeights : lead(notes[0], buttons[0]))}`,
-    `--clear-top-always: ${top(stick ? noteHeights : lead(notes[1], always))}`,
-    `--clear-bottom: ${below + edge}px`,
-  ].join('; ');
-  return { stick, clear };
+  // Show, Decline and, when it is offered, Always allow, which has a note of its own.
+  const names = ['show', 'decline', 'always'];
+  const clear = buttons.map((button, i) => {
+    const extra = stick ? noteHeights : lead(notes[i === 2 ? 1 : 0], button);
+    return `--clear-top-${names[i]}: ${above + edge + extra}px; `;
+  });
+  return { stick, clear: `${clear.join('')}--clear-bottom: ${below + edge}px` };
 }
 
 /**
  * Tells onfit how the notes and answers in decide fit, now and whenever the window, the text's size
- * or the words change it, until the returned function is called.
+ * or the words change it, until the returned function is called. An answer that has the focus when
+ * the layout changes is scrolled back into view.
  */
 export function followFit(decide: HTMLElement, onfit: (fit: Fit) => void): () => void {
   let stuck = false;
   const update = () => {
     const fit = measure(decide, stuck);
+    const moved = fit.stick !== stuck;
     stuck = fit.stick;
     onfit(fit);
+    return moved;
   };
   update();
+  const follow = () => {
+    if (update()) void keepInView();
+  };
+  // Once the notes have moved, and what to keep clear of is measured where they are now.
+  async function keepInView() {
+    await tick();
+    update();
+    await tick();
+    const focused = document.activeElement;
+    if (focused?.matches('button') && decide.contains(focused)) {
+      focused.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
+  }
   // Its notes and answers change its own size; the header and the sections change with the text.
-  const sizes = new ResizeObserver(update);
+  const sizes = new ResizeObserver(follow);
   for (const el of [
     decide,
     ...decide.querySelectorAll('[data-answers] button'),
@@ -70,9 +86,9 @@ export function followFit(decide: HTMLElement, onfit: (fit: Fit) => void): () =>
   ]) {
     sizes.observe(el);
   }
-  window.addEventListener('resize', update);
+  window.addEventListener('resize', follow);
   return () => {
     sizes.disconnect();
-    window.removeEventListener('resize', update);
+    window.removeEventListener('resize', follow);
   };
 }

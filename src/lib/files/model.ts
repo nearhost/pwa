@@ -51,9 +51,9 @@ export function mediaSrc(c: Collection, n: number): string {
   return `/d/${encodeURIComponent(c.ID)}/${n}/${name}?v=${encodeURIComponent(c.Opened)}`;
 }
 
-// An emoji with its selector (the group, kept as it is), or one character that doesn't show.
+// An emoji or a keycap's digit with its selector (the group, kept as it is), or one character that doesn't show.
 const hidden =
-  /(\p{Extended_Pictographic}\ufe0f)|\u034f|[\u17b4\u17b5]|[\u115f\u1160\u2800\u3164\uffa0]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|[^\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]/gu;
+  /(\p{Extended_Pictographic}\ufe0f|[0-9#*]\ufe0f(?=\u20e3))|\u034f|[\u17b4\u17b5]|[\u115f\u1160\u2800\u3164\uffa0]|[\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|[^\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]/gu;
 
 /**
  * An agent's text made safe to read on one line, as the core's safetext.Visible makes it: each

@@ -512,6 +512,117 @@ test('the notes stick only while they fit, and an answer keeps the focus as that
   await expect(sticks).toHaveCount(1);
 });
 
+/** Whether the element shows whole, by hit test. */
+const showsWhole = (page: Page, selector: string) =>
+  page
+    .locator(selector)
+    .evaluate((el, source) => (eval(source) as (el: Element) => boolean)(el), wholly);
+
+for (const [i, name, note] of [
+  [1, 'Decline', '#note-0'],
+  [2, 'Always allow', '#note-1'],
+] as const) {
+  test(`${name}, focused as the phone is turned, stays in view with its note`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openFifty(page, true, 'local');
+    await expect(main(page).locator('.decide.stick')).toHaveCount(1);
+    await answerButtons(page).nth(i).focus();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(main(page).locator('.decide.stick')).toHaveCount(0);
+    await expect(answerButtons(page).nth(i)).toBeFocused();
+    await expect.poll(() => showsWhole(page, '[data-answers] button:focus')).toBe(true);
+    await expect.poll(() => showsWhole(page, note)).toBe(true);
+  });
+}
+
+for (const Origin of ['local', longServer]) {
+  test(`Decline brings its note into view on a small phone, on ${Origin}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await openFifty(page, true, Origin);
+    await answerButtons(page).last().focus();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.keyboard.press('Shift+Tab');
+    await expect(answerButtons(page).nth(1)).toBeFocused();
+    await expect.poll(() => showsWhole(page, '[data-answers] button:focus')).toBe(true);
+    await expect.poll(() => showsWhole(page, '#note-0')).toBe(true);
+  });
+}
+
+test('a press as the answers move does nothing, and one after does', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const api = await openFifty(page, true, 'local');
+  api.on(`POST ${answerPath}`, () => ({ body: { collection: '' } }));
+  await expect(main(page).locator('.decide.stick')).toHaveCount(1);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  // The moment they have moved, a tap where Decline was, and one on each answer.
+  await page.evaluate(() => {
+    const decide = document.querySelector('.decide')!;
+    const buttons = [...decide.querySelectorAll<HTMLButtonElement>('[data-answers] button')];
+    const was = buttons[1].getBoundingClientRect();
+    const w = window as { __pressed?: number };
+    new MutationObserver((_, seen) => {
+      seen.disconnect();
+      const under = document.elementFromPoint(was.left + was.width / 2, was.top + was.height / 2);
+      if (under instanceof HTMLElement && decide.contains(under)) under.click();
+      for (const b of buttons) b.click();
+      w.__pressed = buttons.filter((b) => !b.disabled).length;
+    }).observe(decide, { attributes: true, attributeFilter: ['class'] });
+  });
+  await page.setViewportSize({ width: 390, height: 400 });
+  await page.waitForFunction(() => (window as { __pressed?: number }).__pressed !== undefined);
+  // They look and act as answers still: none is off.
+  expect(await page.evaluate(() => (window as { __pressed?: number }).__pressed)).toBe(3);
+  await page.waitForTimeout(450);
+  expect(answers(api)).toEqual([]);
+  await button(page, 'Decline').click();
+  await expect(main(page).getByRole('status')).toHaveText('Declined. Claude Code was told no.');
+  expect(answers(api)).toEqual([{ answer: 'no' }]);
+});
+
+test('an answer can be pressed as soon as the request shows', async ({ page }) => {
+  const api = await withRequest(page);
+  api.on(`POST ${answerPath}`, () => ({ body: { collection: '' } }));
+  await page.goto(page1);
+  await page.waitForFunction(
+    () => {
+      const b = document.querySelectorAll<HTMLButtonElement>('.decide [data-answers] button')[1];
+      if (!b || b.disabled) return false;
+      b.click();
+      return true;
+    },
+    undefined,
+    { polling: 'raf' },
+  );
+  await expect(main(page).getByRole('status')).toHaveText('Declined. Claude Code was told no.');
+  expect(answers(api)).toEqual([{ answer: 'no' }]);
+});
+
+for (const [kind, approval] of [
+  ['media', requests.media('m1')],
+  ['a document', requests.doc('m1')],
+] as const) {
+  test(`the notes of ${kind} stay the same elements as the state changes`, async ({ page }) => {
+    const api = await fakeApi(page, { state: { ...canvas, approvals: [approval] } });
+    await page.goto(page1);
+    await expect(main(page).locator('[data-note]')).toHaveCount(2);
+    await page.evaluate(() => {
+      (window as { __notes?: Element[] }).__notes = [...document.querySelectorAll('[data-note]')];
+    });
+    const read = page.waitForResponse((r) => r.url().endsWith('/api/v1/state'));
+    api.state.approvals = structuredClone([approval]);
+    await api.send(envelope(5, { kind: 'config' }));
+    await read;
+    await page.waitForTimeout(200);
+    expect(
+      await page.evaluate(() => {
+        const now = [...document.querySelectorAll('[data-note]')];
+        const then = (window as { __notes?: Element[] }).__notes!;
+        return now.length === then.length && now.every((n, i) => n === then[i]);
+      }),
+    ).toBe(true);
+  });
+}
+
 test('no size of window makes the notes go back and forth', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const api = await withRequest(page, { Files: numbered(1), Origin: longServer });
