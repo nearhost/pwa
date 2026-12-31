@@ -1,12 +1,14 @@
 <script lang="ts">
   // Offers to turn notifications on for this device, or says what is in the way: an iOS browser
-  // tab, or a block in the device's settings. It shows nothing where there is nothing to do or to
+  // tab, or a block in the device's settings; and, but for the overview, a core that serves no
+  // network or a browser that isn't paired. It shows nothing where there is nothing to do or to
   // say, nor until the core has given the key a tap needs, so there is no button to tap too early.
   // Stopped ones have their own bar (StoppedBar). With `once` it is the overview's one offer: Not
   // now, or turning them on, ends it on this device for good.
   import { tick } from 'svelte';
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
+  import { appState } from '#lib/state.svelte.js';
   import { blocked, declinePush, push, turnOn } from './push.svelte.js';
 
   let {
@@ -21,13 +23,18 @@
   let turning = $state(false);
   let what = $state<HTMLElement>();
 
+  const machine = $derived(appState.session?.machine || 'This machine');
+
   const offered = $derived.by(() => {
     void dismissals.version;
     return once && notificationsOffered();
   });
   const shown = $derived(
     !offered &&
-      (push.state === 'off' || push.state === 'denied' || push.state === 'needs-home-screen'),
+      (push.state === 'off' ||
+        push.state === 'denied' ||
+        push.state === 'needs-home-screen' ||
+        (!once && (push.state === 'not-networked' || push.state === 'not-paired'))),
   );
 
   async function enable() {
@@ -66,6 +73,15 @@
         </p>
       {:else if push.state === 'denied'}
         <p>{blocked}</p>
+      {:else if push.state === 'not-networked'}
+        <p>
+          <bdi>{machine}</bdi> doesn't serve the network, so it can't notify your devices. Turn networked
+          mode on in its config to get these on a phone or tablet.
+        </p>
+      {:else if push.state === 'not-paired'}
+        <p>
+          Only a paired device can be notified, and this browser isn't one. You can read them here.
+        </p>
       {:else}
         <p>Get notified when something needs you.</p>
         {#if push.error}<p class="error">{push.error}</p>{/if}

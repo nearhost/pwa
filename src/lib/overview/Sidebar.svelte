@@ -5,6 +5,7 @@
   import { resolve } from '$app/paths';
   import Icon from '#lib/ui/Icon.svelte';
   import { appState } from '#lib/state.svelte.js';
+  import { notifications } from '#lib/notifications/list.svelte.js';
   import { documentCount, groupByMachine, machineHash, waitingCount } from './model.js';
 
   let {
@@ -54,6 +55,18 @@
       </span>
       {#if waiting > 0}<span class="badge">{waiting}</span>{/if}
     </a>
+    {#if notifications.status !== 'unsupported'}
+      <a href={resolve('/notifications')} aria-current={current('/notifications')}>
+        <Icon name="bell" stroke={path === '/notifications' ? 2 : 1.5} /><span class="grow">
+          Notifications
+        </span>
+        {#if notifications.unread > 0}
+          <span class="badge unread">
+            {notifications.unread}<span class="visually-hidden">&nbsp;unread</span>
+          </span>
+        {/if}
+      </a>
+    {/if}
     <a href={resolve('/documents')} aria-current={current('/documents')}>
       <Icon name="document" stroke={path === '/documents' ? 2 : 1.5} /><span class="grow">
         Documents
@@ -241,6 +254,11 @@
     color: var(--pwa-on-warn);
     font-size: 12px;
     font-weight: 600;
+  }
+
+  .badge.unread {
+    background: var(--nh-accent);
+    color: var(--nh-accent-ink);
   }
 
   .count {

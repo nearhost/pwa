@@ -112,3 +112,45 @@ export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<
     asked: async () => Number(await get('asked')),
   };
 }
+
+/** A page of the app's origin with these pushes kept on the device, as its service worker keeps them. */
+export async function keepPushes(page: Page, pushes: object[]) {
+  await page.evaluate(
+    (all) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('nearhost-notifications', 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore('items', { keyPath: 'id' });
+          open.result.createObjectStore('flags');
+        };
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('items', 'readwrite');
+          for (const n of all) tx.objectStore('items').put(n);
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+        };
+      }),
+    pushes,
+  );
+}
+
+/**
+ * Notes each time the app leaves for an address outside it, instead of going there, with the app's
+ * own address at that moment; kept through reloads.
+ */
+export async function watchLeaving(page: Page) {
+  await page.addInitScript(() => {
+    window.nearhostLeave = (to) => {
+      const all = JSON.parse(sessionStorage.getItem('left') ?? '[]') as object[];
+      all.push({ to, from: location.pathname + location.search });
+      sessionStorage.setItem('left', JSON.stringify(all));
+    };
+  });
+  return () =>
+    page.evaluate(
+      () => JSON.parse(sessionStorage.getItem('left') ?? '[]') as { to: string; from: string }[],
+    );
+}

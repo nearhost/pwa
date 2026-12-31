@@ -1,8 +1,8 @@
 import { expect, test, type Page } from './test.js';
 import { schemes, sizes } from './sizes.js';
-import { fakeApi } from './fake-api.js';
-import { fakePush, type FakePushOptions } from './fake-push.js';
-import { canvas } from './fixtures.js';
+import { envelope, fakeApi, type FakeApiOptions } from './fake-api.js';
+import { fakePush, keepPushes, watchLeaving, type FakePushOptions } from './fake-push.js';
+import { canvas, notification } from './fixtures.js';
 
 const enable = (page: Page) => page.getByRole('button', { name: 'Enable notifications' });
 // The whole offer: its button has another name while it is turning them on.
@@ -300,6 +300,480 @@ async function watchConnection(page: Page) {
     return said;
   });
   return () => seen.jsonValue();
+}
+
+const signIn = 'https://device.sso.example.com/?user_code=ABCD-EFGH';
+const inSafari = `x-safari-${signIn}`;
+const aws = notification('aws', 1, { title: 'Sign in to AWS', link: signIn, app: 'aws' });
+const rows = (page: Page) => page.locator('[data-notification]');
+const dots = (page: Page) => page.locator('[data-unread]');
+const detail = (page: Page) => page.locator('[data-notification-detail]');
+const titles = (page: Page) => page.locator('[data-notification] .title');
+const marked = (api: Api) =>
+  api.requests.filter((r) => r.path === '/api/v1/notifications/read').map((r) => r.body);
+
+/** The app installed on an iPhone, and a core with these notifications. */
+async function installed(page: Page, opts: FakeApiOptions = {}) {
+  await fakePush(page, { browser: 'ios-app' });
+  const left = await watchLeaving(page);
+  const api = await fakeApi(page, { state: canvas, push: {}, notifications: [aws], ...opts });
+  return { api, left };
+}
+
+test.describe('the page', () => {
+  test('lists them newest first, and follows the stream', async ({ page }) => {
+    const { api } = await installed(page, {
+      notifications: [
+        notification('b', 2, {
+          title: 'Backup failed',
+          body: 'outreach-backup exited 1',
+          priority: 'high',
+          key: 'nightly',
+        }),
+        notification('a', 200, { read: true, source: { kind: 'token', name: 'nearhost' } }),
+      ],
+    });
+    await page.goto('/notifications');
+    await expect(titles(page)).toHaveText(['Backup failed', 'Title a']);
+    await expect(rows(page).first()).toContainText('outreach-backup exited 1');
+    await expect(rows(page).first()).toContainText('2 min ago');
+    await expect(rows(page).first()).toContainText('backup on mini · High');
+    await expect(rows(page).last()).toContainText('backup via nearhost (a token)');
+    await expect(dots(page)).toHaveCount(1);
+
+    const come = (n: ReturnType<typeof notification>, seq: number) =>
+      api.send(envelope(seq, { kind: 'notification', notification: n }));
+    await come(notification('c', 1), 2);
+    await expect(titles(page)).toHaveText(['Title c', 'Backup failed', 'Title a']);
+    await come(notification('d', 0, { title: 'Backup is back', key: 'nightly' }), 3);
+    await expect(titles(page)).toHaveText(['Backup is back', 'Title c', 'Title a']);
+    await expect(dots(page)).toHaveCount(2);
+    // Read on another device.
+    await api.send(envelope(4, { kind: 'read', ids: ['d'] }));
+    await expect(dots(page)).toHaveCount(1);
+    expect(marked(api)).toEqual([]);
+  });
+
+  test('shows one missed while the app was hidden, though the connection never broke', async ({
+    page,
+  }) => {
+    const { api } = await installed(page);
+    await page.goto('/notifications');
+    await expect(rows(page)).toHaveCount(1);
+    const said = await watchConnection(page);
+    api.notifications!.unshift(notification('missed', 0));
+    await reopen(page);
+    await expect(titles(page)).toHaveText(['Title missed', 'Sign in to AWS']);
+    expect(await said()).not.toContain('lost');
+    await expect(page.locator('[data-connection]')).toHaveText('Live');
+  });
+
+  test('marks all read, and the badge goes with the dots', async ({ page }) => {
+    const { api } = await installed(page, {
+      state: { ...canvas, unread: 2 },
+      notifications: [aws, notification('b', 5)],
+    });
+    await page.goto('/notifications');
+    const item = page
+      .getByRole('navigation', { name: 'Nearhost' })
+      .getByRole('link', { name: /^Notifications/ });
+    await expect(item).toHaveAccessibleName('Notifications 2 unread');
+    await page.getByRole('button', { name: 'Mark all read' }).click();
+    await expect(dots(page)).toHaveCount(0);
+    await expect(item).toHaveAccessibleName('Notifications');
+    await expect.poll(() => marked(api)).toEqual([{ all: true }]);
+    await expect(page.getByRole('button', { name: 'Mark all read' })).toBeFocused();
+  });
+
+  test('opens a row’s detail, marks it read, and goes nowhere by itself', async ({ page }) => {
+    const { api, left } = await installed(page, {
+      notifications: [
+        { ...aws, body: 'First line\n  second line <b>not bold</b>' },
+        notification('b', 5, { link: '/waiting' }),
+      ],
+    });
+    await page.goto('/notifications');
+    await page.getByRole('link', { name: /Sign in to AWS/ }).click();
+    await expect(page).toHaveURL(/\/notifications\?open=aws$/);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in to AWS');
+    await expect(detail(page).locator('.body')).toHaveText(
+      'First line\n  second line <b>not bold</b>',
+      { useInnerText: true },
+    );
+    await expect(detail(page)).toContainText('device.sso.example.com');
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['aws'] }]);
+    await page.getByRole('link', { name: 'All notifications' }).click();
+    await expect(dots(page)).toHaveCount(1);
+    await page.getByRole('link', { name: /Title b/ }).click();
+    await page.getByRole('link', { name: 'Open in Nearhost' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Waiting for you');
+    expect(await left()).toEqual([]);
+  });
+
+  test('says there are none yet', async ({ page }) => {
+    await installed(page, { notifications: [] });
+    await page.goto('/notifications');
+    await expect(page.getByText('No notifications yet.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mark all read' })).toHaveCount(0);
+  });
+
+  test('says an older core has none, and has no section for them', async ({ page }) => {
+    await installed(page, { push: undefined, notifications: undefined });
+    await page.goto('/notifications');
+    await expect(page.getByText(/leto runs a version of Nearhost that is too old/)).toBeVisible();
+    await expect(page.locator('nav a[href="/notifications"]')).toHaveCount(0);
+  });
+
+  test('says why they can’t be read, and tries again', async ({ page }) => {
+    const { api } = await installed(page);
+    let full = true;
+    api.on('GET /api/v1/notifications', () =>
+      full
+        ? { status: 500, body: { error: 'x', title: 'The disk is full', status: 500 } }
+        : { body: { notifications: [aws], unread: 1 } },
+    );
+    await page.goto('/notifications');
+    await expect(page.getByText("Couldn't read the notifications: The disk is full")).toBeVisible();
+    full = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(rows(page)).toHaveCount(1);
+  });
+
+  test('offers to turn them on, or says why this device can’t', async ({ page }) => {
+    const { api } = await installed(page);
+    await page.goto('/notifications');
+    await expect(enable(page)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Not now' })).toHaveCount(0);
+    api.push.info!.available = false;
+    await page.reload();
+    await expect(offer(page)).toContainText("leto doesn't serve the network");
+    await expect(rows(page)).toHaveCount(1);
+    api.push.refuse = { status: 409, body: { error: 'x', title: 'x', status: 409 } };
+    await page.reload();
+    await expect(offer(page)).toContainText('Only a paired device can be notified');
+  });
+});
+
+test.describe('a tap on a pushed notification', () => {
+  test('goes on to Safari once, not at a reload, a return or another page', async ({ page }) => {
+    const { api, left } = await installed(page);
+    await page.goto('/notifications?open=aws&go');
+    const once = [{ to: inSafari, from: '/notifications?open=aws' }];
+    await expect.poll(left).toEqual(once);
+    await expect(detail(page)).toBeVisible();
+    await expect(page).toHaveURL(/\/notifications\?open=aws$/);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['aws'] }]);
+
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await page.reload();
+    await expect(detail(page)).toBeVisible();
+    await settled(page);
+    await page.getByRole('link', { name: 'All notifications' }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await page.goBack();
+    await expect(detail(page)).toBeVisible();
+    await settled(page);
+    expect(await left()).toEqual(once);
+
+    // A second tap is a new visit.
+    await page.goto('/notifications?open=aws&go');
+    await expect.poll(left).toHaveLength(2);
+  });
+
+  test('goes by the stored one at once, before the core answers', async ({ page }) => {
+    const { api, left } = await installed(page, { notifications: [] });
+    await page.goto('/');
+    await settled(page);
+    await keepPushes(page, [{ v: 1, ...aws, body: 'The first', cut: true }]);
+    const never = new Promise<never>(() => {});
+    api.on('GET /api/v1/state', () => never);
+    api.on('GET /api/v1/notifications', () => never);
+    await page.goto('/notifications?open=aws&go');
+    await expect.poll(left).toEqual([{ to: inSafari, from: '/notifications?open=aws' }]);
+    await expect(detail(page)).toContainText('The first');
+    await expect(detail(page)).toContainText('The rest shows once leto answers.');
+  });
+
+  test('asks the core for a link the push left out, and for the rest of the text', async ({
+    page,
+  }) => {
+    const { api, left } = await installed(page, { notifications: [] });
+    await page.goto('/');
+    await settled(page);
+    await keepPushes(page, [
+      { v: 1, ...aws, link: undefined, body: 'The first', cut: true },
+      { v: 1, ...notification('plain', 3), body: 'Short', cut: true },
+    ]);
+    api.notifications = [
+      { ...aws, body: 'The first and the rest' },
+      notification('plain', 3, { body: 'Short and the rest' }),
+    ];
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    api.on('GET /api/v1/notifications', async () => {
+      await held;
+      return { body: { notifications: api.notifications, unread: 0 } };
+    });
+    await page.goto('/notifications?open=aws&go');
+    await expect(detail(page)).toContainText('The first');
+    expect(await left()).toEqual([]);
+    answer();
+    await expect.poll(left).toEqual([{ to: inSafari, from: '/notifications?open=aws' }]);
+    await expect(detail(page)).toContainText('The first and the rest');
+    // Without one on the core either, it is only shown.
+    await page.goto('/notifications?open=plain&go');
+    await expect(detail(page)).toContainText('Short and the rest');
+    await settled(page);
+    expect(await left()).toHaveLength(1);
+  });
+
+  test('doesn’t go once the person has left the page', async ({ page }) => {
+    const { api, left } = await installed(page);
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    api.on('GET /api/v1/notifications', async () => {
+      await held;
+      return { body: { notifications: [aws], unread: 1 } };
+    });
+    await page.goto('/notifications?open=aws&go');
+    await expect(page.getByText('Looking for it…')).toBeVisible();
+    await page.getByRole('link', { name: 'All notifications' }).click();
+    answer();
+    await expect(rows(page)).toHaveCount(1);
+    await settled(page);
+    expect(await left()).toEqual([]);
+  });
+
+  test('goes from a link followed in the open app too', async ({ page }) => {
+    const { left } = await installed(page);
+    await page.goto('/notifications');
+    await expect(rows(page)).toHaveCount(1);
+    // The router takes a link's click, wherever the link came from.
+    const tap = () =>
+      page.evaluate(() => {
+        const a = document.createElement('a');
+        a.href = '/notifications?open=aws&go';
+        document.body.append(a);
+        a.click();
+        a.remove();
+      });
+    await tap();
+    await expect.poll(left).toEqual([{ to: inSafari, from: '/notifications?open=aws' }]);
+    await tap();
+    await expect.poll(left).toHaveLength(2);
+    await page.goBack();
+    await settled(page);
+    expect(await left()).toHaveLength(2);
+  });
+
+  test('takes no link from the address, and says the notification is gone', async ({ page }) => {
+    const { left } = await installed(page);
+    await page.goto(
+      `/notifications?open=unknown&go&link=${encodeURIComponent('https://evil.dev')}`,
+    );
+    await expect(page.getByText('That notification is no longer kept.')).toBeVisible();
+    await settled(page);
+    expect(await left()).toEqual([]);
+  });
+
+  test('goes to no link the app wouldn’t open', async ({ page }) => {
+    const { left } = await installed(page, {
+      notifications: [
+        notification('a', 1, { link: 'javascript:alert(1)' }),
+        notification('b', 1, { link: '/waiting' }),
+      ],
+    });
+    for (const id of ['a', 'b']) {
+      await page.goto(`/notifications?open=${id}&go`);
+      await expect(detail(page)).toBeVisible();
+      await settled(page);
+    }
+    expect(await left()).toEqual([]);
+  });
+
+  test('goes nowhere on a device that isn’t signed in', async ({ page }) => {
+    const { left } = await installed(page, { signedOut: true });
+    await page.goto('/notifications?open=aws&go');
+    await expect(page.locator('[data-connection]')).toHaveText('Not paired');
+    await expect(detail(page)).toHaveCount(0);
+    expect(await left()).toEqual([]);
+  });
+
+  test('goes to the link itself where that leaves the app', async ({ page }) => {
+    const left = await watchLeaving(page);
+    await fakeApi(page, { state: canvas, notifications: [aws] });
+    await page.goto('/notifications?open=aws&go');
+    await expect.poll(left).toEqual([{ to: signIn, from: '/notifications?open=aws' }]);
+    const open = page.getByRole('link', { name: 'Open link' });
+    await expect(open).toHaveAttribute('href', signIn);
+    await expect(page.getByRole('link', { name: 'Open in Safari' })).toHaveCount(0);
+  });
+});
+
+test.describe('the ways to open a link', () => {
+  /** Stands in for the share sheet and the clipboard; share is what the sheet comes to. */
+  async function device(page: Page, share: 'shared' | 'cancelled' | 'none', clipboard = true) {
+    await page.addInitScript(
+      ([how, copies]) => {
+        const did = ((window as unknown as { did: unknown[] }).did = [] as unknown[]);
+        if (how === 'none') Reflect.deleteProperty(Navigator.prototype, 'share');
+        else {
+          Object.defineProperty(navigator, 'share', {
+            configurable: true,
+            value: (data: ShareData) => {
+              did.push(data);
+              return how === 'shared'
+                ? Promise.resolve()
+                : Promise.reject(new DOMException('Closed', 'AbortError'));
+            },
+          });
+        }
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: (text: string) => {
+              if (!copies) return Promise.reject(new DOMException('No', 'NotAllowedError'));
+              did.push(text);
+              return Promise.resolve();
+            },
+          },
+        });
+      },
+      [share, clipboard] as const,
+    );
+    await installed(page);
+    await page.goto('/notifications?open=aws');
+    await expect(detail(page)).toBeVisible();
+    return () => page.evaluate(() => (window as unknown as { did: unknown[] }).did);
+  }
+  const shareButton = (page: Page) => page.getByRole('button', { name: 'Share' });
+
+  test('Open in Safari is a plain link to Safari’s scheme', async ({ page }) => {
+    await device(page, 'none');
+    const open = page.getByRole('link', { name: 'Open in Safari' });
+    await expect(open).toHaveAttribute('href', inSafari);
+    await expect(open).not.toHaveAttribute('target');
+    await expect(shareButton(page)).toHaveCount(0);
+  });
+
+  test('Share gives the link itself, and Copy link says Copied', async ({ page }) => {
+    const did = await device(page, 'shared');
+    await shareButton(page).click();
+    await expect.poll(did).toEqual([{ url: signIn }]);
+    await page.getByRole('button', { name: 'Copy link' }).click();
+    await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(await did()).toEqual([{ url: signIn }, signIn]);
+  });
+
+  test('a cancelled share is no error', async ({ page }) => {
+    const did = await device(page, 'cancelled');
+    await shareButton(page).click();
+    await expect.poll(did).toHaveLength(1);
+    await expect(page.getByText(/couldn't/i)).toHaveCount(0);
+  });
+
+  test('shows the link, selected, when it can’t be copied', async ({ page }) => {
+    await device(page, 'none', false);
+    await page.getByRole('button', { name: 'Copy link' }).click();
+    await expect(page.getByText("Couldn't copy it. The link is selected:")).toBeVisible();
+    expect(await page.evaluate(() => getSelection()!.toString().trim())).toBe(signIn);
+  });
+});
+
+// What a sender may write at its longest, with nowhere to break.
+const long = notification('long', 90, {
+  title: 'W'.repeat(200),
+  body: `${'x'.repeat(400)}\n\n${'A line of text. '.repeat(40)}`,
+  priority: 'high',
+  app: 'a'.repeat(64),
+  source: { kind: 'machine', name: 'm'.repeat(60) },
+  link: `https://${'h'.repeat(60)}.${'i'.repeat(60)}.example.com/`,
+});
+
+for (const [name, viewport] of [
+  ...sizes.map((s) => [s.name, s.viewport] as const),
+  ['a 320 px screen', { width: 320, height: 640 }] as const,
+]) {
+  for (const scheme of schemes) {
+    test.describe(`${name}, ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      test('the list, the detail and the sections fit', async ({ page }, info) => {
+        await page.addInitScript(() =>
+          Object.defineProperty(navigator, 'share', {
+            configurable: true,
+            value: () => Promise.resolve(),
+          }),
+        );
+        const many = Array.from({ length: 120 }, (_, i) =>
+          notification(`n${i}`, 100 + i * 60, { read: i > 115 }),
+        );
+        await installed(page, {
+          state: { ...canvas, approvals: [{ id: 'a1', pass: {} } as never] },
+          notifications: [
+            { ...aws, body: 'Open this to sign in.' },
+            notification('b', 20, { title: 'Backup failed', priority: 'high', body: 'exited 1' }),
+            long,
+            ...many,
+          ],
+        });
+        await page.goto('/notifications');
+        await expect(rows(page)).toHaveCount(123);
+        await fits(page, ['Mark all read', 'Enable notifications']);
+        await page.screenshot({ path: info.outputPath('list.png') });
+
+        const tabs = page.getByRole('navigation', { name: 'Sections' });
+        if (viewport.width < 1024) {
+          const links = tabs.getByRole('link');
+          await expect(links).toHaveCount(5);
+          await expect(tabs.getByRole('link', { name: /^Alerts/ })).toHaveAccessibleName(
+            'Alerts 99+ unread',
+          );
+          // Each word whole and inside its own fifth of the bar, and no badge over a neighbour.
+          const boxes = await links.evaluateAll((all) =>
+            all.map((a) => {
+              const range = document.createRange();
+              const word = [...a.childNodes].find(
+                (n) => n.nodeType === 3 && n.textContent!.trim(),
+              )!;
+              range.selectNodeContents(word);
+              const own = a.getBoundingClientRect();
+              const text = range.getBoundingClientRect();
+              const badge = a.querySelector('.badge')?.getBoundingClientRect();
+              return {
+                width: own.width,
+                height: own.height,
+                inside: text.left >= own.left && text.right <= own.right,
+                lines: range.getClientRects().length,
+                badge: !badge || (badge.left >= own.left && badge.right <= own.right),
+              };
+            }),
+          );
+          for (const box of boxes) {
+            expect(box).toMatchObject({ inside: true, lines: 1, badge: true });
+            expect(box.width).toBeCloseTo(boxes[0].width, 0);
+            expect(box.height).toBeGreaterThanOrEqual(44);
+          }
+        } else {
+          await expect(tabs).toBeHidden();
+        }
+
+        await page.goto('/notifications?open=aws');
+        await expect(detail(page)).toBeVisible();
+        await fits(page, ['Share', 'Copy link']);
+        const box = (await page.getByRole('link', { name: 'Open in Safari' }).boundingBox())!;
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        await page.screenshot({ path: info.outputPath('detail.png') });
+        await page.goto('/notifications?open=long');
+        await expect(detail(page)).toBeVisible();
+        await fits(page, ['Share', 'Copy link']);
+        await page.screenshot({ path: info.outputPath('long.png') });
+      });
+    });
+  }
 }
 
 /** Nothing overflows sideways, and each button named is on the screen and at least 44 px high. */

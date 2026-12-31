@@ -2,7 +2,7 @@
 // routes, docs-site and a stopped admin; on the server build-box, api running and worker starting.
 // The session is networked, so each route opens at its network address.
 import type { Page, Route } from '@playwright/test';
-import type { State } from '../src/lib/api/types.js';
+import type { NotificationRecord, State } from '../src/lib/api/types.js';
 
 type Project = NonNullable<State['projects']>[string];
 
@@ -237,3 +237,23 @@ export const scriptedDocument = `<!doctype html>
 </body>
 </html>
 `;
+
+/** A notification of the core's, minutes old, from the app backup on the machine mini. */
+export function notification(
+  id: string,
+  minutes: number,
+  extra: Partial<NotificationRecord> = {},
+): NotificationRecord {
+  return {
+    id,
+    title: `Title ${id}`,
+    priority: 'normal',
+    app: 'backup',
+    source: { kind: 'machine', name: 'mini' },
+    core: 'core-1',
+    created: new Date(Date.now() - minutes * 60_000).toISOString(),
+    read: false,
+    delivered: 1,
+    ...extra,
+  };
+}

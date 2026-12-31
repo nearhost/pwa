@@ -23,10 +23,12 @@ export function isAppPath(link: string): boolean {
  * broken escape.
  */
 export function linkHost(link: string): string | undefined {
+  // First: on a line break the expression below would go over a long link again and again.
+  if (!clean(link)) return undefined;
   const parts = /^https?:\/\/([^/?#]*)([^?#]*)(?:\?[^#]*)?(.*)$/i.exec(link);
-  if (!parts || !clean(link)) return undefined;
+  if (!parts) return undefined;
   const [, authority, path, fragment] = parts;
-  if (!/^[!-~]+$/.test(authority) || /^:|[@%]/.test(authority)) return undefined;
+  if (!/^[!-~]+$/.test(authority) || /^:|[@%{}`]/.test(authority)) return undefined;
   if (/%(?![\da-f]{2})/i.test(path + fragment)) return undefined;
   try {
     return new URL(link).host;
@@ -45,3 +47,10 @@ export function safariLink(link: string): string | undefined {
 }
 
 const lower = (scheme: string) => scheme.toLowerCase();
+
+/** Where an external link is gone to from the app's own window; undefined for any other link. */
+export function wayOut(link: string | undefined, opens: 'safari' | 'direct'): string | undefined {
+  if (!link) return undefined;
+  if (opens === 'safari') return safariLink(link);
+  return linkHost(link) === undefined ? undefined : link;
+}

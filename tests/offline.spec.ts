@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { fakeApi, type FakeApi } from './fake-api.js';
-import { canvas, project } from './fixtures.js';
+import { keepPushes, watchLeaving } from './fake-push.js';
+import { canvas, notification, project } from './fixtures.js';
 import type { State } from '../src/lib/api/types.js';
 import { schemes, sizes } from './sizes.js';
 
@@ -98,6 +99,41 @@ test.describe('the service worker', () => {
     // A route of the app loads from the shell too.
     await page.goto('/projects/storefront');
     await expect(offlineView(page)).toBeVisible();
+  });
+
+  test('the kept notifications are listed without the core, and a tap still opens a link', async ({
+    page,
+    context,
+  }) => {
+    const left = await watchLeaving(page);
+    await fakeApi(page, { state: canvas });
+    const gate = await unreachable(page);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    await workerReady(page);
+    const link = 'https://device.sso.example.com/?user_code=ABCD-EFGH';
+    await keepPushes(page, [
+      { v: 1, ...notification('old', 30) },
+      { v: 1, ...notification('aws', 2, { title: 'Sign in to AWS', link }) },
+    ]);
+
+    await setOffline(context, gate, true);
+    await page.goto('/notifications?open=aws&go');
+    await expect.poll(left).toEqual([{ to: link, from: '/notifications?open=aws' }]);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in to AWS');
+
+    await page.goto('/notifications');
+    await expect(
+      page.getByText("Can't reach leto. These are the ones kept on this device."),
+    ).toBeVisible();
+    await expect(page.locator('[data-notification] .title')).toHaveText([
+      'Sign in to AWS',
+      'Title old',
+    ]);
+    await expect(offlineView(page)).toHaveCount(0);
+    await page.goto('/notifications?open=unknown&go');
+    await expect(page.getByText(/this device hasn't kept that notification/)).toBeVisible();
+    expect(await left()).toHaveLength(1);
   });
 
   test('shows and keeps a push, and a tap on it opens the app’s page', async ({

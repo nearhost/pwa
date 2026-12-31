@@ -79,13 +79,19 @@ export function parsePush(data: string | undefined): PushPayload {
   };
 }
 
+// A machine or a token that the user called Nearhost must not read as Nearhost itself.
+function senderName({ kind, name }: NotificationSource): string {
+  if (name.trim().toLowerCase() !== 'nearhost') return name;
+  return `${name} (${kind === 'token' ? 'a token' : 'a machine'})`;
+}
+
 /** Who sent it, in words: "disk-check on studio", "builder via uptime-bot", "Nearhost on leto". */
 export function sourceLabel({ app, source }: Pick<PushPayload, 'app' | 'source'>): string {
   const { kind, name } = source;
   if (kind === 'nearhost') return name ? `Nearhost on ${name}` : 'Nearhost';
   if (!name) return app ? `${app} from an unknown sender` : 'Unknown sender';
-  if (!app) return name;
-  return `${app} ${kind === 'token' ? 'via' : 'on'} ${name}`;
+  if (!app) return senderName(source);
+  return `${app} ${kind === 'token' ? 'via' : 'on'} ${senderName(source)}`;
 }
 
 // renotify is not in TypeScript's NotificationOptions.

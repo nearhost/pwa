@@ -16,6 +16,7 @@
   import { isSetupRoute } from '#lib/setup/routes.js';
   import UpdateBar from '#lib/shell/UpdateBar.svelte';
   import StoppedBar from '#lib/notifications/StoppedBar.svelte';
+  import { forgetNotifications, startNotifications } from '#lib/notifications/list.svelte.js';
   import { confirmPush } from '#lib/notifications/push.svelte.js';
   import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
@@ -27,6 +28,7 @@
   const stopWatching = watchDisplayMode();
   onMount(() => {
     const stopLogs = startLogs();
+    const stopNotifications = startNotifications();
     const stopState = startState(createClient());
     // At launch, when the connection is back and when the app is shown again: is this device still
     // pushed to?
@@ -36,9 +38,15 @@
     return () => {
       stopPush();
       stopState();
+      stopNotifications();
       stopLogs();
       stopWatching();
     };
+  });
+
+  // Signed out, the device keeps none of the notifications (what it stored goes in signOut).
+  $effect(() => {
+    if (appState.connection === 'signed-out') forgetNotifications();
   });
 
   // The machine and when it last answered, as this device last heard: a shell from the cache, with
@@ -72,6 +80,8 @@
   });
   const offline = $derived.by(() => {
     void tick;
+    // The one page with something to show then: the notifications this device kept.
+    if (page.route.id === '/notifications') return false;
     return showOffline({
       connection: appState.connection,
       lostSince: appState.lostSince?.getTime(),

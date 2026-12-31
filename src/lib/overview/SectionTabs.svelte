@@ -4,6 +4,7 @@
   import { resolve } from '$app/paths';
   import Icon from '#lib/ui/Icon.svelte';
   import { appState } from '#lib/state.svelte.js';
+  import { notifications } from '#lib/notifications/list.svelte.js';
   import { waitingCount } from './model.js';
 
   const waiting = $derived(waitingCount(appState.state));
@@ -18,6 +19,21 @@
     <Icon name="waiting" size={24} stroke={path === '/waiting' ? 2 : 1.5} />Waiting
     {#if waiting > 0}<span class="badge">{waiting}</span>{/if}
   </a>
+  {#if notifications.status !== 'unsupported'}
+    <a
+      href={resolve('/notifications')}
+      aria-current={path === '/notifications' ? 'page' : undefined}
+    >
+      <Icon name="bell" size={24} stroke={path === '/notifications' ? 2 : 1.5} />Alerts
+      {#if notifications.unread > 0}
+        <span class="badge unread">
+          {notifications.unread > 99 ? '99+' : notifications.unread}<span class="visually-hidden">
+            &nbsp;unread
+          </span>
+        </span>
+      {/if}
+    </a>
+  {/if}
   <a href={resolve('/documents')} aria-current={path === '/documents' ? 'page' : undefined}>
     <Icon name="document" size={24} stroke={path === '/documents' ? 2 : 1.5} />Documents
   </a>
@@ -34,7 +50,9 @@
 
   a {
     position: relative;
-    flex: 1;
+    /* All as wide as each other, whatever their words. */
+    flex: 1 1 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -72,5 +90,18 @@
     color: var(--pwa-on-warn);
     font-size: 11px;
     font-weight: 600;
+  }
+
+  .badge.unread {
+    background: var(--nh-accent);
+    color: var(--nh-accent-ink);
+  }
+
+  /* "99+" stays within its own section on the narrowest screens. */
+  @media (max-width: 359px) {
+    .badge {
+      left: auto;
+      right: 0;
+    }
   }
 </style>
