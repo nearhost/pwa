@@ -100,6 +100,70 @@ test.describe('the service worker', () => {
     await expect(offlineView(page)).toBeVisible();
   });
 
+  test('shows and keeps a push, and a tap on it opens the app’s page', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    // Playwright reaches into a service worker in Chromium only.
+    test.skip(browserName !== 'chromium', 'only Chromium gives the worker to the test');
+    await fakeApi(page, { state: canvas });
+    await page.goto('/');
+    await workerReady(page);
+    const [worker] = context.serviceWorkers();
+
+    // No browser here has a push service or a notification to tap, so the worker is sent plain
+    // events, and what it asks of the browser is stood in for.
+    const did = await worker.evaluate(async () => {
+      const scope = self as unknown as {
+        registration: { showNotification: (title: string) => Promise<void> };
+        clients: { openWindow: (url: string) => Promise<null> };
+      };
+      const shown: string[] = [];
+      const opened: string[] = [];
+      scope.registration.showNotification = async (title) => void shown.push(title);
+      scope.clients.openWindow = async (url) => {
+        opened.push(url);
+        return null;
+      };
+      async function dispatch(type: string, fields: object) {
+        let done: Promise<unknown> | undefined;
+        const event = Object.assign(new Event(type), {
+          waitUntil: (promise: Promise<unknown>) => void (done = promise),
+        });
+        for (const [name, value] of Object.entries(fields)) {
+          Object.defineProperty(event, name, { value });
+        }
+        self.dispatchEvent(event);
+        await done;
+      }
+      const push = { id: 'n1', title: 'Backup failed', link: '/approve/a1' };
+      await dispatch('push', { data: { text: () => JSON.stringify(push) } });
+      await dispatch('notificationclick', {
+        notification: { data: { id: 'n1', link: '/approve/a1' }, close: () => {} },
+      });
+      return { shown, opened };
+    });
+
+    expect(did.shown).toEqual(['Backup failed']);
+    expect(did.opened).toEqual([new URL('/approve/a1', page.url()).href]);
+    const kept = await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('nearhost-notifications');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const get = open.result.transaction('items').objectStore('items').get('n1');
+            get.onsuccess = () => {
+              open.result.close();
+              resolve(get.result);
+            };
+          };
+        }),
+    );
+    expect(kept).toMatchObject({ id: 'n1', title: 'Backup failed', link: '/approve/a1' });
+  });
+
   test('clears the old page’s shell cache and older builds’ caches once it activates', async ({
     page,
   }) => {

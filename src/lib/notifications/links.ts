@@ -1,0 +1,47 @@
+// The links a notification may carry. A sender wrote them, so each is checked before it is shown
+// or opened, by one rule: the core's (goodLink in its internal/notify). The service worker and the
+// pages both use it, so it touches no DOM.
+
+// What the core takes anywhere in a link: letters, marks, numbers, punctuation, symbols, spaces
+// and the two joiners. Control and format characters (a right-to-left override among them), line
+// breaks, private-use and unassigned ones are not. Nor is a backslash, which browsers read as a
+// slash: as with tabs and line breaks, it could turn a path into another site's address.
+const taken = /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}\u200C\u200D]*$/u;
+const clean = (link: string) => taken.test(link) && !link.includes('\\');
+
+/** A path in the app: one leading '/'. */
+export function isAppPath(link: string): boolean {
+  return link.startsWith('/') && !link.startsWith('//') && clean(link);
+}
+
+/**
+ * The host of an external link: http or https, with a host and no user. Else undefined.
+ *
+ * A browser's URL mends much that the core refuses, so what was written is checked first: the host
+ * is printable ASCII with no escapes, so that a look-alike (in its xn-- form it shows what it is)
+ * is not opened; there is no '@', even with no user before it; and the path and fragment have no
+ * broken escape.
+ */
+export function linkHost(link: string): string | undefined {
+  const parts = /^https?:\/\/([^/?#]*)([^?#]*)(?:\?[^#]*)?(.*)$/i.exec(link);
+  if (!parts || !clean(link)) return undefined;
+  const [, authority, path, fragment] = parts;
+  if (!/^[!-~]+$/.test(authority) || /^:|[@%]/.test(authority)) return undefined;
+  if (/%(?![\da-f]{2})/i.test(path + fragment)) return undefined;
+  try {
+    return new URL(link).host;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isSafeLink(link: string): boolean {
+  return isAppPath(link) || linkHost(link) !== undefined;
+}
+
+/** link as the address that has iOS open it in Safari; only an external link has one. */
+export function safariLink(link: string): string | undefined {
+  return linkHost(link) === undefined ? undefined : `x-safari-${link.replace(/^https?/i, lower)}`;
+}
+
+const lower = (scheme: string) => scheme.toLowerCase();

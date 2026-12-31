@@ -206,6 +206,11 @@ describe('shown', () => {
   });
 
   it('carries what a tap needs', () => {
-    expect(shown(full).options.data).toEqual({ id: 'n1', link: full.link, approval: 'a1' });
+    expect(shown(full).options.data).toEqual({
+      id: 'n1',
+      link: full.link,
+      approval: 'a1',
+      cut: true,
+    });
   });
 });

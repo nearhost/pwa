@@ -1,8 +1,12 @@
 // The app's service worker: it keeps the shell, so the app opens without a network and says it
 // can't reach the machine, never a browser's error page. It precaches the build's files, the
 // static ones and index.html, and nothing else; it never answers for the core (the API, documents,
-// pairing, sign-in), never keeps what the core says and leaves other origins alone. See
+// pairing, sign-in), keeps none of the core's answers and leaves other origins alone. See
 // #lib/offline/requests.ts for which request is whose.
+//
+// Pushed notifications are the one thing from the core it does keep: each push is shown and then
+// kept on the device (#lib/notifications/stored.ts), so it can be read while the core can't be
+// reached. A tap on one opens its link or the app (#lib/notifications/worker.ts).
 //
 // Navigations go to the network first: the core always serves the app it has now. Only when the
 // network gives no answer, or none within 4 s (a VPN with no route swallows requests rather than
@@ -28,6 +32,7 @@ import {
   shellPath,
   staleCache,
 } from '#lib/offline/requests.js';
+import { onPush, onTap } from '#lib/notifications/worker.js';
 import { isSkipWaiting } from '#lib/offline/update.js';
 
 const cacheName = cachePrefix + version;
@@ -66,6 +71,16 @@ self.addEventListener('activate', (event) => {
 // The page's Reload on its new-version bar: the open pages move to this build, and reload.
 self.addEventListener('message', (event) => {
   if (isSkipWaiting(event.data)) void self.skipWaiting();
+});
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(onPush(event.data?.text(), self.registration));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  // An app path is on the worker's own origin; an external link stays as it is.
+  const open = (url: string) => self.clients.openWindow(new URL(url, self.location.origin).href);
+  event.waitUntil(onTap(event.notification, open));
 });
 
 self.addEventListener('fetch', (event) => {
