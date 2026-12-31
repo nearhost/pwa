@@ -57,6 +57,22 @@ const kinds = [
     done: 'Declined. Codex was told no.',
   },
   {
+    name: 'a media request, declined',
+    state: { approvals: [requests.media('a5')] },
+    item: /Claude Code on leto wants to show Homepage hero options/,
+    path: '/approve/a5',
+    heading: 'Show 6 files?',
+    shows: [
+      'Claude Code on leto wants to show Homepage hero options.',
+      'In /Users/ecs/Code/storefront/public',
+      'Nearhost will serve these 6 files and nothing else in the folder.',
+    ],
+    route: 'POST /api/v1/media/requests/a5/answer',
+    button: 'Decline',
+    body: { answer: 'no' },
+    done: 'Declined. Claude Code was told no.',
+  },
+  {
     name: "a project's change",
     state: {
       projects: {
@@ -80,7 +96,9 @@ type Kind = (typeof kinds)[number];
 /** Answers kind's route only once released, so the test sees the buttons while it waits. */
 function hold(api: FakeApi, route: string) {
   let release: (() => void) | undefined;
-  api.on(route, () => new Promise((resolve) => (release = () => resolve({ status: 204 }))));
+  // As the core's: an answer to a media request names the collection, none for a No.
+  const said = route.includes('/media/') ? { body: { collection: '' } } : { status: 204 };
+  api.on(route, () => new Promise((resolve) => (release = () => resolve(said))));
   return async () => {
     await expect.poll(() => release !== undefined).toBe(true);
     release!();
@@ -338,6 +356,60 @@ for (const size of sizes) {
           );
         }
       });
+    });
+  }
+}
+
+// The label is one flow of text around the names in it, not a column for each part.
+for (const width of [320, 390]) {
+  const Origin = 'build-box-in-the-back-room-of-the-studio';
+  const kinds = {
+    passthrough: requests.pass('a1', { Origin }),
+    document: requests.doc('a1', { Origin }),
+    media: requests.media('a1', { Origin }),
+  };
+  for (const [kind, approval] of Object.entries(kinds)) {
+    test(`Always allow a ${kind} reads as one sentence at ${width} px`, async ({ page }) => {
+      expect(Origin).toHaveLength(40);
+      await page.setViewportSize({ width, height: 844 });
+      await fakeApi(page, { state: { ...canvas, approvals: [approval] } });
+      await page.goto('/approve/a1');
+      const always = page.locator('main').getByRole('button', { name: /^Always allow/ });
+      await expect(always).toContainText(Origin);
+      const label = await always.evaluate((button) => {
+        const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        const broken: string[] = [];
+        const starts: { word: string; x: number; y: number }[] = [];
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          for (const m of n.nodeValue!.matchAll(/\S+/g)) {
+            const range = document.createRange();
+            range.setStart(n, m.index);
+            range.setEnd(n, m.index + m[0].length);
+            const rects = [...range.getClientRects()];
+            if (new Set(rects.map((r) => Math.round(r.top))).size > 1) broken.push(m[0]);
+            starts.push({ word: m[0], x: rects[0].left, y: Math.round(rects[0].top) });
+          }
+        }
+        return {
+          children: button.childElementCount,
+          bdis: [...button.querySelectorAll('bdi')].map((b) => getComputedStyle(b).display),
+          broken,
+          // Each word is after the one before it: to its right, or on a line below.
+          inOrder: starts.every(
+            (w, i) =>
+              i === 0 ||
+              w.y > starts[i - 1].y + 4 ||
+              (Math.abs(w.y - starts[i - 1].y) <= 4 && w.x > starts[i - 1].x),
+          ),
+          fits: button.scrollWidth <= button.clientWidth,
+        };
+      });
+      expect(label.children).toBe(1);
+      expect(label.bdis).toEqual(['inline', 'inline']);
+      // Only the server's name, longer than a line, may break inside.
+      expect(label.broken.filter((w) => w !== Origin)).toEqual([]);
+      expect(label.inOrder).toBe(true);
+      expect(label.fits).toBe(true);
     });
   }
 }

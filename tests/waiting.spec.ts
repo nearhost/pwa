@@ -48,6 +48,18 @@ for (const size of sizes) {
         await expect(sections(page).getByRole('link', { name: /Waiting/ })).toContainText('1');
       });
 
+      test('a request to show media is listed with what it shows and from where', async ({
+        page,
+      }) => {
+        await fakeApi(page, { state: { ...canvas, approvals: [requests.media('m1')] } });
+        await page.goto('/waiting');
+        const item = page
+          .locator('main')
+          .getByRole('link', { name: /Claude Code on leto wants to show Homepage hero options/ });
+        await expect(item).toHaveAttribute('href', '/approve/m1');
+        await expect(item).toContainText('6 files from /Users/ecs/Code/storefront/public.');
+      });
+
       test('the section link reaches it from the overview', async ({ page }) => {
         await fakeApi(page, { state: canvas });
         await page.goto('/');

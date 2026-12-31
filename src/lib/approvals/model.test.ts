@@ -6,6 +6,7 @@ import {
   changeView,
   contextOf,
   docView,
+  mediaView,
   originName,
   passView,
   plain,
@@ -16,6 +17,7 @@ import {
   waitsText,
   type Change,
   type DocRequest,
+  type MediaRequest,
   type PassRequest,
   type Proposal,
 } from './model.js';
@@ -59,6 +61,25 @@ const doc = (p: Partial<DocRequest> = {}): DocRequest => ({
   NewRoot: false,
   Expires: inMinutes(1),
   ...p,
+});
+
+const files = (...paths: string[]): MediaRequest['Files'] =>
+  paths.map((Path) => ({ Name: Path.split('/').at(-1)!, Caption: '', Kind: 'image', Path }));
+
+const heroes = files(
+  ...['linen', 'stack', 'split', 'type', 'dusk', 'plain'].map((n) => `/srv/shop/hero-${n}.jpg`),
+);
+
+const media = (m: Partial<MediaRequest> = {}): MediaRequest => ({
+  ID: 'm1',
+  Origin: 'local',
+  Requester: 'claude-code',
+  Session: '',
+  Title: 'Homepage hero options',
+  Files: heroes,
+  CanAlways: true,
+  Expires: inMinutes(10),
+  ...m,
 });
 
 describe('words', () => {
@@ -189,6 +210,85 @@ describe('a document request', () => {
     expect(plain(v.notes[1])).toBe(
       'Codex has Always allow on leto, but not for this folder. Always allow adds it.',
     );
+  });
+});
+
+describe('a media request', () => {
+  it('says how many files, who asks and what the agent calls them', () => {
+    const v = mediaView(media(), ctx);
+    expect(v.title).toBe('Show 6 files?');
+    expect(plain(v.intro)).toBe('Claude Code on leto wants to show Homepage hero options.');
+    expect(v.intro).toContainEqual({ text: 'Homepage hero options' });
+    expect(v.canAlways).toBe(true);
+    expect(v.waits).toBe('Waits 10 more minutes.');
+  });
+
+  it('with one file asks about a file', () => {
+    const v = mediaView(media({ Files: heroes.slice(0, 1) }), ctx);
+    expect(v.title).toBe('Show a file?');
+    expect(plain(v.notes[0])).toBe('Nearhost will serve this file and nothing else in the folder.');
+  });
+
+  it('untitled is named after its only file, or by how many there are', () => {
+    const one = mediaView(media({ Title: '', Files: heroes.slice(0, 1) }), ctx);
+    expect(plain(one.intro)).toBe('Claude Code on leto wants to show hero-linen.jpg.');
+    expect(one.intro).toContainEqual({ text: 'hero-linen.jpg', mono: true });
+    const six = mediaView(media({ Title: '' }), ctx);
+    expect(plain(six.intro)).toBe('Claude Code on leto wants to show 6 files.');
+    // The count is the app's own words, not the agent's.
+    expect(six.intro.at(-1)).toBe(' wants to show 6 files.');
+    // A title with nothing to read is no title.
+    expect(plain(mediaView(media({ Title: ' \u00a0 ' }), ctx).intro)).toContain('show 6 files.');
+  });
+
+  it('files in one folder are listed by name under it', () => {
+    const v = mediaView(media(), ctx);
+    expect(v.folder).toBe('/srv/shop');
+    expect(v.files).toEqual(heroes.map((f) => f.Name));
+    expect(plain(v.notes[0])).toBe(
+      'Nearhost will serve these 6 files and nothing else in the folder.',
+    );
+    expect(mediaView(media({ Files: files('/a.png') }), ctx).folder).toBe('/');
+  });
+
+  it('files in several folders are listed by their whole paths, with no folder', () => {
+    const v = mediaView(media({ Files: files('/srv/a/x.png', '/srv/b/x.png') }), ctx);
+    expect(v.folder).toBeUndefined();
+    expect(v.files).toEqual(['/srv/a/x.png', '/srv/b/x.png']);
+    expect(plain(v.notes[0])).toBe(
+      'Nearhost will serve these 2 files and nothing else in their folders.',
+    );
+  });
+
+  it("shows a Windows server's paths as people there write them", () => {
+    const one = mediaView(media({ Files: files('/C:/Users/ecs/art/a.png') }), ctx);
+    expect(one.folder).toBe('C:\\Users\\ecs\\art');
+    expect(one.files).toEqual(['a.png']);
+    expect(mediaView(media({ Files: files('/C:/a.png') }), ctx).folder).toBe('C:\\');
+    const two = mediaView(media({ Files: files('/C:/art/a.png', '/D:/b.png') }), ctx);
+    expect(two.folder).toBeUndefined();
+    expect(two.files).toEqual(['C:\\art\\a.png', 'D:\\b.png']);
+  });
+
+  it('says what Always allow covers only when it may be given', () => {
+    expect(plain(mediaView(media(), ctx).notes[1])).toBe(
+      'Always allow lets Claude Code on leto show any image, video or audio file it can read there, without asking.',
+    );
+    const v = mediaView(media({ CanAlways: false }), ctx);
+    expect(v.canAlways).toBe(false);
+    expect(v.notes).toHaveLength(1);
+  });
+
+  it('shows hidden characters in names, folders and titles', () => {
+    const v = mediaView(
+      media({ Title: 'Lo\u202ego', Files: files('/srv/a\u2060rt/he\u200bro\n.png') }),
+      ctx,
+    );
+    expect(plain(v.intro)).toContain('show Lo<U+202E>go.');
+    expect(v.folder).toBe('/srv/a<U+2060>rt');
+    expect(v.files).toEqual(['he<U+200B>ro<U+000A>.png']);
+    const two = mediaView(media({ Files: files('/a\u202e/x.png', '/b/y.png') }), ctx);
+    expect(two.files[0]).toBe('/a<U+202E>/x.png');
   });
 });
 
@@ -335,6 +435,26 @@ describe('what waits', () => {
         'Until you approve it, shop keeps serving what was approved before.',
       ],
     ]);
+  });
+
+  it('lists a request to show media by its title or count, and where the files are', () => {
+    const texts = (r: MediaRequest) => {
+      const [w] = waitingList(state(1, { approvals: [{ id: 'm1', media: r }] }), ctx);
+      return [w.kind, w.href, plain(w.headline), plain(w.detail)];
+    };
+    expect(texts(media())).toEqual([
+      'media',
+      '/approve/m1',
+      'Claude Code on leto wants to show Homepage hero options',
+      '6 files from /srv/shop. Waits 10 more minutes.',
+    ]);
+    expect(texts(media({ Title: '' })).slice(2)).toEqual([
+      'Claude Code on leto wants to show 6 files',
+      'From /srv/shop. Waits 10 more minutes.',
+    ]);
+    expect(texts(media({ Files: files('/a/x.png', '/b/y.png') }))[3]).toBe(
+      '2 files from several folders. Waits 10 more minutes.',
+    );
   });
 
   it('links an id that needs escaping safely', () => {

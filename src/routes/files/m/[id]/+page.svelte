@@ -8,7 +8,25 @@
   import { agentText, findCollection, nameOf } from '#lib/files/model.js';
 
   const machine = $derived(appState.session?.machine || 'this machine');
-  const found = $derived(findCollection(appState.state, page.params.id ?? ''));
+  const id = $derived(page.params.id ?? '');
+  const found = $derived(findCollection(appState.state, id));
+
+  // How long files that were just allowed may take to appear in the state before the page says that
+  // they aren't served.
+  const openingWait = 5000;
+
+  // The collection that there is no more waiting for: it was here, or its time is up.
+  let settled = $state<string>();
+  const opening = $derived(!found && !!page.state.opening && settled !== id);
+  $effect(() => {
+    if (found) settled = found.ID;
+  });
+  $effect(() => {
+    if (!opening) return;
+    const waited = id;
+    const timer = setTimeout(() => (settled = waited), openingWait);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 <div class="collection">
@@ -27,6 +45,8 @@
     <p class="quiet" role="status">
       {appState.connection === 'signed-out' ? '' : `Connecting to ${machine}…`}
     </p>
+  {:else if opening}
+    <p class="quiet" role="status">Opening…</p>
   {:else if !found}
     <div class="panel">
       <span class="icon"><Icon name="document" size={44} /></span>

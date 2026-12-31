@@ -1,20 +1,25 @@
 <script lang="ts">
   // One agent's request, by its id: a proposal to add a project (reviewed in the project form, or
-  // declined here), a passthrough or a document, with its answers. It follows the state: once the request is gone (answered elsewhere,
-  // expired, given up on) it says it is no longer waiting, in place; what the user answered here
-  // stays on the page after the core ends the request it took.
+  // declined here), a passthrough, a document or a set of media, with its answers. It follows the
+  // state: once the request is gone (answered elsewhere, expired, given up on) it says it is no
+  // longer waiting, in place; what the user answered here stays on the page after the core ends
+  // the request it took.
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { readerHref } from '#lib/documents/model.js';
+  import { collectionHref } from '#lib/files/model.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import MediaFiles from './MediaFiles.svelte';
   import RequestCard from './RequestCard.svelte';
   import Said from './Said.svelte';
   import {
     contextOf,
     docView,
+    mediaShown,
+    mediaView,
     originName,
     passView,
     proposalView,
@@ -56,6 +61,7 @@
 
   const answering = new Answering(() => ({ connection: appState.connection, machine }));
   let result: HTMLElement | undefined = $state();
+  let notesHeight = $state(0);
 
   const shown = $derived(current ?? kept);
   const mode = $derived(
@@ -117,6 +123,30 @@
     return () => clearTimeout(timer);
   });
 
+  // Media answered Show or Always goes to its page at once, in place of this request, as documents
+  // do: the answer names the collection, and the page waits for the state to have it. An answer
+  // that failed names it too when the files are served all the same.
+  let collection = $state('');
+  const servedAnyway = $derived(
+    answering.failure?.kind === 'not-saved' ? answering.failure.collection : undefined,
+  );
+  $effect(() => {
+    if (!collection || leaving) return;
+    if (!answering.done || answering.failure || appState.session?.opensLinks === true) return;
+    leaving = true;
+    openFiles(collection, true);
+  });
+  function openFiles(served: string, replaceState: boolean) {
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- collectionHref gives the app's own path; the app is served at the root
+    void goto(collectionHref(served), { replaceState, state: { opening: true } });
+  }
+  // A plain click on the link to them; one that opens another tab is the browser's.
+  function followFiles(event: MouseEvent, served: string) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openFiles(served, false);
+  }
+
   // A proposal is declined here; adding it is the project form's save, which accepts it.
   function decline() {
     const r = reason.trim();
@@ -125,12 +155,27 @@
     );
   }
 
-  function answer(kind: 'pass' | 'doc', a: 'yes' | 'no' | 'always') {
-    void send(a, () =>
-      kind === 'pass'
-        ? apiClient().send('POST', '/v1/passthroughs/requests/{id}/answer', { answer: a }, { id })
-        : apiClient().send('POST', '/v1/documents/requests/{id}/answer', { answer: a }, { id }),
-    );
+  type Kind = 'pass' | 'doc' | 'media';
+
+  const always: Record<Kind, string> = {
+    pass: 'open ports',
+    doc: 'show documents',
+    media: 'show media',
+  };
+
+  function answer(kind: Kind, a: 'yes' | 'no' | 'always') {
+    void send(a, async () => {
+      const [body, params] = [{ answer: a }, { id }];
+      if (kind === 'pass') {
+        await apiClient().send('POST', '/v1/passthroughs/requests/{id}/answer', body, params);
+      } else if (kind === 'doc') {
+        await apiClient().send('POST', '/v1/documents/requests/{id}/answer', body, params);
+      } else {
+        const path = '/v1/media/requests/{id}/answer';
+        const said = await apiClient().send('POST', path, body, params);
+        collection = said.collection;
+      }
+    });
   }
 
   // The project form, opened from the proposal.
@@ -142,7 +187,7 @@
   /** What came of the answer, in the request's words. */
   function doneText(a: Approval, said: string): Segment[] {
     if (a.proposal) return ['Declined. The agent was told no.'];
-    const r = a.pass ?? a.doc;
+    const r = a.pass ?? a.doc ?? a.media;
     if (!r) return ['Answered.'];
     const who = q(requesterName(r.Requester));
     const where = q(originName(r.Origin, ctx));
@@ -152,6 +197,12 @@
       return said === 'always'
         ? [...opened, ' ', who, ' on ', where, ' can open more without asking.']
         : opened;
+    }
+    if (a.media) {
+      const files = mediaShown(a.media);
+      return said === 'always' && !answering.failure
+        ? [...files, ' ', who, ' on ', where, ' can show images, video and audio without asking.']
+        : files;
     }
     const doc = a.doc!;
     const shownDoc: Segment[] = [{ text: doc.Doc, mono: true }, ' is shown in Files.'];
@@ -182,11 +233,66 @@
     <Said segments={doneText(a, answering.done ?? '')} />
   </p>
   {@render problem()}
-  {#if a.doc && waitedOut}
+  {#if a.media && servedAnyway}
+    <!-- eslint-disable svelte/no-navigation-without-resolve -- collectionHref gives the app's own path; the app is served at the root -->
+    <a
+      class="back"
+      href={collectionHref(servedAnyway)}
+      onclick={(e) => followFiles(e, servedAnyway)}
+    >
+      {a.media.Files.length === 1 ? 'Open the file' : 'Open the files'}
+    </a>
+    <!-- eslint-enable svelte/no-navigation-without-resolve -->
+  {:else if a.doc && waitedOut}
     <a class="back" href={resolve('/files')}>Open Files</a>
   {:else}
     <a class="back" href={resolve('/')}>Back to the overview</a>
   {/if}
+{/snippet}
+
+<!-- The three answers of a request that isn't a proposal. -->
+{#snippet answers(kind: Kind, a: Approval, yes: string, canAlways: boolean)}
+  {@const r = (a.pass ?? a.doc ?? a.media)!}
+  <div class="answers" data-answers>
+    <div class="row">
+      <button
+        type="button"
+        class="primary"
+        disabled={off}
+        aria-busy={answering.busy === 'yes'}
+        aria-describedby={describedBy}
+        onclick={() => answer(kind, 'yes')}
+      >
+        {yes}
+      </button>
+      <button
+        type="button"
+        disabled={off}
+        aria-busy={answering.busy === 'no'}
+        aria-describedby={describedBy}
+        onclick={() => answer(kind, 'no')}
+      >
+        Decline
+      </button>
+    </div>
+    {#if canAlways}
+      <button
+        type="button"
+        class="always"
+        disabled={off}
+        aria-busy={answering.busy === 'always'}
+        aria-describedby={describedBy}
+        onclick={() => answer(kind, 'always')}
+      >
+        <!-- One element, or each part would be a flex item of the button's own. -->
+        <span>
+          Always allow <bdi>{requesterName(r.Requester)}</bdi> to {always[kind]} on
+          <bdi>{originName(r.Origin, ctx)}</bdi>
+        </span>
+      </button>
+    {/if}
+    {@render sending()}
+  </div>
 {/snippet}
 
 <div class="request">
@@ -248,7 +354,6 @@
   {:else if shown.pass || shown.doc}
     {@const kind = shown.pass ? 'pass' : 'doc'}
     {@const v = shown.pass ? passView(shown.pass, ctx) : docView(shown.doc!, ctx)}
-    {@const r = (shown.pass ?? shown.doc)!}
     <RequestCard
       icon={kind === 'pass' ? 'port' : 'document'}
       title={[v.title]}
@@ -269,43 +374,41 @@
           <p class="note"><Said segments={note} /></p>
         {/each}
         {@render problem()}
-        <div class="answers" data-answers>
-          <div class="row">
-            <button
-              type="button"
-              class="primary"
-              disabled={off}
-              aria-busy={answering.busy === 'yes'}
-              aria-describedby={describedBy}
-              onclick={() => answer(kind, 'yes')}
-            >
-              {shown.pass ? `Open port ${shown.pass.Remote}` : 'Show the document'}
-            </button>
-            <button
-              type="button"
-              disabled={off}
-              aria-busy={answering.busy === 'no'}
-              aria-describedby={describedBy}
-              onclick={() => answer(kind, 'no')}
-            >
-              Decline
-            </button>
+        {@render answers(
+          kind,
+          shown,
+          shown.pass ? `Open port ${shown.pass.Remote}` : 'Show the document',
+          v.canAlways,
+        )}
+      {/if}
+    </RequestCard>
+  {:else if shown.media}
+    {@const v = mediaView(shown.media, ctx)}
+    <RequestCard
+      icon="image"
+      title={[v.title]}
+      intro={v.intro}
+      waits={mode === 'open' ? v.waits : undefined}
+    >
+      {#if mode === 'done'}
+        {@render finished(shown)}
+      {:else}
+        <ConnectionNotice waits="answering" />
+        <MediaFiles files={v.files} folder={v.folder} />
+        <!-- The list may be long: while an answer is in view, so is what it does. -->
+        <div class="decide" style:--notes-height={`${notesHeight}px`}>
+          <div class="notes" bind:offsetHeight={notesHeight}>
+            {#each v.notes as note, i (i)}
+              <p class="note"><Said segments={note} /></p>
+            {/each}
           </div>
-          {#if v.canAlways}
-            <button
-              type="button"
-              class="always"
-              disabled={off}
-              aria-busy={answering.busy === 'always'}
-              aria-describedby={describedBy}
-              onclick={() => answer(kind, 'always')}
-            >
-              Always allow <bdi>{requesterName(r.Requester)}</bdi> to {kind === 'pass'
-                ? 'open ports'
-                : 'show documents'} on <bdi>{originName(r.Origin, ctx)}</bdi>
-            </button>
-          {/if}
-          {@render sending()}
+          {@render problem()}
+          {@render answers(
+            'media',
+            shown,
+            v.files.length === 1 ? 'Show the file' : 'Show the files',
+            v.canAlways,
+          )}
         </div>
       {/if}
     </RequestCard>
@@ -328,6 +431,32 @@
   .quiet {
     margin: 0;
     color: var(--nh-muted);
+  }
+
+  .decide {
+    display: flex;
+    flex-direction: column;
+    /* The card's own gap, which differs with the width. */
+    gap: inherit;
+    /* The notes are over the answers here, and under the header still. */
+    isolation: isolate;
+  }
+
+  /* Scrolled past, the notes stay below the band and the header with its border, and the answers
+     go under them. */
+  .notes {
+    position: sticky;
+    top: calc(var(--pwa-band) + 65px);
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
+    background: var(--nh-surface);
+  }
+
+  /* What takes the focus is scrolled out from under them. */
+  .decide :global(:is(button, .problem)) {
+    scroll-margin-top: calc(var(--pwa-band) + 65px + var(--notes-height) + 8px);
   }
 
   .request :global([tabindex='-1']:focus) {

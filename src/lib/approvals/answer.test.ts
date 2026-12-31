@@ -61,6 +61,14 @@ describe('a failed answer', () => {
         'leto',
       ),
     ).toEqual({ kind: 'not-saved', text });
+    // One to a media request names the collection that is served all the same.
+    expect(
+      failureOf(
+        problem(500, { allowNotSaved: true, title: 'disk full', collection: 'C1' }),
+        'live',
+        'leto',
+      ),
+    ).toEqual({ kind: 'not-saved', text, collection: 'C1' });
   });
 
   it('with no answer blames the connection only when it is not live', () => {
