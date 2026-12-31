@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parsePush, shown } from './payload.js';
 import { flags, keep, type Flags } from './stored.js';
-import { onPush, onTap, tapTarget } from './worker.js';
+import { createClient } from '#lib/api/client.js';
+import { fakeFetch, json, problem, session } from '#lib/api/testing.js';
+import { onPush, onTap, tapTarget, tellRead } from './worker.js';
 
 vi.mock('./stored.js', () => ({ keep: vi.fn(), flags: vi.fn() }));
 
@@ -143,7 +145,7 @@ describe('onTap', () => {
 
   async function opens(data: unknown): Promise<string[]> {
     const open = opener();
-    await onTap(tapped(data), open);
+    await onTap(tapped(data), open, async () => {});
     return open.mock.calls.map(([url]) => url);
   }
 
@@ -153,7 +155,7 @@ describe('onTap', () => {
   it('closes the notification and opens the target', async () => {
     const n = tapped(shown(parsePush(text)).options.data);
     const open = opener();
-    await onTap(n, open);
+    await onTap(n, open, async () => {});
     expect(n.close).toHaveBeenCalledOnce();
     expect(open).toHaveBeenCalledExactlyOnceWith(external);
   });
@@ -182,7 +184,7 @@ describe('onTap', () => {
     vi.useFakeTimers();
     vi.mocked(flags).mockReturnValue(new Promise(() => {}));
     const open = opener();
-    void onTap(tapped({ id: 'n1', link: external }), open);
+    void onTap(tapped({ id: 'n1', link: external }), open, async () => {});
     await vi.advanceTimersByTimeAsync(499);
     expect(open).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -211,6 +213,79 @@ describe('onTap', () => {
 
   it('ignores a link and a cut of the wrong type', async () => {
     expect(await opens({ id: 'n1', link: 7, cut: 'yes' })).toEqual(['/notifications?open=n1']);
+  });
+});
+
+describe('a tapped one is read', () => {
+  async function told(data: unknown, open = () => Promise.resolve<unknown>(null)) {
+    const read = vi.fn<(id: string) => Promise<void>>().mockResolvedValue();
+    await onTap({ data, close: vi.fn() }, open, read).catch(() => {});
+    return read.mock.calls.map(([id]) => id);
+  }
+
+  it.each([
+    ['a page of the app', '/approve/a1'],
+    ['another site', external],
+    ['the page of another one', '/notifications?open=n2'],
+  ])('by the worker when it leads to %s', async (_, link) => {
+    expect(await told({ id: 'n1', link })).toEqual(['n1']);
+  });
+
+  it('by its own page when it leads there', async () => {
+    expect(await told({ id: 'n1' })).toEqual([]);
+    expect(await told({ id: 'n1', cut: true })).toEqual([]);
+    vi.mocked(flags).mockResolvedValue({ wanted: true, opens: 'safari' });
+    expect(await told({ id: 'n1', link: external })).toEqual([]);
+  });
+
+  it('not when nothing could be opened', async () => {
+    const link = '/approve/a1';
+    expect(await told({ id: 'n1', link }, () => Promise.reject(new Error('late')))).toEqual([]);
+  });
+});
+
+describe('tellRead', () => {
+  const path = 'POST /api/v1/notifications/read';
+  const core = () => {
+    const f = fakeFetch();
+    f.on('GET /api/v1/session', () => json(session()));
+    f.on(path, () => new Response(null, { status: 204 }));
+    return f;
+  };
+  const tell = async (f: ReturnType<typeof fakeFetch>) => {
+    vi.useFakeTimers();
+    const telling = tellRead('n1', () => createClient({ fetch: f.fetch }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await telling;
+  };
+
+  it('tells the core', async () => {
+    const f = core();
+    await tell(f);
+    expect(f.count(path)).toBe(1);
+    expect(f.calls.at(-1)?.body).toBe('{"ids":["n1"]}');
+  });
+
+  it('tries again while the network is still waking', async () => {
+    const f = core();
+    let tries = 0;
+    f.on('GET /api/v1/session', () => {
+      if (++tries === 1) throw new TypeError('Failed to fetch');
+      if (tries === 2) return new Promise(() => {});
+      return json(session());
+    });
+    await tell(f);
+    expect(f.count(path)).toBe(1);
+  });
+
+  it('gives up when the core refuses, or doesn’t answer in all that time', async () => {
+    const f = core();
+    f.on('GET /api/v1/session', () => problem(401, 'proxy.api-sign-in'));
+    await tell(f);
+    expect(f.calls).toHaveLength(1);
+    f.on('GET /api/v1/session', () => new Promise(() => {}));
+    await tell(f);
+    expect(f.count(path)).toBe(0);
   });
 });
 

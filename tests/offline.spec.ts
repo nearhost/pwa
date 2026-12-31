@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { fakeApi, type FakeApi } from './fake-api.js';
-import { keepPushes, watchLeaving } from './fake-push.js';
+import { keepPushes, wantPushes, watchLeaving } from './fake-push.js';
 import { canvas, notification, project } from './fixtures.js';
 import type { State } from '../src/lib/api/types.js';
 import { schemes, sizes } from './sizes.js';
@@ -149,6 +149,7 @@ test.describe('the service worker', () => {
     await page.goto('/');
     await workerReady(page);
     const [worker] = context.serviceWorkers();
+    await wantPushes(page);
 
     // No browser here has a push service or a notification to tap, so the worker is sent plain
     // events, and what it asks of the browser is stood in for.
@@ -156,6 +157,7 @@ test.describe('the service worker', () => {
       const scope = self as unknown as {
         registration: { showNotification: (title: string) => Promise<void> };
         clients: { openWindow: (url: string) => Promise<null> };
+        fetch: typeof fetch;
       };
       const shown: string[] = [];
       const opened: string[] = [];
@@ -163,6 +165,12 @@ test.describe('the service worker', () => {
       scope.clients.openWindow = async (url) => {
         opened.push(url);
         return null;
+      };
+      const told: string[] = [];
+      scope.fetch = async (input, init) => {
+        if (init?.method !== 'POST') return new Response('{"csrf":"token"}');
+        told.push(`${input as string} ${init.body as string}`);
+        return new Response(null, { status: 204 });
       };
       async function dispatch(type: string, fields: object) {
         let done: Promise<unknown> | undefined;
@@ -180,11 +188,12 @@ test.describe('the service worker', () => {
       await dispatch('notificationclick', {
         notification: { data: { id: 'n1', link: '/approve/a1' }, close: () => {} },
       });
-      return { shown, opened };
+      return { shown, opened, told };
     });
 
     expect(did.shown).toEqual(['Backup failed']);
     expect(did.opened).toEqual([new URL('/approve/a1', page.url()).href]);
+    expect(did.told).toEqual(['/api/v1/notifications/read {"ids":["n1"]}']);
     const kept = await page.evaluate(
       () =>
         new Promise((resolve, reject) => {
@@ -456,6 +465,108 @@ test.describe('the service worker', () => {
     await expect(other.locator('[data-connection]')).toHaveText('Live');
     expect(await build(other)).toBe('next');
     await expect(updateBar(other)).toHaveCount(0);
+  });
+
+  test('turning notifications on under an older worker without push has this build’s take over first', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    // The worker of the build before notifications: it knows the page's skip-waiting message, and
+    // nothing of pushes.
+    const older = { on: true };
+    await context.route('**/service-worker.js', (route) =>
+      older.on
+        ? route.fulfill({
+            contentType: 'text/javascript',
+            body: [
+              "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));",
+              "self.addEventListener('message', (e) => {",
+              "  if (e.data?.type === 'skip-waiting') self.skipWaiting();",
+              '});',
+              "self.addEventListener('fetch', () => {});",
+            ].join('\n'),
+          })
+        : route.fallback(),
+    );
+    // Headless Chromium allows no notifications and has no push service. The workers are real, and
+    // so is the push that one is sent.
+    await page.addInitScript(() => {
+      const w = window as { waitingAtSubscribe?: boolean; sawUpdated?: boolean };
+      new MutationObserver(() => {
+        if (document.querySelector('[data-update="updated"]')) w.sawUpdated = true;
+      }).observe(document, { childList: true, subtree: true, attributes: true });
+      Object.defineProperty(window, 'Notification', {
+        value: { permission: 'granted', requestPermission: () => Promise.resolve('granted') },
+      });
+      let subscription: object | null = null;
+      PushManager.prototype.getSubscription = () =>
+        Promise.resolve(subscription as PushSubscription | null);
+      PushManager.prototype.subscribe = async (options) => {
+        const registration = await navigator.serviceWorker.ready;
+        w.waitingAtSubscribe = !!registration.waiting;
+        const endpoint = 'https://push.example.com/1';
+        subscription = {
+          endpoint,
+          options,
+          toJSON: () => ({ endpoint, keys: { auth: 'YXV0aA', p256dh: 'BA' } }),
+          unsubscribe: () => Promise.resolve(true),
+        };
+        return subscription as PushSubscription;
+      };
+    });
+    const api = await fakeApi(page, { state: canvas, push: {} });
+
+    await page.goto('/manifest.webmanifest');
+    await page.evaluate(() => navigator.serviceWorker.register('/service-worker.js'));
+    await workerReady(page);
+    older.on = false;
+    await page.goto('/');
+    await checkForUpdate(page);
+    await expect(updateBar(page)).toHaveAttribute('data-update', 'ready', { timeout: 15_000 });
+    await page.evaluate(() => ((window as { same?: boolean }).same = true));
+
+    await page.getByRole('button', { name: 'Enable notifications' }).click();
+    await expect.poll(() => api.push.sent.length, { timeout: 15_000 }).toBe(1);
+    // The newest worker is the one that is active now; the browser shows nothing here, so what it
+    // is asked to show is noted.
+    const worker = context.serviceWorkers().at(-1)!;
+    await worker.evaluate(() => {
+      const scope = self as unknown as {
+        shown: string[];
+        registration: { showNotification: (title: string) => Promise<void> };
+      };
+      scope.shown = [];
+      scope.registration.showNotification = async (title) => void scope.shown.push(title);
+    });
+    const cdp = await context.newCDPSession(page);
+    const registrationId = await new Promise<string>((resolve) => {
+      cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
+        if (registrations[0]) resolve(registrations[0].registrationId);
+      });
+      void cdp.send('ServiceWorker.enable');
+    });
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin: new URL(page.url()).origin,
+      registrationId,
+      data: JSON.stringify({ id: 'n1', title: 'Backup failed' }),
+    });
+    await expect
+      .poll(() => worker.evaluate(() => (self as unknown as { shown: string[] }).shown))
+      .toEqual(['Backup failed']);
+    // It subscribed once the new worker was in charge. The page is of that build already, so it
+    // neither reloaded nor spoke of another tab.
+    await expect(updateBar(page)).toHaveCount(0);
+    expect(
+      await page.evaluate(() => {
+        const { waitingAtSubscribe, sawUpdated, same } = window as unknown as Record<
+          string,
+          unknown
+        >;
+        return { waitingAtSubscribe, sawUpdated, same };
+      }),
+    ).toEqual({ waitingAtSubscribe: false, sawUpdated: undefined, same: true });
   });
 
   test('keeps the shell and the build’s files, nothing of the core’s', async ({ page }) => {

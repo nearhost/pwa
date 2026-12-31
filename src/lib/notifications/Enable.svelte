@@ -47,13 +47,11 @@
       turning = false;
     }
     await tick();
-    if (!shown) {
-      // Unless the person has gone on to something else meanwhile.
-      if (document.activeElement === document.body) onclose?.();
-      return;
-    }
+    // Unless the person has gone on to something else meanwhile.
+    if (document.activeElement !== document.body) return;
+    if (!shown) onclose?.();
     // The button has gone, and what is said in its place is the answer to the tap.
-    if (push.state !== 'off') what?.focus();
+    else if (push.state !== 'off') what?.focus();
   }
 
   function dismiss() {

@@ -126,6 +126,17 @@ export function notificationsOffered(): boolean {
   return rememberedOffered || read(offeredKey) === '1';
 }
 
+/** Has the overview offer them again, as to the new device this is once it is paired again. */
+export function forgetNotificationsOffered() {
+  rememberedOffered = false;
+  try {
+    localStorage.removeItem(offeredKey);
+  } catch {
+    // Storage isn't there; nothing was kept.
+  }
+  dismissals.version++;
+}
+
 export function setNotificationsOffered() {
   try {
     localStorage.setItem(offeredKey, '1');

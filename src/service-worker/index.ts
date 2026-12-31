@@ -6,7 +6,8 @@
 //
 // Pushed notifications are the one thing from the core it does keep: each push is shown and then
 // kept on the device (#lib/notifications/stored.ts), so it can be read while the core can't be
-// reached. A tap on one opens its link or the app (#lib/notifications/worker.ts).
+// reached. A tap on one opens its link or the app, and tells the core that it is read
+// (#lib/notifications/worker.ts).
 //
 // Navigations go to the network first: the core always serves the app it has now. Only when the
 // network gives no answer, or none within 4 s (a VPN with no route swallows requests rather than
@@ -21,7 +22,9 @@
 // offline too. Over the old page's worker (the core's /sw.js), which has no chunks to protect, it
 // skips waiting and takes over at once, so a device that had the old page moves to the app's.
 // An open page offers the waiting worker (#lib/offline/update.ts): its Reload posts the page's
-// skip-waiting message, and the worker takes over then.
+// skip-waiting message, and the worker takes over then. So does a page that is to turn
+// notifications on, when the active worker doesn't answer that it handles pushes
+// (#lib/notifications/push-worker.ts).
 import { self } from '$app/service-worker';
 import { assets, immutable } from '$app/manifest';
 import { version } from '$app/env';
@@ -32,6 +35,7 @@ import {
   shellPath,
   staleCache,
 } from '#lib/offline/requests.js';
+import { answerPushQuestion } from '#lib/notifications/push-worker.js';
 import { onPush, onTap } from '#lib/notifications/worker.js';
 import { isSkipWaiting } from '#lib/offline/update.js';
 
@@ -70,6 +74,7 @@ self.addEventListener('activate', (event) => {
 
 // The page's Reload on its new-version bar: the open pages move to this build, and reload.
 self.addEventListener('message', (event) => {
+  if (answerPushQuestion(event, version)) return;
   if (isSkipWaiting(event.data)) void self.skipWaiting();
 });
 

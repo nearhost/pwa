@@ -10,7 +10,8 @@
   $effect(() => {
     if (!done.last) return;
     let timer = setTimeout(function over() {
-      if (region?.contains(document.activeElement)) timer = setTimeout(over, stays);
+      if (done.last?.undo && region?.contains(document.activeElement))
+        timer = setTimeout(over, stays);
       else sayDone(undefined);
     }, stays);
     return () => clearTimeout(timer);

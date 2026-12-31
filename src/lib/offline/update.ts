@@ -8,7 +8,9 @@
 // over from the old page's /sw.js at once), and the page reloads for neither, nor offers anything
 // under the old page's worker. Another tab's Reload changes it too: this page then runs the old
 // build under the new worker, whose old cache is gone, so a hidden page reloads at once, and a
-// visible one, which may hold what someone typed, says the app was updated in another tab.
+// visible one, which may hold what someone typed, says the app was updated in another tab. The page
+// that has its own build's worker take over, to turn notifications on
+// (#lib/notifications/push-worker.ts), is of that build already: it does neither.
 //
 // A long-open app checks for a release each time it becomes visible again, at most every
 // checkEvery.
@@ -24,6 +26,14 @@ export function isSkipWaiting(data: unknown): boolean {
     data !== null &&
     (data as { type?: unknown }).type === skipWaitingMessage.type
   );
+}
+
+// The workers this page had take over as they are of its own build.
+const expected = new WeakSet<object>();
+
+/** Says that this page is of worker's build and has it take over: nothing changes for the page. */
+export function expectTakeover(worker: object) {
+  expected.add(worker);
 }
 
 /** How long after a check the next one waits, at the least. */
@@ -64,6 +74,8 @@ export function offerUpdate({
 export interface ControllerChange {
   /** Whether this page asked for the new version (its Reload). */
   asked: boolean;
+  /** Whether the new worker is of this page's own build (expectTakeover). */
+  expected: boolean;
   /** Whether this page already reloaded for a change. */
   reloaded: boolean;
   /** The script of the worker that controlled this page before the change. */
@@ -76,18 +88,19 @@ export interface ControllerChange {
  * What a change of controller does: `reload`, `updated` (tell the page another tab updated the
  * app) or `none`. The page reloads once when it asked. A change it didn't ask for from the app's
  * own worker is another tab's Reload: a hidden page reloads at once, a visible one, which may hold
- * what someone typed, is told. The first install's claim and the takeover from the old page's
- * /sw.js change nothing.
+ * what someone typed, is told. An expected one, the first install's claim and the takeover from the
+ * old page's /sw.js change nothing.
  */
 export function controllerChanged({
   asked,
+  expected,
   reloaded,
   previous,
   hidden,
 }: ControllerChange): 'reload' | 'updated' | 'none' {
   if (reloaded) return 'none';
   if (asked) return 'reload';
-  if (!appWorker(previous)) return 'none';
+  if (expected || !appWorker(previous)) return 'none';
   return hidden ? 'reload' : 'updated';
 }
 
@@ -188,6 +201,7 @@ export function watchUpdates(env: UpdateEnv, offered: (offer: Offer) => void): U
     controller = container.controller?.scriptURL;
     const change = controllerChanged({
       asked,
+      expected: !!container.controller && expected.has(container.controller),
       reloaded,
       previous,
       hidden: document.visibilityState === 'hidden',

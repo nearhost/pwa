@@ -4,7 +4,11 @@
 // transaction is complete.
 import type { PushPayload } from './payload.js';
 
-export type Flags = { wanted: boolean; opens: 'safari' | 'direct' };
+export type Flags = {
+  /** Undefined when this device has none kept: never asked, signed out, or its storage was lost. */
+  wanted?: boolean;
+  opens: 'safari' | 'direct';
+};
 
 const database = 'nearhost-notifications';
 const kept = 100;
@@ -50,14 +54,22 @@ async function transaction<T>(
 const newestFirst = (a: PushPayload, b: PushPayload) =>
   Date.parse(b.created) - Date.parse(a.created);
 
-/** Keeps n, in place of one with its ID, and drops all but the newest 100. */
+/**
+ * Keeps n, in place of one with its ID, and drops all but the newest 100. Only while notifications
+ * are wanted here: a push may still come after signing out, and looking in the same transaction
+ * leaves none behind whenever that was.
+ */
 export function keep(n: PushPayload): Promise<void> {
-  return transaction(['items'], 'readwrite', (tx) => {
-    const items = tx.objectStore('items');
-    items.put(n);
-    const all: IDBRequest<PushPayload[]> = items.getAll();
-    all.onsuccess = () => {
-      for (const old of all.result.sort(newestFirst).slice(kept)) items.delete(old.id);
+  return transaction(['items', 'flags'], 'readwrite', (tx) => {
+    const wanted = tx.objectStore('flags').get('wanted');
+    wanted.onsuccess = () => {
+      if (wanted.result !== true) return;
+      const items = tx.objectStore('items');
+      items.put(n);
+      const all: IDBRequest<PushPayload[]> = items.getAll();
+      all.onsuccess = () => {
+        for (const old of all.result.sort(newestFirst).slice(kept)) items.delete(old.id);
+      };
     };
     return () => undefined;
   });
@@ -84,8 +96,9 @@ export function flags(): Promise<Flags> {
     const wanted = store.get('wanted');
     const opens = store.get('opens');
     return () => ({
-      wanted: wanted.result === true,
-      opens: opens.result === 'safari' ? 'safari' : 'direct',
+      wanted: typeof wanted.result === 'boolean' ? wanted.result : undefined,
+      // The way by Safari works on every device.
+      opens: opens.result === 'direct' ? 'direct' : 'safari',
     });
   });
 }

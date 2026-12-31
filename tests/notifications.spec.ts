@@ -4,6 +4,7 @@ import { envelope, fakeApi, type FakeApiOptions } from './fake-api.js';
 import {
   fakePush,
   keepPushes,
+  wantPushes,
   watchBadge,
   watchLeaving,
   type FakePushOptions,
@@ -86,6 +87,23 @@ test.describe('the overview’s offer', () => {
     await expect(page.getByText(blocked)).toBeVisible();
     await expect(enable(page)).toHaveCount(0);
     await expect(page.locator('[data-enable-notifications] [role="status"]')).toBeFocused();
+  });
+
+  test('leaves the focus with a person who went on before the answer', async ({ page }) => {
+    await start(page, { answer: 'denied' });
+    await page.goto('/');
+    await expect(enable(page)).toBeVisible();
+    await page.evaluate(() => {
+      const ask = Notification.requestPermission.bind(Notification);
+      Notification.requestPermission = () =>
+        new Promise((resolve) => window.addEventListener('answer', () => resolve(ask())));
+    });
+    await enable(page).click();
+    const filter = page.getByRole('searchbox');
+    await filter.focus();
+    await page.evaluate(() => void window.dispatchEvent(new Event('answer')));
+    await expect(page.getByText(blocked)).toBeVisible();
+    await expect(filter).toBeFocused();
   });
 
   test('declined after the core missed it, they don’t turn on later', async ({ page }) => {
@@ -231,10 +249,28 @@ test.describe('keeping them on', () => {
     await api.drop();
     await expect(page.locator('[data-connection="signed-out"]')).toBeVisible();
     await expect(stopped(page)).toHaveCount(0);
+    // Paired again, it is a new device, of which the core has nothing.
+    api.push.info!.endpoint = '';
     api.signedOut = false;
     await page.reload();
     await settled(page);
     await expect(stopped(page)).toHaveCount(0);
+  });
+
+  test('signed out, takes no more pushes; paired again, offers them again', async ({ page }) => {
+    const { push, api } = await turnedOn(page);
+    await push.deliver({ id: 'a' });
+    api.signedOut = true;
+    await api.drop();
+    await expect(page.locator('[data-connection="signed-out"]')).toBeVisible();
+    await expect.poll(() => push.endpoint()).toBeNull();
+    await expect.poll(() => push.delivered()).toEqual([]);
+    // The core has nothing of the device that is paired then.
+    api.push.info!.endpoint = '';
+    api.signedOut = false;
+    await page.reload();
+    await expect(enable(page)).toBeVisible();
+    expect(api.push.sent).toHaveLength(1);
   });
 });
 
@@ -1054,7 +1090,7 @@ async function openAt(
   // As turned on before.
   await page.route('**/blank', (r) => r.fulfill({ contentType: 'text/html', body: '' }));
   await page.goto('/blank');
-  await wants(page);
+  await wantPushes(page);
   await page.goto(path);
   await expect.poll(() => saidOf(api)).toEqual([true]);
   let seq = api.state.seq;
@@ -1062,27 +1098,6 @@ async function openAt(
     api.send(...all.map((n) => envelope(++seq, { kind: 'notification', notification: n })));
   return { push, api, badge, come, next: () => ++seq };
 }
-
-const wants = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        const open = indexedDB.open('nearhost-notifications', 1);
-        open.onupgradeneeded = () => {
-          open.result.createObjectStore('items', { keyPath: 'id' });
-          open.result.createObjectStore('flags');
-        };
-        open.onerror = () => reject(open.error);
-        open.onsuccess = () => {
-          const tx = open.result.transaction('flags', 'readwrite');
-          tx.objectStore('flags').put(true, 'wanted');
-          tx.oncomplete = () => {
-            open.result.close();
-            resolve();
-          };
-        };
-      }),
-  );
 
 test.describe('while the app is open', () => {
   test('says so at once and every 30 seconds, and that it is hidden', async ({ page }) => {
@@ -1343,14 +1358,22 @@ test.describe('while the app is open', () => {
   }
 
   test('leaves a request to the push while its page is scrolled away from it', async ({ page }) => {
-    const { api, come } = await openAt(page, '/approve/r1', {
+    const { api, badge, come } = await openAt(page, '/approve/r1', {
       state: { ...canvas, approvals: [pass] },
     });
     await page.addStyleTag({ content: 'main { padding-bottom: 2000px !important }' });
     await page.evaluate(() => scrollTo(0, 700));
     await expect(page.locator('#request-title')).not.toBeInViewport();
     await come(asks());
-    await settled(page);
+    await expect.poll(async () => (await badge()).at(-1)).toBe(1);
+    // The app looks for the title in the frame after it has come: scrolled back to before that, it
+    // would find it.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
     await page.evaluate(() => scrollTo(0, 0));
     await come({ ...asks(), id: 'request:again' });
     await expect.poll(() => shownOf(api)).toEqual(['request:again']);
@@ -1371,18 +1394,25 @@ test.describe('while the app is open', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const { api, come } = await openAt(page, '/');
     // A phone's keyboard takes from what is in sight, and may move it, but not from the page.
-    const sight = (offsetTop: number, height: number) =>
+    const sight = (offsetTop: number, height: number, offsetLeft = 0, width = 390) =>
       page.evaluate(
         (now) => {
           const it = Object.assign(new EventTarget(), now);
           Object.defineProperty(window, 'visualViewport', { value: it, configurable: true });
         },
-        { offsetTop, height },
+        { offsetTop, height, offsetLeft, width },
       );
     await sight(200, 440);
     await come(now('a', high));
     await expect(page.locator('[data-banner]')).toHaveCount(1);
     await expect(banner(page, 'a')).toBeHidden();
+    await expect(page.locator('[data-banner]')).toHaveCount(0);
+    expect(shownOf(api)).toEqual([]);
+    // Nor of one beside what is in sight, the page being zoomed in on.
+    await sight(0, 844, 195, 195);
+    await come(now('c', high));
+    await expect(page.locator('[data-banner]')).toHaveCount(1);
+    await expect(banner(page, 'c')).toBeHidden();
     await expect(page.locator('[data-banner]')).toHaveCount(0);
     expect(shownOf(api)).toEqual([]);
     await sight(0, 440);
@@ -1625,7 +1655,15 @@ test.describe('the settings', () => {
     await expect(page.getByText("Couldn't check notifications: The disk is full")).toBeVisible();
     await expect(page.getByRole('switch')).toHaveCount(0);
     full = false;
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    api.on('GET /api/v1/push', async () => {
+      await held;
+      return { body: api.push.info };
+    });
     await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('status').getByText('Trying again…')).toBeVisible();
+    answer();
     await expect(toggle(page, device)).toBeVisible();
     await expect(page.getByText('The disk is full')).toHaveCount(0);
   });
@@ -1923,6 +1961,57 @@ test.describe('a row’s menu', () => {
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(said(page)).toContainText("Couldn't save it: The disk is full");
     await expect(rows(page)).toContainText('Muted');
+  });
+
+  test('says nothing of a change that a browser no longer paired couldn’t make', async ({
+    page,
+  }) => {
+    const { api } = await openAt(page, '/notifications', { notifications: [notification('a', 1)] });
+    const mute = async () => {
+      await options(page, 'Title a').click();
+      await page.getByRole('menuitem', { name: 'Mute everything from mini' }).click();
+    };
+    await mute();
+    await expect(said(page)).toContainText('Muted on this device');
+    const sent = settingsSent(api).length;
+    const unpaired = { status: 409, body: { error: 'x', title: 'x', status: 409 } };
+    api.on('PUT /api/v1/push/settings', () => unpaired);
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(page.getByText('Only a paired device can be notified')).toBeVisible();
+    await expect(said(page)).toHaveText('');
+
+    api.on('PUT /api/v1/push/settings', () => ({ status: 204 }));
+    api.push.info!.settings = { off: [], muted: [] };
+    await page.reload();
+    await expect(options(page, 'Title a')).toBeVisible();
+    api.on('PUT /api/v1/push/settings', () => unpaired);
+    await mute();
+    await expect(page.getByText('Only a paired device can be notified')).toBeVisible();
+    await expect(said(page)).toHaveText('');
+    expect(sent).toBe(1);
+  });
+
+  test('what it said goes as another opens, and Undone after its time', async ({ page }) => {
+    await page.clock.install();
+    await openAt(page, '/notifications', { notifications: [notification('a', 1)] });
+    const mute = async () => {
+      await options(page, 'Title a').click();
+      await page.getByRole('menuitem').last().click();
+      await expect(said(page)).toContainText('Muted on this device');
+    };
+    await mute();
+    await options(page, 'Title a').click();
+    await expect(said(page)).toHaveText('');
+    await page.getByRole('menuitem').last().click();
+    await mute();
+    await page.getByRole('button', { name: 'Undo' }).focus();
+    await page.clock.fastForward(11_000);
+    await expect(said(page)).toContainText('Muted on this device');
+    await page.keyboard.press('Enter');
+    await expect(said(page)).toHaveText('Undone.');
+    await expect(said(page)).toBeFocused();
+    await page.clock.fastForward(11_000);
+    await expect(said(page)).toHaveText('');
   });
 
   test('works by keyboard, and gives the focus back', async ({ page }) => {
