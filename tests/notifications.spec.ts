@@ -1300,7 +1300,15 @@ test.describe('while the app is open', () => {
     await settled(page);
     await expect(banner(page)).toHaveCount(1);
     expect(shownOf(api)).toEqual(['a']);
-    await page.evaluate(() => scrollTo(0, 400));
+    // The app measures again on the scroll event, which comes after scrollTo has returned: one that
+    // comes before it has no place, and is left to the push.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          addEventListener('scroll', () => resolve(), { once: true });
+          scrollTo(0, 400);
+        }),
+    );
     await come(now('d', high));
     await expect(banner(page)).toHaveCount(2);
   });
