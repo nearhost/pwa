@@ -100,6 +100,11 @@ export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<
         JSON.parse(get('delivered') ?? '[]') as { id: string; approval?: string }[];
       const registration = {
         pushManager,
+        // It handles pushes, and says so.
+        active: {
+          state: 'activated',
+          postMessage: (_: unknown, [port]: MessagePort[]) => port.postMessage({ build: '1' }),
+        },
         getNotifications: () =>
           Promise.resolve(
             delivered().map((data) => ({

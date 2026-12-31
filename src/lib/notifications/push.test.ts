@@ -7,6 +7,7 @@ import type { PushInfo, PushSettings } from '#lib/api/types.js';
 import { notificationsOffered } from '#lib/settings.js';
 import { signOut, startState } from '#lib/state.svelte.js';
 import { parsePush } from './payload.js';
+import { pushWorker } from './push-worker.js';
 import * as store from './stored.js';
 import { allStored, flags, keep, setFlags } from './stored.js';
 import {
@@ -59,15 +60,23 @@ const browser = {
   requestPermission: vi.fn<() => Promise<NotificationPermission>>(),
   subscribe: vi.fn<(o: PushSubscriptionOptionsInit) => Promise<Subscription>>(),
 };
+// The worker in charge, which handles pushes and says so.
+const worker = {
+  state: 'activated',
+  addEventListener: () => {},
+  postMessage: (_: unknown, [port]: MessagePort[]) => port.postMessage({ build: '1' }),
+};
 const sent = { endpoint: 'https://push.example.com/new', auth: 'au', p256dh: 'dh' };
 
 vi.mock('./stored.js', { spy: true });
+vi.mock('./push-worker.js', { spy: true });
 
 let core: ReturnType<typeof fakeFetch>;
 let stop: () => void;
 
 function device(nav: Record<string, unknown> = {}, has = true) {
   const registration = {
+    active: worker,
     pushManager: {
       getSubscription: () => Promise.resolve(browser.subscription ?? null),
       subscribe: browser.subscribe,
@@ -410,6 +419,47 @@ describe('turnOn', () => {
   });
 });
 
+describe('without a worker that handles pushes', () => {
+  const none = () => vi.mocked(pushWorker).mockRejectedValueOnce(new Error('Close the app.'));
+
+  it('turning on asks for the permission, subscribes to nothing, and is finished next time', async () => {
+    await confirmPush();
+    none();
+    const turning = turnOn();
+    expect(browser.requestPermission).toHaveBeenCalledOnce();
+    await turning;
+    expect(browser.subscribe).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+    expect(push).toEqual({
+      state: 'off',
+      error: "Couldn't turn on notifications: Close the app.",
+    });
+    await confirmPush();
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([sent]);
+  });
+
+  it('says so at a launch, and keeps what the browser and the core have', async () => {
+    const had = new Subscription('https://push.example.com/had');
+    await wasOn(had);
+    core.on('GET /api/v1/push', () => json(info({ endpoint: had.endpoint })));
+    none();
+    await confirmPush();
+    expect(push).toEqual({
+      state: 'off',
+      error: "Couldn't check notifications: Close the app.",
+    });
+    expect(had.unsubscribe).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+    await confirmPush();
+    expect(push).toEqual({ state: 'on', error: '' });
+    // Once on, one that is slow to answer changes nothing but what is said.
+    none();
+    await confirmPush();
+    expect(push.state).toBe('on');
+  });
+});
+
 describe('declinePush', () => {
   it('sends nothing when they were never wanted', async () => {
     await confirmPush();
@@ -545,7 +595,7 @@ describe('what only failed for now', () => {
         get ready() {
           return step === 'ready'
             ? failing()
-            : Promise.resolve({ pushManager: { getSubscription: failing } });
+            : Promise.resolve({ active: worker, pushManager: { getSubscription: failing } });
         },
       },
     });
@@ -637,7 +687,10 @@ describe('signing out', () => {
     const getSubscription = vi.fn(() => new Promise<null>((r) => (found = r)));
     device({
       serviceWorker: {
-        ready: Promise.resolve({ pushManager: { getSubscription, subscribe: browser.subscribe } }),
+        ready: Promise.resolve({
+          active: worker,
+          pushManager: { getSubscription, subscribe: browser.subscribe },
+        }),
       },
     });
     const confirming = confirmPush();

@@ -4,6 +4,7 @@ import {
   checkEvery,
   isSkipWaiting,
   controllerChanged,
+  expectTakeover,
   offerUpdate,
   skipWaitingMessage,
   watchUpdates,
@@ -44,7 +45,7 @@ describe('offerUpdate', () => {
 });
 
 describe('controllerChanged', () => {
-  const base = { asked: false, reloaded: false, previous: app, hidden: false };
+  const base = { asked: false, expected: false, reloaded: false, previous: app, hidden: false };
 
   it('reloads once this page asked, and only once', () => {
     expect(controllerChanged({ ...base, asked: true })).toBe('reload');
@@ -62,6 +63,12 @@ describe('controllerChanged', () => {
     expect(controllerChanged({ ...base, hidden: true })).toBe('reload');
     expect(controllerChanged({ ...base, hidden: true, reloaded: true })).toBe('none');
     expect(controllerChanged(base)).toBe('updated');
+  });
+
+  it('nothing for one this page had take over as it is of its build, unless it asked too', () => {
+    expect(controllerChanged({ ...base, expected: true })).toBe('none');
+    expect(controllerChanged({ ...base, expected: true, hidden: true })).toBe('none');
+    expect(controllerChanged({ ...base, expected: true, asked: true })).toBe('reload');
   });
 });
 
@@ -261,6 +268,21 @@ describe('watchUpdates', () => {
     t.registration.waiting = null;
     t.container.control(worker);
     expect(t.reloads()).toBe(1);
+  });
+
+  it('this page had its own build take over: no reload, and nothing offered', async () => {
+    const t = setup();
+    await settle();
+    const worker = t.registration.install();
+    expect(t.offers.at(-1)).toBe('ready');
+    expectTakeover(worker);
+    t.registration.waiting = null;
+    t.container.control(worker);
+    expect(t.reloads()).toBe(0);
+    expect(t.offers.at(-1)).toBe('none');
+    // The next one is another tab's again.
+    t.container.control(t.registration.install());
+    expect(t.offers.at(-1)).toBe('updated');
   });
 
   it('the takeover from the old page’s worker offers nothing and reloads nothing', async () => {

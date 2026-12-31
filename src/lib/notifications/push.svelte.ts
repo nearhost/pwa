@@ -3,10 +3,12 @@
 // so the core can't see that. The app therefore checks its own and sends it again each time its
 // stream opens: at launch, when the connection comes back and when the app is shown again
 // (confirmPush, from the root layout).
+import { version } from '$app/env';
 import { ApiError } from '#lib/api/client.js';
 import type { PushInfo, PushSettings } from '#lib/api/types.js';
 import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
 import { apiClient, appState } from '#lib/state.svelte.js';
+import { pushWorker } from './push-worker.js';
 import { flags, forget, setFlags, type Flags } from './stored.js';
 
 /**
@@ -151,7 +153,11 @@ async function confirm(current: () => boolean): Promise<void> {
     subscription = await subscribe(read.publicKey, current);
   } catch (error) {
     // Anything else failed only for now: the state stays, and the next confirmation tries again.
-    if (!(error instanceof SubscribeRefused)) throw error;
+    if (!(error instanceof SubscribeRefused)) {
+      // At launch there is no state to stay, and what the person can do must be seen.
+      if (error instanceof NoWorker && current() && push.state === 'loading') become('off');
+      throw error;
+    }
     if (current()) become('stopped');
     return;
   }
@@ -197,12 +203,18 @@ export async function turnOn(): Promise<void> {
       }
       // What the core says now: a confirmation may have read it again since the tap.
       if (permission !== 'granted' || !info?.available) return;
-      const subscription = await subscribe(info.publicKey, current);
+      let subscription: PushSubscription;
+      try {
+        subscription = await subscribe(info.publicKey, current);
+      } catch (error) {
+        // They have been allowed: the next confirmation finishes it, as once the app is reopened.
+        if (error instanceof NoWorker && current()) await want(current);
+        throw error;
+      }
       if (!current()) return;
       // Before the core is told: if it can't be, the next confirmation tells it.
-      await storage(setFlags({ wanted: true, opens: opens() }));
+      await want(current);
       if (!current()) return;
-      wanted = true;
       try {
         await tell(subscription);
       } catch (error) {
@@ -213,6 +225,12 @@ export async function turnOn(): Promise<void> {
     },
     since,
   );
+}
+
+/** Keeps that the person wants them on this device. */
+async function want(current: () => boolean): Promise<void> {
+  await storage(setFlags({ wanted: true, opens: opens() }));
+  if (current()) wanted = true;
 }
 
 const failedOff = "Couldn't turn off notifications";
@@ -493,13 +511,16 @@ function tell(subscription: PushSubscription): Promise<unknown> {
   );
 }
 
-async function pushManager(): Promise<PushManager> {
+function registered(): Promise<ServiceWorkerRegistration> {
   const { serviceWorker } = navigator;
   // Never settles where the worker couldn't be installed.
-  return (await limited(serviceWorker.ready, "the app isn't fully installed yet")).pushManager;
+  return limited(serviceWorker.ready, "the app isn't fully installed yet");
 }
 
 const noAnswer = "the browser didn't answer";
+
+/** No worker that would show a push is in charge, nor could one be had now. */
+class NoWorker extends Error {}
 
 /** The browser itself refused to subscribe, so this device can't take pushes. */
 class SubscribeRefused extends Error {
@@ -509,12 +530,18 @@ class SubscribeRefused extends Error {
 }
 
 /**
- * The subscription made with publicKey: the one there is, or a new one. Once signed out it makes
+ * The subscription made with publicKey: the one there is, or a new one, once the worker in charge
+ * handles pushes. It is the registration's, so it holds whichever worker comes after. Once signed out it makes
  * none, and a new one that comes too late is ended.
  */
 async function subscribe(publicKey: string, current: () => boolean): Promise<PushSubscription> {
   const key = bytes(publicKey);
-  const manager = await pushManager();
+  const registration = await registered();
+  await pushWorker(registration, version).catch((error: unknown) => {
+    throw new NoWorker(error instanceof Error ? error.message : String(error), { cause: error });
+  });
+  if (!current()) throw new Error('signed out');
+  const manager = registration.pushManager;
   const had = await limited(manager.getSubscription(), noAnswer);
   if (had && madeWith(had, key)) return had;
   if (had) await limited(had.unsubscribe(), noAnswer);
@@ -538,7 +565,7 @@ function drop(subscription: PushSubscription) {
 }
 
 async function unsubscribe(): Promise<void> {
-  const had = await limited((await pushManager()).getSubscription(), noAnswer);
+  const had = await limited((await registered()).pushManager.getSubscription(), noAnswer);
   if (had) await limited(had.unsubscribe(), noAnswer);
 }
 
