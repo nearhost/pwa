@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parsePush } from './payload.js';
 import { allStored, flags, forget, keep, setFlags, stored } from './stored.js';
 
-beforeEach(() => {
+beforeEach(async () => {
   globalThis.indexedDB = new IDBFactory();
+  await setFlags({ wanted: true });
 });
 
 const note = (id: string, created = '2026-12-31T09:00:00Z', title = id) =>
@@ -46,6 +47,18 @@ describe('kept notifications', () => {
     expect(ids).toEqual(Array.from({ length: 100 }, (_, i) => `n${109 - i}`));
   });
 
+  it.each(['turned off', 'signed out'])('keeps none that comes once %s', async (how) => {
+    await keep(note('a'));
+    await (how === 'signed out' ? forget() : setFlags({ wanted: false }));
+    await keep(note('late'));
+    expect((await allStored()).map((n) => n.id)).toEqual(how === 'signed out' ? [] : ['a']);
+  });
+
+  it('keeps none that comes as it is signed out', async () => {
+    await Promise.all([keep(note('a')), forget(), keep(note('b'))]);
+    expect(await allStored()).toEqual([]);
+  });
+
   it('keeps one record for an ID', async () => {
     await keep(note('a', minute(0), 'first'));
     await keep(note('a', minute(1), 'second'));
@@ -54,16 +67,17 @@ describe('kept notifications', () => {
 });
 
 describe('flags', () => {
-  it('starts as not wanted, opening directly', async () => {
-    expect(await flags()).toEqual({ wanted: false, opens: 'direct' });
+  it('starts without a choice, opening as works everywhere', async () => {
+    await forget();
+    expect(await flags()).toEqual({ wanted: undefined, opens: 'safari' });
   });
 
   it('sets the ones given and keeps the rest', async () => {
-    await setFlags({ opens: 'safari' });
+    await setFlags({ opens: 'direct' });
     await setFlags({ wanted: true });
-    expect(await flags()).toEqual({ wanted: true, opens: 'safari' });
+    expect(await flags()).toEqual({ wanted: true, opens: 'direct' });
     await setFlags({ wanted: false });
-    expect(await flags()).toEqual({ wanted: false, opens: 'safari' });
+    expect(await flags()).toEqual({ wanted: false, opens: 'direct' });
   });
 });
 
@@ -73,7 +87,7 @@ describe('forget', () => {
     await setFlags({ wanted: true, opens: 'safari' });
     await forget();
     expect(await allStored()).toEqual([]);
-    expect(await flags()).toEqual({ wanted: false, opens: 'direct' });
+    expect(await flags()).toEqual({ wanted: undefined, opens: 'safari' });
   });
 });
 

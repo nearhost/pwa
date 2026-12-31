@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { fakeApi, type FakeApi } from './fake-api.js';
-import { keepPushes, watchLeaving } from './fake-push.js';
+import { keepPushes, wantPushes, watchLeaving } from './fake-push.js';
 import { canvas, notification, project } from './fixtures.js';
 import type { State } from '../src/lib/api/types.js';
 import { schemes, sizes } from './sizes.js';
@@ -149,6 +149,7 @@ test.describe('the service worker', () => {
     await page.goto('/');
     await workerReady(page);
     const [worker] = context.serviceWorkers();
+    await wantPushes(page);
 
     // No browser here has a push service or a notification to tap, so the worker is sent plain
     // events, and what it asks of the browser is stood in for.

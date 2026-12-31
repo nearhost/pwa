@@ -231,10 +231,28 @@ test.describe('keeping them on', () => {
     await api.drop();
     await expect(page.locator('[data-connection="signed-out"]')).toBeVisible();
     await expect(stopped(page)).toHaveCount(0);
+    // Paired again, it is a new device, of which the core has nothing.
+    api.push.info!.endpoint = '';
     api.signedOut = false;
     await page.reload();
     await settled(page);
     await expect(stopped(page)).toHaveCount(0);
+  });
+
+  test('signed out, takes no more pushes; paired again, offers them again', async ({ page }) => {
+    const { push, api } = await turnedOn(page);
+    await push.deliver({ id: 'a' });
+    api.signedOut = true;
+    await api.drop();
+    await expect(page.locator('[data-connection="signed-out"]')).toBeVisible();
+    await expect.poll(() => push.endpoint()).toBeNull();
+    await expect.poll(() => push.delivered()).toEqual([]);
+    // The core has nothing of the device that is paired then.
+    api.push.info!.endpoint = '';
+    api.signedOut = false;
+    await page.reload();
+    await expect(enable(page)).toBeVisible();
+    expect(api.push.sent).toHaveLength(1);
   });
 });
 

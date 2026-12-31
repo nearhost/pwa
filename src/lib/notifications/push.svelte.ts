@@ -6,10 +6,16 @@
 import { version } from '$app/env';
 import { ApiError } from '#lib/api/client.js';
 import type { PushInfo, PushSettings } from '#lib/api/types.js';
-import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
+import {
+  forgetNotificationsOffered,
+  notificationsOffered,
+  setNotificationsOffered,
+} from '#lib/settings.js';
 import { apiClient, appState } from '#lib/state.svelte.js';
+import { closeDelivered } from './delivered.js';
 import { pushWorker } from './push-worker.js';
 import { flags, forget, setFlags, type Flags } from './stored.js';
+import { within } from './within.js';
 
 /**
  * - `loading`: the core hasn't said yet what this device needs.
@@ -39,6 +45,8 @@ export const blocked = "Notifications are blocked for Nearhost in this device's 
 
 // How long one step may take. What never answers must not hold up the runs behind it.
 const stepLimit = 30_000;
+// How long signing out tries to end the browser's subscription.
+const endLimit = 5000;
 
 // What the core said last. Held so that a tap has the key already: the permission must be asked
 // for in the tap itself.
@@ -137,7 +145,12 @@ async function confirm(current: () => boolean): Promise<void> {
 
   const kept = await storage(flags());
   if (!current()) return;
-  wanted = kept.wanted;
+  // None kept, though the core pushes to this very device: its storage was lost, not turned off.
+  // A device that is paired again is a new one, which the core has no endpoint for.
+  if (kept.wanted === undefined && read.endpoint) {
+    await want(current);
+    if (!current()) return;
+  } else wanted = kept.wanted === true;
   if (!wanted) {
     // The core missed that they were turned off, and would go on pushing.
     const missed = read.endpoint ? await endOnCore(current) : undefined;
@@ -150,7 +163,7 @@ async function confirm(current: () => boolean): Promise<void> {
 
   let subscription: PushSubscription;
   try {
-    subscription = await subscribe(read.publicKey, current);
+    subscription = await subscribe(read, current);
   } catch (error) {
     // Anything else failed only for now: the state stays, and the next confirmation tries again.
     if (!(error instanceof SubscribeRefused)) {
@@ -171,7 +184,9 @@ async function confirm(current: () => boolean): Promise<void> {
     become(read.endpoint === subscription.endpoint ? 'on' : 'off');
     throw error;
   }
-  if (current()) turnedOn();
+  if (!current()) return;
+  haveEndpoint(subscription.endpoint);
+  turnedOn();
 }
 
 /**
@@ -205,7 +220,7 @@ export async function turnOn(): Promise<void> {
       if (permission !== 'granted' || !info?.available) return;
       let subscription: PushSubscription;
       try {
-        subscription = await subscribe(info.publicKey, current);
+        subscription = await subscribe(info, current);
       } catch (error) {
         // They have been allowed: the next confirmation finishes it, as once the app is reopened.
         if (error instanceof NoWorker && current()) await want(current);
@@ -221,7 +236,9 @@ export async function turnOn(): Promise<void> {
         if (!current() || refused(error)) return;
         throw error;
       }
-      if (current()) turnedOn();
+      if (!current()) return;
+      haveEndpoint(subscription.endpoint);
+      turnedOn();
     },
     since,
   );
@@ -281,6 +298,7 @@ async function endOnCore(
 ): Promise<{ error: unknown } | 'refused' | undefined> {
   try {
     await answered(apiClient().send('DELETE', '/v1/push/subscription'));
+    if (current()) haveEndpoint('');
   } catch (error) {
     return current() && refused(error) ? 'refused' : { error };
   }
@@ -432,8 +450,8 @@ async function lastError(): Promise<string> {
 }
 
 /**
- * Deletes everything about notifications on this device, as it is signed out. Never rejects, and
- * a run under way writes nothing after it.
+ * Deletes everything about notifications on this device, and ends its subscription, as it is signed
+ * out. Never rejects, and a run under way writes nothing after it. Signing out doesn't wait for it.
  */
 export async function forgetPush(): Promise<void> {
   signedIn++;
@@ -443,16 +461,26 @@ export async function forgetPush(): Promise<void> {
   unsure = false;
   wanted = false;
   become('loading');
-  try {
-    await forget();
-  } catch {
+  forgetNotificationsOffered();
+  // At once, as the app may be closed any moment. What still comes is shown but not kept (keep).
+  const emptied = forget().catch(() => {
     // Storage isn't there, so neither is anything kept.
-  }
+  });
+  // A push service may hold pushes for the subscription still; and left alive, each alert would
+  // come twice once this browser is paired again.
+  await within(unsubscribe(), endLimit, undefined);
+  await closeDelivered(() => true);
+  await emptied;
 }
 
 function become(state: PushState) {
   push.state = state;
   push.error = '';
+}
+
+/** What the core has now, as a write has told. */
+function haveEndpoint(endpoint: string) {
+  if (info) info = { ...info, endpoint };
 }
 
 /** They are on, so the overview's offer of them has been taken, whichever run got this far. */
@@ -533,8 +561,14 @@ class SubscribeRefused extends Error {
  * The subscription made with publicKey: the one there is, or a new one, once the worker in charge
  * handles pushes. It is the registration's, so it holds whichever worker comes after. Once signed out it makes
  * none, and a new one that comes too late is ended.
+ *
+ * With no endpoint on the core the one there is isn't used: the core drops one that its push
+ * service has ended, which the browser may not know, and that would be sent back for nothing.
  */
-async function subscribe(publicKey: string, current: () => boolean): Promise<PushSubscription> {
+async function subscribe(
+  { publicKey, endpoint }: Pick<PushInfo, 'publicKey' | 'endpoint'>,
+  current: () => boolean,
+): Promise<PushSubscription> {
   const key = bytes(publicKey);
   const registration = await registered();
   await pushWorker(registration, version).catch((error: unknown) => {
@@ -543,8 +577,13 @@ async function subscribe(publicKey: string, current: () => boolean): Promise<Pus
   if (!current()) throw new Error('signed out');
   const manager = registration.pushManager;
   const had = await limited(manager.getSubscription(), noAnswer);
-  if (had && madeWith(had, key)) return had;
-  if (had) await limited(had.unsubscribe(), noAnswer);
+  if (had) {
+    const isGood = madeWith(had, key);
+    if (isGood && endpoint) return had;
+    const ended = limited(had.unsubscribe(), noAnswer);
+    // With the same key the browser gives the one that it wouldn't end, as good as before.
+    await (isGood ? ended.catch(() => {}) : ended);
+  }
   if (!current()) throw new Error('signed out');
   const making = manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).then(
     (subscription) => {

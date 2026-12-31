@@ -139,10 +139,24 @@ export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<
   };
 }
 
-/** A page of the app's origin with these pushes kept on the device, as its service worker keeps them. */
+/** Keeps these pushes on the device, as its service worker keeps them. */
 export async function keepPushes(page: Page, pushes: object[]) {
+  await put(
+    page,
+    'items',
+    pushes.map((n) => [n]),
+  );
+}
+
+/** Notes on the device that notifications are wanted there, as turning them on does. */
+export async function wantPushes(page: Page) {
+  await put(page, 'flags', [[true, 'wanted']]);
+}
+
+/** Puts each value, with its key if it has one apart, in the store the app keeps on the device. */
+async function put(page: Page, store: 'items' | 'flags', entries: [unknown, string?][]) {
   await page.evaluate(
-    (all) =>
+    ([name, all]) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open('nearhost-notifications', 1);
         open.onupgradeneeded = () => {
@@ -151,15 +165,15 @@ export async function keepPushes(page: Page, pushes: object[]) {
         };
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
-          const tx = open.result.transaction('items', 'readwrite');
-          for (const n of all) tx.objectStore('items').put(n);
+          const tx = open.result.transaction(name, 'readwrite');
+          for (const [value, key] of all) tx.objectStore(name).put(value, key);
           tx.oncomplete = () => {
             open.result.close();
             resolve();
           };
         };
       }),
-    pushes,
+    [store, entries] as const,
   );
 }
 

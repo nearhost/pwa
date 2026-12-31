@@ -118,6 +118,7 @@ beforeEach(async () => {
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => kept.get(k) ?? null,
     setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
   });
   browser.permission = 'default';
   browser.subscription = undefined;
@@ -234,6 +235,7 @@ describe('confirmPush for a device that wants them', () => {
   it('sends the subscription it has, which confirms it', async () => {
     const had = new Subscription('https://push.example.com/had');
     await wasOn(had);
+    core.on('GET /api/v1/push', () => json(info({ endpoint: had.endpoint })));
     await confirmPush();
     expect(push).toEqual({ state: 'on', error: '' });
     expect(browser.subscribe).not.toHaveBeenCalled();
@@ -249,6 +251,26 @@ describe('confirmPush for a device that wants them', () => {
     expect(options.userVisibleOnly).toBe(true);
     expect([...(options.applicationServerKey as Uint8Array)]).toEqual([...key]);
     expect(bodies()).toEqual([sent]);
+  });
+
+  it('makes another when the core has none: this one may have been ended', async () => {
+    const had = new Subscription('https://push.example.com/had');
+    await wasOn(had);
+    await confirmPush();
+    expect(had.unsubscribe).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual([sent]);
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('sends the one it has when the browser won’t end it', async () => {
+    const had = new Subscription('https://push.example.com/had');
+    had.unsubscribe.mockRejectedValue(new DOMException('no', 'AbortError'));
+    await wasOn(had);
+    // As a browser does while there is one with this key.
+    browser.subscribe.mockResolvedValue(had);
+    await confirmPush();
+    expect(bodies()).toEqual([{ ...sent, endpoint: had.endpoint }]);
+    expect(push).toEqual({ state: 'on', error: '' });
   });
 
   it('is stopped when the browser refuses to subscribe, and tries again next time', async () => {
@@ -276,6 +298,7 @@ describe('confirmPush for a device that wants them', () => {
   it('keeps a subscription whose key the browser does not tell', async () => {
     const had = new Subscription('https://push.example.com/had', null);
     await wasOn(had);
+    core.on('GET /api/v1/push', () => json(info({ endpoint: had.endpoint })));
     await confirmPush();
     expect(had.unsubscribe).not.toHaveBeenCalled();
     expect(push.state).toBe('on');
@@ -307,6 +330,37 @@ describe('confirmPush for a device that wants them', () => {
   });
 });
 
+describe('confirmPush for a device whose storage was lost', () => {
+  const still = (endpoint = 'https://push.example.com/had') =>
+    core.on('GET /api/v1/push', () => json(info({ endpoint })));
+
+  it('goes by the core, which still pushes here: wanted, and renewed', async () => {
+    browser.permission = 'granted';
+    still();
+    await confirmPush();
+    expect(writes()).toEqual(['PUT /api/v1/push/subscription']);
+    expect(bodies()).toEqual([sent]);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(pushWanted()).toBe(true);
+    expect(await flags()).toEqual({ wanted: true, opens: 'direct' });
+  });
+
+  it('is stopped when the permission is lost too', async () => {
+    still();
+    await confirmPush();
+    expect(push.state).toBe('stopped');
+    expect(writes()).toEqual([]);
+  });
+
+  it('is off as a new device, which the core has no endpoint for', async () => {
+    browser.permission = 'granted';
+    await confirmPush();
+    expect(push.state).toBe('off');
+    expect((await flags()).wanted).toBeUndefined();
+    expect(writes()).toEqual([]);
+  });
+});
+
 describe('turnOn', () => {
   it('asks for permission before anything else, then subscribes and tells the core', async () => {
     await confirmPush();
@@ -318,6 +372,15 @@ describe('turnOn', () => {
     expect(bodies()).toEqual([sent]);
     expect(await flags()).toEqual({ wanted: true, opens: 'direct' });
     expect(notificationsOffered()).toBe(true);
+  });
+
+  it('makes another subscription when the core has none', async () => {
+    const had = new Subscription('https://push.example.com/had');
+    browser.subscription = had;
+    await confirmPush();
+    await turnOn();
+    expect(had.unsubscribe).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual([sent]);
   });
 
   it('asks for nothing before the core has given its key', async () => {
@@ -342,7 +405,7 @@ describe('turnOn', () => {
     await confirmPush();
     await turnOn();
     expect(push.state).toBe('denied');
-    expect((await flags()).wanted).toBe(false);
+    expect((await flags()).wanted).toBeUndefined();
   });
 
   it('stays off when the prompt is dismissed', async () => {
@@ -370,7 +433,7 @@ describe('turnOn', () => {
     await turnOn();
     expect(push.state).toBe('off');
     expect(push.error).toContain('No push service');
-    expect((await flags()).wanted).toBe(false);
+    expect((await flags()).wanted).toBeUndefined();
   });
 
   it('says why when the core cannot be told, and finishes next time live', async () => {
@@ -644,7 +707,7 @@ describe('one at a time', () => {
 describe('signing out', () => {
   const nothingKept = async () => {
     expect(await allStored()).toEqual([]);
-    expect(await flags()).toEqual({ wanted: false, opens: 'direct' });
+    expect(await flags()).toEqual({ wanted: undefined, opens: 'safari' });
   };
 
   it('forgets everything', async () => {
@@ -654,6 +717,51 @@ describe('signing out', () => {
     signOut();
     expect(push).toEqual({ state: 'loading', error: '' });
     await vi.waitFor(nothingKept);
+  });
+
+  /** Notifications the device shows, and what of this browser is asked in which order. */
+  function delivered() {
+    const close = vi.fn();
+    const all = [{ data: { id: 'a' }, close }, { close }];
+    Object.assign(navigator.serviceWorker, {
+      getRegistration: () => Promise.resolve({ getNotifications: () => Promise.resolve(all) }),
+    });
+    return close;
+  }
+
+  it('ends the browser’s subscription, closes what was delivered and offers them again', async () => {
+    const close = delivered();
+    await confirmPush();
+    await turnOn();
+    const had = browser.subscription!;
+    expect(notificationsOffered()).toBe(true);
+    await forgetPush();
+    expect(had.unsubscribe).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(notificationsOffered()).toBe(false);
+    expect(writes()).toEqual(['PUT /api/v1/push/subscription']);
+    // Paired again, it is a new device to the core, which has nothing of it.
+    core.on('GET /api/v1/push', () => json(info()));
+    await confirmPush();
+    expect(push).toEqual({ state: 'off', error: '' });
+    expect(writes()).toEqual(['PUT /api/v1/push/subscription']);
+  });
+
+  it('keeps nothing of a push that comes while the browser doesn’t end it', async () => {
+    const close = delivered();
+    await wasOn(new Subscription('https://push.example.com/had'));
+    await keep(parsePush(JSON.stringify({ id: 'a', title: 'a' })));
+    browser.subscription!.unsubscribe.mockReturnValue(new Promise(() => {}));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // It never waits: the connection says so, and the store is emptied, before the browser answers.
+    signOut();
+    expect(push).toEqual({ state: 'loading', error: '' });
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    await nothingKept();
+    await keep(parsePush(JSON.stringify({ id: 'late', title: 'late' })));
+    await nothingKept();
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
   });
 
   it('forgets everything on a 401', async () => {
@@ -683,8 +791,8 @@ describe('signing out', () => {
 
   it('subscribes to nothing after it', async () => {
     await wasOn();
-    let found!: (s: null) => void;
-    const getSubscription = vi.fn(() => new Promise<null>((r) => (found = r)));
+    const found: ((s: null) => void)[] = [];
+    const getSubscription = vi.fn(() => new Promise<null>((r) => void found.push(r)));
     device({
       serviceWorker: {
         ready: Promise.resolve({
@@ -696,7 +804,7 @@ describe('signing out', () => {
     const confirming = confirmPush();
     await vi.waitFor(() => expect(getSubscription).toHaveBeenCalled());
     signOut();
-    found(null);
+    found.forEach((answer) => answer(null));
     await confirming;
     expect(browser.subscribe).not.toHaveBeenCalled();
   });
@@ -722,6 +830,8 @@ describe('signing out', () => {
 
 describe('confirmPush for a device that does not want them', () => {
   const left = () => json(info({ endpoint: 'https://push.example.com/left' }));
+
+  beforeEach(() => setFlags({ wanted: false }));
 
   it('tells the core again that they are off, if it still has a subscription', async () => {
     core.on('GET /api/v1/push', left);
