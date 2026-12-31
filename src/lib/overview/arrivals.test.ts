@@ -5,7 +5,7 @@ import type { OpenedEntry } from './opened.js';
 const entry = (key: string, opened: string, path = 'a.md'): OpenedEntry => ({
   key,
   kind: 'document',
-  href: `/documents/${key}/${path}`,
+  href: `/files/d/${key}/${path}`,
   path,
   title: path,
   inSentence: path,

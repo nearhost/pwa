@@ -57,7 +57,7 @@
 
 <div class="reader">
   <div class="bar">
-    <a class="back" href={resolve('/documents')} aria-label="Back to documents">
+    <a class="back" href={resolve('/files')} aria-label="Back to files">
       <Icon name="back" size={22} stroke={2} />
     </a>
     <div class="title">
@@ -107,7 +107,7 @@
     <div class="panel">
       <span class="icon"><Icon name="document" size={44} /></span>
       <p>This document isn’t served any more.</p>
-      <a class="text-link" href={resolve('/documents')}>Go to documents</a>
+      <a class="text-link" href={resolve('/files')}>Go to files</a>
     </div>
   {:else}
     <DocumentFrame {src} title={`${title}, the document`} />

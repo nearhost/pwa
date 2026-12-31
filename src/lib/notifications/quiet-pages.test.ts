@@ -23,8 +23,8 @@ describe('the pages without banners', () => {
     ];
     const others = [
       '/',
-      '/documents',
-      '/documents/[...path]',
+      '/files',
+      '/files/d/[...path]',
       '/machine',
       '/notifications',
       '/projects/[name]',

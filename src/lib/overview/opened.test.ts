@@ -61,7 +61,7 @@ describe('openedEntries', () => {
     expect(entries[1]).toEqual({
       key: 'A',
       kind: 'document',
-      href: '/documents/A/docs/new.md',
+      href: '/files/d/A/docs/new.md',
       path: 'docs/new.md',
       title: 'new.md',
       inSentence: 'new.md',
@@ -117,7 +117,7 @@ describe('openedEntries', () => {
     });
     const e = openedEntries(s, 'leto', none)[0]!;
     expect(e.kind).toBe('document');
-    expect(e.href).toBe('/documents/A/docs/a.md');
+    expect(e.href).toBe('/files/d/A/docs/a.md');
   });
 });
 

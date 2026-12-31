@@ -28,19 +28,19 @@ for (const size of sizes) {
         page,
       }) => {
         const api = await withDocuments(page);
-        await page.goto('/documents');
+        await page.goto('/files');
         const main = page.locator('main');
-        await expect(main.getByRole('heading', { level: 1 })).toHaveText('Documents');
+        await expect(main.getByRole('heading', { level: 1 })).toHaveText('Files');
         // Newest folder first, as the core lists them.
         await expect(main.getByRole('heading', { level: 2 })).toHaveText(['api', 'storefront']);
         await expect(main.getByText('build-box · Codex')).toBeVisible();
         await expect(main.getByText('leto · Claude Code')).toBeVisible();
         const links = main.getByRole('link', { name: /\.(md|html)/ });
         await expect(links).toHaveCount(3);
-        await expect(links.nth(0)).toHaveAttribute('href', '/documents/T2/docs/rate-limits.html');
+        await expect(links.nth(0)).toHaveAttribute('href', '/files/d/T2/docs/rate-limits.html');
 
         await main.getByRole('link', { name: /checkout\.md/ }).click();
-        await expect(page).toHaveURL(/\/documents\/T1\/docs\/plans\/checkout\.md$/);
+        await expect(page).toHaveURL(/\/files\/d\/T1\/docs\/plans\/checkout\.md$/);
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('checkout.md');
         await expect(
           main.getByText('leto · /Users/ecs/Code/storefront/docs/plans/checkout.md'),
@@ -71,13 +71,13 @@ for (const size of sizes) {
         expect(box.height).toBeGreaterThan(size.viewport.height * 0.6);
         await expect(page.locator('[data-followed-link]')).toHaveCount(0);
 
-        await main.getByRole('link', { name: 'Back to documents' }).click();
-        await expect(page).toHaveURL(/\/documents$/);
+        await main.getByRole('link', { name: 'Back to files' }).click();
+        await expect(page).toHaveURL(/\/files$/);
       });
 
       test('the theme switch changes the frame and is kept on this device', async ({ page }) => {
         await withDocuments(page);
-        await page.goto('/documents/T1/docs/plans/checkout.md');
+        await page.goto('/files/d/T1/docs/plans/checkout.md');
         const frame = reader(page);
         await expect(frame).toHaveAttribute('src', '/d/T1/docs/plans/checkout.md?theme=paper');
 
@@ -142,9 +142,9 @@ for (const size of sizes) {
 
       test('no documents: the canvas’s empty state', async ({ page }) => {
         await fakeApi(page);
-        await page.goto('/documents');
+        await page.goto('/files');
         const main = page.locator('main');
-        await expect(main.getByRole('heading', { level: 1 })).toHaveText('Documents');
+        await expect(main.getByRole('heading', { level: 1 })).toHaveText('Files');
         await expect(main.getByRole('heading', { level: 2 })).toHaveText('No documents yet');
         await expect(
           main.getByText(
@@ -163,7 +163,7 @@ for (const size of sizes) {
           ),
         );
         await withDocuments(page);
-        await page.goto('/documents/T2/docs/rate-limits.html');
+        await page.goto('/files/d/T2/docs/rate-limits.html');
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('rate-limits.html');
         await expect(reader(page)).toHaveAttribute('src', '/d/T2/docs/rate-limits.html');
         await expect(inFrame(page).getByRole('heading', { level: 1 })).toHaveText(
@@ -195,7 +195,7 @@ test.describe('the reader', () => {
     await setting(page, 'nearhost.appearance', 'light');
     await page.emulateMedia({ colorScheme: 'dark' });
     const api = await withDocuments(page);
-    await page.goto('/documents/T1/docs/plans/checkout.md');
+    await page.goto('/files/d/T1/docs/plans/checkout.md');
     await expect(reader(page)).toHaveAttribute(
       'src',
       '/d/T1/docs/plans/checkout.md?theme=app&scheme=light',
@@ -209,7 +209,7 @@ test.describe('the reader', () => {
     await setting(page, 'nearhost.documentsTheme', 'app');
     await page.emulateMedia({ colorScheme: 'dark' });
     await withDocuments(page);
-    await page.goto('/documents/T1/docs/plans/checkout.md');
+    await page.goto('/files/d/T1/docs/plans/checkout.md');
     await expect(reader(page)).toHaveAttribute('src', /scheme=dark$/);
     await page.emulateMedia({ colorScheme: 'light' });
     await expect(reader(page)).toHaveAttribute('src', /scheme=light$/);
@@ -218,7 +218,7 @@ test.describe('the reader', () => {
   test('a link followed inside the document can be undone', async ({ page }) => {
     await setting(page, 'nearhost.documentsTheme', 'written');
     const api = await withDocuments(page);
-    await page.goto('/documents/T2/docs/rate-limits.html');
+    await page.goto('/files/d/T2/docs/rate-limits.html');
     await inFrame(page).getByRole('link', { name: 'The ideas' }).click();
     await expect(inFrame(page).getByRole('heading', { level: 1 })).toHaveText('Ideas');
     const bar = page.locator('[data-followed-link]');
@@ -233,18 +233,18 @@ test.describe('the reader', () => {
 
   test('a document that isn’t served any more says so', async ({ page }) => {
     await withDocuments(page);
-    await page.goto('/documents/T9/plans/gone.md');
+    await page.goto('/files/d/T9/plans/gone.md');
     const main = page.locator('main');
     await expect(main.getByRole('heading', { level: 1 })).toHaveText('gone.md');
     await expect(main.getByText('This document isn’t served any more.')).toBeVisible();
     await expect(reader(page)).toHaveCount(0);
-    await main.getByRole('link', { name: 'Go to documents' }).click();
-    await expect(page).toHaveURL(/\/documents$/);
+    await main.getByRole('link', { name: 'Go to files' }).click();
+    await expect(page).toHaveURL(/\/files$/);
   });
 
   test('a new document shown by an agent joins the list', async ({ page }) => {
     const api = await withDocuments(page);
-    await page.goto('/documents');
+    await page.goto('/files');
     await expect(page.locator('main').getByRole('link', { name: /\.(md|html)/ })).toHaveCount(3);
     api.state.documents = [
       {
@@ -267,12 +267,32 @@ test.describe('the reader', () => {
   });
 });
 
+test('an old address of a document opens it at its new one, and Back skips the old', async ({
+  page,
+}) => {
+  await withDocuments(page);
+  await page.goto('/machine');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('This machine');
+  await page.goto('/documents/T1/docs/plans/checkout.md?from=push#totals');
+  await expect(page).toHaveURL(/\/files\/d\/T1\/docs\/plans\/checkout\.md\?from=push#totals$/);
+  await expect(inFrame(page).getByRole('heading', { level: 1 })).toHaveText('Checkout redesign');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/machine$/);
+});
+
+test('the old list address opens Files', async ({ page }) => {
+  await withDocuments(page);
+  await page.goto('/documents?from=push#top');
+  await expect(page).toHaveURL(/\/files\?from=push#top$/);
+  await expect(page.locator('main').getByRole('heading', { level: 1 })).toHaveText('Files');
+});
+
 test('a Windows server’s folder shows as C:\\Users\\ecs\\proj, not the stored /C:/ form', async ({
   page,
 }) => {
   const winTree = { ...trees[0], ID: 'T9', Server: 'hera', Root: '/C:/Users/ecs/proj' };
   await withDocuments(page, { documents: [winTree] });
-  await page.goto('/documents');
+  await page.goto('/files');
   await expect(page.locator('main').getByText('C:\\Users\\ecs\\proj')).toBeVisible();
   await expect(page.locator('main').getByText('/C:/Users')).toHaveCount(0);
 });

@@ -37,7 +37,7 @@ test('Open goes to the reader', async ({ page }) => {
     .nth(1)
     .getByRole('link', { name: 'Open checkout.md' })
     .click();
-  await expect(page).toHaveURL(/\/documents\/T1\/docs\/plans\/checkout\.md$/);
+  await expect(page).toHaveURL(/\/files\/d\/T1\/docs\/plans\/checkout\.md$/);
 });
 
 test('Dismiss removes the row, and it stays gone after a reload', async ({ page }) => {
@@ -130,7 +130,7 @@ test('Open on the banner lands on the reader, and the banner is gone', async ({ 
   const { api, reads } = await startWithOne(page);
   await openSecond(api, reads);
   await banner(page).getByRole('link', { name: 'Open rate-limits.html' }).click();
-  await expect(page).toHaveURL(/\/documents\/T2\/docs\/rate-limits\.html$/);
+  await expect(page).toHaveURL(/\/files\/d\/T2\/docs\/rate-limits\.html$/);
   await expect(banner(page)).toHaveCount(0);
 });
 
@@ -193,8 +193,8 @@ test('no banner when the core opens links itself', async ({ page }) => {
 
 test('no banner on the reader of that same document', async ({ page }) => {
   const { api, reads } = await startWithOne(page);
-  await page.goto('/documents/T2/docs/rate-limits.html');
-  await expect(page).toHaveURL(/\/documents\/T2\//);
+  await page.goto('/files/d/T2/docs/rate-limits.html');
+  await expect(page).toHaveURL(/\/files\/d\/T2\//);
   await streamUp(api);
   const before = await openSecond(api, reads);
   await reads.after(before);
@@ -246,7 +246,7 @@ test('a document opened while it is being read raises no banner on going back', 
   page,
 }) => {
   const { api, reads } = await startWithOne(page);
-  await page.goto('/documents/T2/docs/rate-limits.html');
+  await page.goto('/files/d/T2/docs/rate-limits.html');
   await streamUp(api);
   const before = await openSecond(api, reads);
   await reads.after(before);
@@ -408,7 +408,7 @@ test('an old passthrough is still listed beside more than five documents', async
   await page.goto('/');
   await expect(opened(page).getByRole('listitem')).toHaveCount(6);
   await expect(opened(page).getByRole('link', { name: 'Open Storybook in browser' })).toBeVisible();
-  await expect(opened(page).getByRole('link', { name: 'All documents' })).toBeVisible();
+  await expect(opened(page).getByRole('link', { name: 'All files' })).toBeVisible();
 });
 
 // Focus after Dismiss, Not now and Open.
@@ -519,7 +519,7 @@ test('after Open on the banner, focus returns to where it was', async ({ page })
   const open = banner(page).getByRole('link', { name: 'Open rate-limits.html' });
   await open.focus();
   await open.press('Enter');
-  await expect(page).toHaveURL(/\/documents\/T2\//);
+  await expect(page).toHaveURL(/\/files\/d\/T2\//);
   await expect(banner(page)).toHaveCount(0);
   expect(await page.evaluate(() => !!document.activeElement?.closest('[data-opened-banner]'))).toBe(
     false,

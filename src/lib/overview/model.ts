@@ -174,7 +174,7 @@ export function waitingCount(state: State | undefined): number {
 }
 
 /**
- * The documents served, as the Documents list shows them. A tree in a hidden folder (Hidden, such
+ * The documents served, as the Files list shows them. A tree in a hidden folder (Hidden, such
  * as ~/.claude/plans) is listed too: the core only limits what it serves from there.
  */
 export function documentCount(state: State | undefined): number {

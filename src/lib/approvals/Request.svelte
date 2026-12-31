@@ -154,7 +154,7 @@
         : opened;
     }
     const doc = a.doc!;
-    const shownDoc: Segment[] = [{ text: doc.Doc, mono: true }, ' is shown in Documents.'];
+    const shownDoc: Segment[] = [{ text: doc.Doc, mono: true }, ' is shown in Files.'];
     return said === 'always'
       ? [...shownDoc, ' ', who, ' can show documents from this folder without asking.']
       : shownDoc;
@@ -183,7 +183,7 @@
   </p>
   {@render problem()}
   {#if a.doc && waitedOut}
-    <a class="back" href={resolve('/documents')}>Open Documents</a>
+    <a class="back" href={resolve('/files')}>Open Files</a>
   {:else}
     <a class="back" href={resolve('/')}>Back to the overview</a>
   {/if}

@@ -82,7 +82,7 @@
   const reading = $derived.by(() => {
     if (current?.kind !== 'document') return false;
     const target = readerTarget(page.params.path ?? '');
-    return page.route.id?.startsWith('/documents/') === true
+    return page.route.id?.startsWith('/files/d/') === true
       ? target?.id === current.key && target.path === current.path
       : false;
   });

@@ -11,8 +11,8 @@
   const trees = $derived(documentTrees(appState.state, machine));
 </script>
 
-<div class="documents">
-  <h1>Documents</h1>
+<div class="files">
+  <h1>Files</h1>
 
   <ConnectionNotice waits="reading" />
 
@@ -54,7 +54,7 @@
 </div>
 
 <style>
-  .documents {
+  .files {
     display: flex;
     flex-direction: column;
     gap: 24px;
@@ -185,7 +185,7 @@
   }
 
   @media (max-width: 599px) {
-    .documents {
+    .files {
       gap: 18px;
     }
 

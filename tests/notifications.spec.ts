@@ -1224,7 +1224,7 @@ test.describe('while the app is open', () => {
     await expect(open('aws')).not.toHaveAttribute('target');
     await expect(banner(page, 'aws')).toContainText('device.sso.example.com');
     await open('app').click();
-    await expect(page).toHaveURL(/\/documents$/);
+    await expect(page).toHaveURL(/\/files$/);
     await expect.poll(() => marked(api)).toEqual([{ ids: ['app'] }]);
     await open('text').click();
     await expect(page).toHaveURL(/\/notifications\?open=text$/);
