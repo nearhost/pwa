@@ -178,15 +178,28 @@ describe('onTap', () => {
     },
   );
 
-  it('waits a second for the flags, no longer', async () => {
+  it('waits half a second for the flags, no longer', async () => {
     vi.useFakeTimers();
     vi.mocked(flags).mockReturnValue(new Promise(() => {}));
     const open = opener();
     void onTap(tapped({ id: 'n1', link: external }), open);
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(499);
     expect(open).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(open).toHaveBeenCalledExactlyOnceWith('/notifications?open=n1&go');
+  });
+
+  // A tap may only open a window for a moment, in Firefox a second, so nothing that needs no
+  // flags waits for them.
+  it.each([
+    ['an app path', { id: 'n1', link: '/approve/a1' }, '/approve/a1'],
+    ['no link', { id: 'n1' }, '/notifications?open=n1'],
+    ['a link left out', { id: 'n1', cut: true }, '/notifications?open=n1&go'],
+    ['a link it won’t open', { id: 'n1', link: '//evil.dev' }, '/notifications?open=n1'],
+  ])('opens %s without reading the flags', async (_, data, target) => {
+    vi.mocked(flags).mockReturnValue(new Promise(() => {}));
+    expect(await opens(data)).toEqual([target]);
+    expect(flags).not.toHaveBeenCalled();
   });
 
   it.each([undefined, null, 'n1', {}, { id: 7 }, { id: '' }, { link: external }])(

@@ -7,8 +7,8 @@ import { flags, keep, type Flags } from './stored.js';
 const list = '/notifications';
 // The notification is showing by then: this only holds the worker alive for the write.
 const keepTimeout = 5000;
-// A tap may only open a window for a short while after it.
-const flagsTimeout = 1000;
+// A tap may open a window only for a short while after it: in Firefox, a second.
+const flagsTimeout = 500;
 
 /** What promise gives, or fallback if it fails or takes longer than ms. */
 async function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -76,8 +76,12 @@ export async function onTap(
     return;
   }
   const n = { id, link: typeof link === 'string' ? link : undefined, cut: cut === true };
-  // 'safari' is what works on every device; only an external link is opened differently by it.
-  const fallback = { wanted: false, opens: 'safari' } satisfies Flags;
-  const { opens } = await within(flags(), flagsTimeout, fallback);
+  // Only an external link is opened differently by them, so nothing else waits for them. 'safari'
+  // is what works on every device.
+  let opens: Flags['opens'] = 'safari';
+  if (n.link && linkHost(n.link) !== undefined) {
+    const fallback: Flags = { wanted: false, opens };
+    ({ opens } = await within(flags(), flagsTimeout, fallback));
+  }
   await open(tapTarget(n, opens));
 }
