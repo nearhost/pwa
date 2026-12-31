@@ -280,6 +280,13 @@ test('an old address of a document opens it at its new one, and Back skips the o
   await expect(page).toHaveURL(/\/machine$/);
 });
 
+test('an old address with escapes opens the document of that very name', async ({ page }) => {
+  await withDocuments(page);
+  await page.goto('/documents/T1/a%23b%3F%2520.md');
+  await expect(page).toHaveURL(/\/files\/d\/T1\/a%23b%3F%2520\.md$/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('a#b?%20.md');
+});
+
 test('the old list address opens Files', async ({ page }) => {
   await withDocuments(page);
   await page.goto('/documents?from=push#top');
