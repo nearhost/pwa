@@ -17,6 +17,18 @@ export type Status = Schemas['Status'];
 export type NetworkInfo = Schemas['NetworkInfo'];
 export type DeviceInfo = Schemas['DeviceInfo'];
 
+// Notifications and push. The history's record is NotificationRecord here, since Notification is
+// the browser's own.
+export type NotificationRecord = Schemas['Notification'];
+export type NotificationList = Schemas['NotificationList'];
+export type NotificationSource = Schemas['NotificationSource'];
+export type NotificationEvent = Schemas['NotificationEvent'];
+export type NotificationReason = Schemas['NotificationReason'];
+export type PushInfo = Schemas['PushInfo'];
+export type PushSettings = Schemas['PushSettings'];
+export type PushMute = Schemas['PushMute'];
+export type PushResult = Schemas['PushResult'];
+
 // The setup routes' bodies and answers, which the setup screens use.
 export type SSHHost = Schemas['SSHHost'];
 export type HostKey = Schemas['HostKey'];

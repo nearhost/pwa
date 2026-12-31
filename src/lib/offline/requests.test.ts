@@ -55,6 +55,8 @@ describe('handling', () => {
       '/profile.mobileconfig',
       '/.well-known/apple-app-site-association',
       '/.nearhost/ca.pem',
+      '/ntfy',
+      '/ntfy/backups',
     ]) {
       for (const mode of ['navigate', 'cors', 'no-cors', 'same-origin'] as RequestMode[]) {
         expect(handling(get(path, mode), origin, precached), `${mode} ${path}`).toBe('pass');

@@ -97,6 +97,7 @@ export function state(seq: number, overrides: Partial<State> = {}): State {
     documents: [],
     grants: [],
     approvals: [],
+    unread: 0,
     clients: 1,
     ...overrides,
   };
