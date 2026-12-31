@@ -1,0 +1,1 @@
+import{Z as e,j as t,k as n,l as r,n as i,p as a}from"./0LbVHiDp.js";var o=t(`<span class="dot svelte-1avbh7e" data-state-dot="" aria-hidden="true"></span>`);function s(t,s){let c=i(s,`size`,3,8);var l=o();let u;e(()=>{r(l,`data-state`,s.state),u=a(l,``,u,{"--size":`${c()??``}px`})}),n(t,l)}export{s as t};
