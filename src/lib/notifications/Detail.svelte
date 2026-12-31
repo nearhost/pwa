@@ -4,10 +4,9 @@
   // a link to that with no target. Share and Copy link are for another browser, and for when Safari
   // doesn't open. The title and text are a sender's: text only.
   import { tick } from 'svelte';
-  import { answeredAt } from '#lib/offline/model.js';
   import Icon from '#lib/ui/Icon.svelte';
-  import { isAppPath, linkHost, wayOut } from './links.js';
-  import type { Shown } from './model.js';
+  import { isAppPath, linkHost, wayOut, withoutGo } from './links.js';
+  import { whenLabel, type Shown } from './model.js';
   import { sourceLabel } from './payload.js';
   import type { Flags } from './stored.js';
 
@@ -22,8 +21,7 @@
     missing?: string;
   } = $props();
 
-  const at = $derived(new Date(n.created));
-  const when = $derived(Number.isNaN(at.getTime()) ? '' : answeredAt(at, new Date()));
+  const when = $derived(whenLabel(n.created, new Date()));
   const host = $derived(n.link ? linkHost(n.link) : undefined);
   const out = $derived(wayOut(n.link, opens));
 
@@ -103,7 +101,9 @@
   {:else if n.link && isAppPath(n.link)}
     <div class="actions">
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a path on the page's own origin, checked -->
-      <a class="open" href={n.link}>{n.approval ? 'Open the request' : 'Open in Nearhost'}</a>
+      <a class="open" href={withoutGo(n.link)}>
+        {n.approval ? 'Open the request' : 'Open in Nearhost'}
+      </a>
     </div>
   {/if}
 </article>

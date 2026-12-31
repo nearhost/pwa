@@ -7,7 +7,7 @@
   // app's own window can open Safari: the page goes straight on, once. The link is only ever the
   // stored notification's or the core's record's, never one from the address.
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { afterNavigate } from '$app/navigation';
+  import { afterNavigate, beforeNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import Detail from '#lib/notifications/Detail.svelte';
@@ -15,7 +15,13 @@
   import Row from '#lib/notifications/Row.svelte';
   import { leave } from '#lib/notifications/leave.js';
   import { wayOut } from '#lib/notifications/links.js';
-  import { listWith, load, markRead, notifications } from '#lib/notifications/list.svelte.js';
+  import {
+    listWith,
+    load,
+    markRead,
+    notifications,
+    untilAnswered,
+  } from '#lib/notifications/list.svelte.js';
   import type { Shown } from '#lib/notifications/model.js';
   import type { PushPayload } from '#lib/notifications/payload.js';
   import { opens } from '#lib/notifications/push.svelte.js';
@@ -27,6 +33,11 @@
 
   // The device's storage may never answer; the core is asked then.
   const storageTimeout = 2000;
+
+  // How long a tap waits for a core that didn't answer at first, as on a phone whose Wi-Fi or VPN
+  // is still waking. Two requests that hang to their own limit of 8 s fit in it, with the wait
+  // between them. Later than that the person has moved on, and the link is there to tap.
+  const goLimit = 20_000;
 
   const way = opens();
   const lastSeen = readLastSeen();
@@ -46,6 +57,10 @@
   // As this device kept it from its push, for the one last opened.
   let kept = $state.raw<PushPayload>();
   let looking = $state(true);
+  // Storage failed, or was too slow to say whether it has it.
+  let unreadable = $state(false);
+  // It goes on to its link as soon as the core has answered with it.
+  let goes = $state(false);
   const listed = $derived(notifications.items.find((n) => n.id === id));
   // The core's record stays on the screen when a newer one takes its place in the list.
   let last = $state.raw<Shown>();
@@ -57,6 +72,9 @@
   // What the push left out is on the core, unless a newer one has replaced it there.
   const missing = $derived.by(() => {
     if (record || !shown?.cut) return '';
+    if (goes) {
+      return `Asking ${machine} for the rest. If it has a link, that opens as soon as ${machine} answers.`;
+    }
     if (live && notifications.status === 'loaded' && !notifications.loading) {
       return `This is what the push carried. ${machine} no longer keeps the rest.`;
     }
@@ -68,15 +86,27 @@
     if (read) untrack(() => void markRead([read]));
   });
 
-  // Goes up with each arrival here and on leaving: what an earlier one was waiting for then does
-  // nothing more, so nobody is sent to Safari from a page they have left.
-  let arrivals = 0;
-  onDestroy(() => arrivals++);
+  // Ended by the next arrival here and on leaving: what it was waiting for then does nothing more.
+  let arrival: AbortController | undefined;
+  onDestroy(() => arrival?.abort());
+
+  // Has the arrival stay on this page: nobody is sent to Safari who has left, or looked away.
+  let stay = () => {};
+  beforeNavigate(() => stay());
+  // SvelteKit begins a navigation only a frame or more after the click, in which the core could
+  // answer: a tap on a link is the person leaving already.
+  function onclick(event: MouseEvent) {
+    if (event.target instanceof Element && event.target.closest('a[href]')) stay();
+  }
+  function onvisibilitychange() {
+    if (document.visibilityState === 'hidden') stay();
+  }
 
   // A load of the page and a navigation within the app alike.
   afterNavigate(({ to, type, shallow }) => {
     if (!to || shallow) return;
-    const mine = ++arrivals;
+    arrival?.abort();
+    arrival = new AbortController();
     const query = to.url.searchParams;
     const open = query.get('open') ?? '';
     const go = query.has('go');
@@ -88,49 +118,89 @@
     }
     kept = undefined;
     looking = !!open;
-    if (open) void arrive(open, go && type !== 'popstate', () => mine === arrivals);
+    unreadable = false;
+    goes = false;
+    stay = () => {};
+    if (open) void arrive(open, go && type !== 'popstate', arrival.signal);
   });
 
-  async function arrive(open: string, go: boolean, current: () => boolean) {
-    const goOn = (n: Shown | undefined): boolean => {
-      const url = go && appState.connection !== 'signed-out' ? wayOut(n?.link, way) : undefined;
-      if (url) leave(url);
-      return !!url;
-    };
+  async function arrive(open: string, go: boolean, left: AbortSignal) {
     const record = () => notifications.items.find((n) => n.id === open);
+    // Goes on, once, if there is a link to go to.
+    const goOn = () => {
+      if (!go || appState.connection === 'signed-out') return;
+      const url = wayOut(kept?.link, way) ?? wayOut(record()?.link, way);
+      if (!url) return;
+      go = false;
+      leave(url);
+    };
+    const lookHere = async () => {
+      const found = await within<PushPayload | 'failed' | undefined>(
+        stored(open),
+        storageTimeout,
+        'failed',
+      );
+      if (left.aborted) return;
+      unreadable = found === 'failed';
+      if (found && found !== 'failed') kept = found;
+      goOn();
+    };
+    // The core has those not stored here, and the links too long for a push.
+    const asks = () => !record() && (!kept || !!kept.cut);
+
+    const over = new AbortController();
+    const end = () => over.abort();
+    left.addEventListener('abort', end, { once: true });
+    stay = () => {
+      go = false;
+      goes = false;
+      end();
+    };
 
     // This device's own first: a tap opens its link without waiting for the network.
-    const n = await within(stored(open), storageTimeout, undefined);
-    if (!current()) return;
-    kept = n;
-    if (n) looking = false;
-    if (goOn(n) || goOn(record())) return;
-    // The core has those not stored here, and the links too long for a push.
-    if (!record() && (!n || n.cut)) {
-      await load();
-      if (!current()) return;
-      goOn(record());
+    await lookHere();
+    if (left.aborted) return;
+    if (kept) looking = false;
+    if (asks()) {
+      const limit = setTimeout(end, goLimit);
+      const answered = untilAnswered(over.signal);
+      await Promise.race([load(), answered]);
+      if (!left.aborted) goOn();
+      if (!left.aborted && go && asks()) {
+        goes = true;
+        await answered;
+        if (!left.aborted) goOn();
+        // The push may have been stored since.
+        if (!left.aborted && go) await lookHere();
+      }
+      clearTimeout(limit);
     }
+    if (left.aborted) return;
     looking = false;
+    goes = false;
   }
 
   // ---- all of them
 
   let keptAll = $state.raw<PushPayload[]>();
+  let keptFailed = $state(false);
   async function readKept() {
-    keptAll = await within(allStored(), storageTimeout, []);
+    const all = await within<PushPayload[] | undefined>(allStored(), storageTimeout, undefined);
+    keptFailed = !all;
+    // One read that fails takes nothing from what an earlier one gave.
+    if (all) keptAll = all;
   }
   // Read when they are needed, and again when the app is back in front, for what came meanwhile.
   $effect(() => {
     if (unreachable && !id) void readKept();
   });
-  const items = $derived<Shown[] | undefined>(
-    unreachable
-      ? keptAll && listWith(keptAll)
-      : notifications.status === 'loaded'
-        ? notifications.items
-        : undefined,
-  );
+  // The core's list once it has loaded, with the stored ones added while the core is away: the rows
+  // stay as they are when the connection drops. Until it has, the stored ones alone.
+  const items = $derived.by((): Shown[] | undefined => {
+    const loaded = notifications.status === 'loaded';
+    if (!unreachable) return loaded ? notifications.items : undefined;
+    return keptAll || loaded ? listWith(keptAll ?? []) : undefined;
+  });
   const unread = $derived(items?.some((n) => n.read === false) ?? false);
 
   // What the ages count from.
@@ -148,6 +218,9 @@
     };
   });
 </script>
+
+<svelte:document onclickcapture={onclick} {onvisibilitychange} />
+<svelte:window onpopstate={() => stay()} />
 
 {#snippet tooOld()}
   <p class="quiet">
@@ -174,14 +247,20 @@
       <h1>Notification</h1>
       {#if notifications.status === 'unsupported'}
         {@render tooOld()}
+      {:else if failing && !notifications.loading}
+        {@render failed()}
       {:else if looking || notifications.loading}
-        <p class="quiet" role="status">Looking for it…</p>
+        <p class="quiet" role="status">
+          Looking for it…
+          {#if goes}Its link opens as soon as <bdi>{machine}</bdi> answers.{/if}
+        </p>
       {:else if unreachable}
         <p class="quiet" role="status">
-          Can't reach <bdi>{machine}</bdi>, and this device hasn't kept that notification.
+          Can't reach <bdi>{machine}</bdi>, and
+          {unreadable
+            ? "the notifications kept on this device couldn't be read."
+            : "this device hasn't kept that notification."}
         </p>
-      {:else if failing}
-        {@render failed()}
       {:else if notifications.status === 'loaded'}
         <p class="quiet" role="status">That notification is no longer kept.</p>
       {:else}
@@ -207,6 +286,8 @@
           Can't reach <bdi>{machine}</bdi>.
           {#if items?.length}
             These are the ones kept on this device.
+          {:else if keptFailed}
+            The notifications kept on this device couldn't be read.
           {:else if items}
             This device has kept no notifications.
           {/if}

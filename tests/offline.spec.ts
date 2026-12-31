@@ -132,6 +132,8 @@ test.describe('the service worker', () => {
     ]);
     await expect(offlineView(page)).toHaveCount(0);
     await page.goto('/notifications?open=unknown&go');
+    await expect(page.getByText('Its link opens as soon as leto answers.')).toBeVisible();
+    await page.goto('/notifications?open=unknown');
     await expect(page.getByText(/this device hasn't kept that notification/)).toBeVisible();
     expect(await left()).toHaveLength(1);
   });

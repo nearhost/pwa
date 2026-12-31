@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAppPath, isSafeLink, linkHost, safariLink, wayOut } from './links.js';
+import { isAppPath, isSafeLink, linkHost, safariLink, wayOut, withoutGo } from './links.js';
 
 describe('isAppPath', () => {
   it.each([
@@ -77,6 +77,27 @@ describe('safariLink', () => {
     'https://a`b.dev',
     'https://a.dev/#a\nb',
   ])('gives nothing for %j', (link) => expect(safariLink(link)).toBeUndefined());
+});
+
+describe('withoutGo', () => {
+  it.each([
+    ['/notifications?open=B&go', '/notifications?open=B'],
+    ['/notifications?go&open=B&go=1&%67o', '/notifications?open=B'],
+    ['/notifications/?open=B&go=1', '/notifications?open=B'],
+    ['/%6eotifications?open=B&go', '/notifications?open=B'],
+    ['/a/../notifications?open=B&go#x', '/notifications?open=B#x'],
+    ['/notifications?go', '/notifications'],
+    // Never an address of another site's.
+    ['/.//notifications?open=B&go', '/notifications?open=B'],
+  ])('turns %s into %s', (link, safe) => expect(withoutGo(link)).toBe(safe));
+
+  it.each([
+    '/notifications?open=B',
+    '/approve/a1?go',
+    '/notifications/more?go',
+    '/%zz?go',
+    '/?go#/notifications',
+  ])('leaves %s as it is', (link) => expect(withoutGo(link)).toBe(link));
 });
 
 describe('wayOut', () => {

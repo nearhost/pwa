@@ -97,3 +97,11 @@ export function ageLabel(iso: string, now: Date): string {
   if (minutes >= 1 && minutes < 60) return `${minutes} min ago`;
   return openedLabel(iso, now);
 }
+
+/** When one came, in full: the time today, else the day and the time. */
+export function whenLabel(iso: string, now: Date): string {
+  const label = openedLabel(iso, now);
+  // On its own day a time is what openedLabel gives.
+  const time = openedLabel(iso, new Date(iso));
+  return !label || label === time ? label : `${label}, ${time}`;
+}

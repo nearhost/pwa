@@ -127,10 +127,16 @@ export type GetArgs<P extends string> = [ParamNames<P> | QueryOf<P>] extends [ne
   ? [init?: GetOptions<P>]
   : [init: GetOptions<P>];
 
+/** How a write is sent: with keepalive it goes on when the page is left meanwhile. */
+export interface SendOptions {
+  keepalive: boolean;
+}
+
 /**
  * The arguments after the path of a write of P with M: the body, and the path parameters when P is
  * templated, which are then required (pass undefined for the body of a write that takes none).
+ * Then how it is sent.
  */
 export type SendArgs<P extends WritePaths, M extends MethodsOf<P>> = [ParamNames<P>] extends [never]
-  ? [body?: BodyOf<P, M>]
-  : [body: BodyOf<P, M>, params: ParamsOf<P>];
+  ? [body?: BodyOf<P, M>, options?: SendOptions]
+  : [body: BodyOf<P, M>, params: ParamsOf<P>, options?: SendOptions];

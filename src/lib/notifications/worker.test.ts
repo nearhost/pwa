@@ -213,3 +213,11 @@ describe('onTap', () => {
     expect(await opens({ id: 'n1', link: 7, cut: 'yes' })).toEqual(['/notifications?open=n1']);
   });
 });
+
+describe('a link to the notifications page', () => {
+  it('loses its go: the tap names no other notification’s site', () => {
+    expect(tapTarget({ id: 'A', link: '/notifications?open=B&go' }, 'safari')).toBe(
+      '/notifications?open=B',
+    );
+  });
+});

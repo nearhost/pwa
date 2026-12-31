@@ -2,7 +2,7 @@
   // Notifications were on, and this device can no longer take them: a slim bar below the header, on
   // every screen, with Turn on again. It stays until they are on again, or off for good. The live
   // region is always there, so a screen reader announces the bar when it comes.
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { push, turnOn } from './push.svelte.js';
 
   let turning = $state(false);
@@ -15,7 +15,14 @@
     before = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : undefined;
   }
   $effect.pre(() => {
-    if (push.state !== 'stopped' && bar?.contains(document.activeElement)) void giveBack();
+    if (push.state === 'stopped' || !bar) return;
+    const active = document.activeElement;
+    if (bar.contains(active)) return void giveBack();
+    // Safari focuses no button that is tapped, so then the focus is nowhere: to the heading.
+    if (untrack(() => turning) && (!active || active === document.body)) {
+      before = undefined;
+      void giveBack();
+    }
   });
   async function giveBack() {
     const back = before;

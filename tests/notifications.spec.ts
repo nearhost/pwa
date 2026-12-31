@@ -378,10 +378,12 @@ test.describe('the page', () => {
       .getByRole('navigation', { name: 'Nearhost' })
       .getByRole('link', { name: /^Notifications/ });
     await expect(item).toHaveAccessibleName('Notifications 2 unread');
-    await page.getByRole('button', { name: 'Mark all read' }).click();
+    // By keyboard, as its focus is the point: WebKit gives a button none when it is clicked.
+    await page.getByRole('button', { name: 'Mark all read' }).focus();
+    await page.keyboard.press('Enter');
     await expect(dots(page)).toHaveCount(0);
     await expect(item).toHaveAccessibleName('Notifications');
-    await expect.poll(() => marked(api)).toEqual([{ all: true }]);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['aws', 'b'] }]);
     await expect(page.getByRole('button', { name: 'Mark all read' })).toBeFocused();
   });
 
@@ -408,6 +410,54 @@ test.describe('the page', () => {
     await page.getByRole('link', { name: 'Open in Nearhost' }).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Waiting for you');
     expect(await left()).toEqual([]);
+  });
+
+  test('keeps its rows and place when the connection drops', async ({ page }) => {
+    const { api } = await installed(page, {
+      notifications: Array.from({ length: 60 }, (_, i) => notification(`n${i}`, i + 1)),
+    });
+    await page.goto('/notifications');
+    await expect(rows(page)).toHaveCount(60);
+    // Storage that never answers: the rows mustn't wait for it.
+    await page.evaluate(() => {
+      IDBFactory.prototype.open = () => ({}) as IDBOpenDBRequest;
+      window.scrollTo(0, 1500);
+      const least = { rows: 60 };
+      (window as unknown as { least: typeof least }).least = least;
+      new MutationObserver(() => {
+        const n = document.querySelectorAll('[data-notification]').length;
+        least.rows = Math.min(least.rows, n);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    api.on('GET /api/v1/state', () => ({ status: 502, body: { title: 'x', status: 502 } }));
+    await api.drop();
+    await expect(page.getByText("Can't reach leto.")).toBeAttached();
+    await page.waitForTimeout(2_500);
+    const after = await page.evaluate(() => ({
+      rows: (window as unknown as { least: { rows: number } }).least.rows,
+      y: window.scrollY,
+    }));
+    expect(after.rows).toBe(60);
+    expect(after.y).toBeGreaterThan(1300);
+  });
+
+  test('says so when what this device kept can’t be read', async ({ page }) => {
+    await page.addInitScript(() => {
+      IDBFactory.prototype.open = () => {
+        throw new DOMException('No', 'UnknownError');
+      };
+    });
+    await installed(page);
+    await page.route('**/api/**', (route) => route.abort('internetdisconnected'));
+    await page.goto('/notifications');
+    await expect(
+      page.getByText("The notifications kept on this device couldn't be read."),
+    ).toBeVisible();
+    await expect(page.getByText('kept no notifications')).toHaveCount(0);
+    await page.goto('/notifications?open=aws');
+    await expect(
+      page.getByText("the notifications kept on this device couldn't be read."),
+    ).toBeVisible();
   });
 
   test('says there are none yet', async ({ page }) => {
@@ -530,6 +580,126 @@ test.describe('a tap on a pushed notification', () => {
     expect(await left()).toHaveLength(1);
   });
 
+  test.describe('whose first request fails', () => {
+    const waits = (page: Page) => page.getByText('Its link opens as soon as leto answers.');
+
+    /** The tap: the network is still waking, so nothing answers until wake. */
+    async function asleep(page: Page) {
+      await page.addInitScript(() =>
+        localStorage.setItem(
+          'nearhost.lastAnswered',
+          JSON.stringify({ machine: 'leto', at: new Date().toISOString() }),
+        ),
+      );
+      await page.clock.install();
+      const t = await installed(page, {
+        notifications: [aws, notification('b', 2, { link: 'https://b.example.com/' })],
+      });
+      let awake = false;
+      await page.route('**/api/**', (route) =>
+        awake ? route.fallback() : route.abort('internetdisconnected'),
+      );
+      await page.goto('/notifications?open=aws&go');
+      await expect(waits(page)).toBeVisible();
+      expect(await t.left()).toEqual([]);
+      const wake = async () => {
+        awake = true;
+        await page.clock.fastForward(10_000);
+        await expect(page.locator('[data-connection]')).toHaveText('Live');
+        await settled(page);
+      };
+      return { ...t, wake };
+    }
+
+    test('goes once the core answers, and once only', async ({ page }) => {
+      const { api, left, wake } = await asleep(page);
+      await wake();
+      const once = [{ to: inSafari, from: '/notifications?open=aws' }];
+      await expect.poll(left).toEqual(once);
+      await expect(waits(page)).toHaveCount(0);
+      await api.drop();
+      await page.clock.fastForward(10_000);
+      await settled(page);
+      expect(await left()).toEqual(once);
+    });
+
+    test('goes for a push whose link was left out', async ({ page }) => {
+      const { left, wake } = await asleep(page);
+      await keepPushes(page, [{ v: 1, ...aws, link: undefined, body: 'The first', cut: true }]);
+      await page.goto('/notifications?open=aws&go');
+      await expect(detail(page)).toContainText(
+        'Asking leto for the rest. If it has a link, that opens as soon as leto answers.',
+      );
+      expect(await left()).toEqual([]);
+      await wake();
+      await expect.poll(left).toEqual([{ to: inSafari, from: '/notifications?open=aws' }]);
+    });
+
+    test('not once the page was left', async ({ page }) => {
+      const { left, wake } = await asleep(page);
+      await page.getByRole('link', { name: 'All notifications' }).click();
+      await wake();
+      await expect(rows(page)).toHaveCount(2);
+      expect(await left()).toEqual([]);
+    });
+
+    test('not once the app was hidden', async ({ page }) => {
+      const { left, wake } = await asleep(page);
+      await reopen(page);
+      await expect(waits(page)).toHaveCount(0);
+      await wake();
+      await expect(detail(page)).toBeVisible();
+      expect(await left()).toEqual([]);
+    });
+
+    test('not after the limit', async ({ page }) => {
+      const { left, wake } = await asleep(page);
+      await page.clock.fastForward(20_000);
+      await expect(
+        page.getByText("Can't reach leto, and this device hasn't kept that notification."),
+      ).toBeVisible();
+      await wake();
+      await expect(detail(page)).toBeVisible();
+      expect(await left()).toEqual([]);
+    });
+
+    test('only to the newer of two taps', async ({ page }) => {
+      const { left, wake } = await asleep(page);
+      await page.evaluate(() => {
+        const a = document.createElement('a');
+        a.href = '/notifications?open=b&go';
+        document.body.append(a);
+        a.click();
+        a.remove();
+      });
+      await expect(page).toHaveURL(/open=b$/);
+      await wake();
+      await expect
+        .poll(left)
+        .toEqual([{ to: 'x-safari-https://b.example.com/', from: '/notifications?open=b' }]);
+    });
+
+    test('looks on the device once more before it gives up', async ({ page }) => {
+      const { left } = await asleep(page);
+      await keepPushes(page, [{ v: 1, ...aws }]);
+      await page.clock.fastForward(20_000);
+      await expect.poll(left).toEqual([{ to: inSafari, from: '/notifications?open=aws' }]);
+    });
+  });
+
+  test('follows no go in a sender’s link', async ({ page }) => {
+    const { left } = await installed(page, {
+      notifications: [aws, notification('a', 1, { link: '/notifications?open=aws&go' })],
+    });
+    await page.goto('/notifications?open=a');
+    const open = page.getByRole('link', { name: 'Open in Nearhost' });
+    await expect(open).toHaveAttribute('href', '/notifications?open=aws');
+    await open.click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in to AWS');
+    await settled(page);
+    expect(await left()).toEqual([]);
+  });
+
   test('doesn’t go once the person has left the page', async ({ page }) => {
     const { api, left } = await installed(page);
     let answer!: () => void;
@@ -546,6 +716,48 @@ test.describe('a tap on a pushed notification', () => {
     await settled(page);
     expect(await left()).toEqual([]);
   });
+
+  // The core answers in the very moment the person leaves, before the page has changed: SvelteKit
+  // takes a frame and more to begin a navigation after the click.
+  for (const how of ['a link', 'going back'] as const) {
+    test(`doesn’t go once ${how} has taken the person away`, async ({ page }) => {
+      await page.addInitScript(() => {
+        const plain = window.fetch;
+        const held = new Promise<void>((release) => Object.assign(window, { release }));
+        window.fetch = async (...args) => {
+          const answer = await plain(...args);
+          if (String(args[0]).endsWith('/v1/notifications')) await held;
+          return answer;
+        };
+      });
+      const { left } = await installed(page);
+      await page.goto('/waiting');
+      await page.evaluate(() => {
+        const a = document.createElement('a');
+        a.href = '/notifications?open=aws&go';
+        document.body.append(a);
+        a.click();
+        a.remove();
+      });
+      await expect(page.getByText('Looking for it…')).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      await page.evaluate((link) => {
+        const { release } = window as unknown as { release: () => void };
+        if (link) {
+          document.querySelector<HTMLElement>('main a[href="/notifications"]')!.click();
+          release();
+        } else {
+          addEventListener('popstate', () => release());
+          history.back();
+        }
+      }, how === 'a link');
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+        how === 'a link' ? 'Notifications' : 'Waiting for you',
+      );
+      await settled(page);
+      expect(await left()).toEqual([]);
+    });
+  }
 
   test('goes from a link followed in the open app too', async ({ page }) => {
     const { left } = await installed(page);

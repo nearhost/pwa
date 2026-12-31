@@ -17,6 +17,7 @@ import {
   markRead,
   notifications,
   startNotifications,
+  untilAnswered,
 } from './list.svelte.js';
 
 const record = (id: string, over: Partial<NotificationRecord> = {}): NotificationRecord => ({
@@ -223,7 +224,57 @@ describe('the list', () => {
   });
 });
 
+describe('untilAnswered', () => {
+  it('waits through failures for the fetch that is answered', async () => {
+    core.on(path, () => {
+      throw new TypeError('no network');
+    });
+    await start(false);
+    let done = false;
+    void untilAnswered(new AbortController().signal).then(() => (done = true));
+    await load();
+    await settle();
+    expect(done).toBe(false);
+    core.on(path, () => list(record('a')));
+    FakeEventSource.last.open();
+    await settle();
+    expect(done).toBe(true);
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('ends with its signal', async () => {
+    const controller = new AbortController();
+    const waiting = untilAnswered(controller.signal);
+    controller.abort();
+    await expect(waiting).resolves.toBeUndefined();
+    await expect(untilAnswered(controller.signal)).resolves.toBeUndefined();
+  });
+});
+
 describe('markRead', () => {
+  it('takes what was read from the state’s count while the list isn’t loaded', async () => {
+    byHand();
+    core.on('GET /api/v1/state', () => json(state(5, { unread: 1 })));
+    await start();
+    expect(notifications.unread).toBe(1);
+    await markRead(['a']);
+    expect(notifications.unread).toBe(0);
+    await markRead(['b']);
+    expect(notifications.unread).toBe(0);
+  });
+
+  it('outlives the page, as the app leaves for Safari', async () => {
+    const kept: unknown[] = [];
+    const plain = core.fetch;
+    core.fetch = (input, init) => {
+      if (init?.method === 'POST') kept.push(init.keepalive);
+      return plain(input, init);
+    };
+    await start();
+    await markRead(['a']);
+    expect(kept).toEqual([true]);
+  });
+
   it('clears the dots at once and tells the core, once', async () => {
     core.on(path, () => list(record('a'), record('b')));
     await start();
@@ -234,13 +285,13 @@ describe('markRead', () => {
     expect(bodies()).toEqual([{ ids: ['a'] }]);
   });
 
-  it('marks all', async () => {
+  it('marks all that are listed, and none the person hasn’t been shown', async () => {
     core.on(path, () => list(record('a'), record('b')));
     await start();
     await markRead();
     expect(notifications.unread).toBe(0);
     await markRead();
-    expect(bodies()).toEqual([{ all: true }]);
+    expect(bodies()).toEqual([{ ids: ['a', 'b'] }]);
   });
 
   it('tells the core of those it couldn’t once the stream is back, by ID', async () => {
@@ -256,7 +307,7 @@ describe('markRead', () => {
     await vi.advanceTimersByTimeAsync(1000);
     FakeEventSource.last.open();
     await settle();
-    expect(bodies()).toEqual([{ all: true }, { ids: ['a', 'b'] }]);
+    expect(bodies()).toEqual([{ ids: ['a', 'b'] }, { ids: ['a', 'b'] }]);
     // The core's answer still said unread: read stays read.
     expect(notifications.unread).toBe(0);
     await load();

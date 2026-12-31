@@ -48,6 +48,24 @@ export function safariLink(link: string): string | undefined {
 
 const lower = (scheme: string) => scheme.toLowerCase();
 
+/**
+ * An app path as it may be opened from a notification: one to the notifications page without its
+ * `go`, or a tap on this one would lead to the site of another, which this one never named.
+ */
+export function withoutGo(path: string): string {
+  // Any origin will do: only the path is read. Its spelling is undone as the router undoes it.
+  const url = new URL(path, 'https://app.invalid');
+  let name: string;
+  try {
+    name = decodeURIComponent(url.pathname).replace(/^\/+|\/+$/g, '');
+  } catch {
+    return path;
+  }
+  if (name !== 'notifications' || !url.searchParams.has('go')) return path;
+  url.searchParams.delete('go');
+  return `/notifications${url.search}${url.hash}`;
+}
+
 /** Where an external link is gone to from the app's own window; undefined for any other link. */
 export function wayOut(link: string | undefined, opens: 'safari' | 'direct'): string | undefined {
   if (!link) return undefined;

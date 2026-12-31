@@ -9,6 +9,7 @@ import {
   emptyHistory,
   fetched,
   markedRead,
+  whenLabel,
   withStored,
   type History,
 } from './model.js';
@@ -181,4 +182,15 @@ describe('ageLabel', () => {
   ])('%s min ago is %s', (minutes, label) => expect(ageLabel(ago(minutes), now)).toBe(label));
 
   it('is empty for no time', () => expect(ageLabel('', now)).toBe(''));
+});
+
+describe('whenLabel', () => {
+  const now = new Date(2026, 11, 31, 12, 0, 0);
+  it.each([
+    [new Date(2026, 11, 31, 2, 52), '02:52'],
+    [new Date(2026, 11, 30, 14, 5), '30 Dec, 14:05'],
+    [new Date(2025, 11, 30, 14, 5), '30 Dec 2025, 14:05'],
+  ])('%s is %s', (at, label) => expect(whenLabel(at.toISOString(), now)).toBe(label));
+
+  it('is empty for no time', () => expect(whenLabel('', now)).toBe(''));
 });
