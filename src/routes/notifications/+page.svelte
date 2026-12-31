@@ -12,6 +12,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import Detail from '#lib/notifications/Detail.svelte';
+  import DoneBar from '#lib/notifications/DoneBar.svelte';
   import Enable from '#lib/notifications/Enable.svelte';
   import Settings from '#lib/notifications/Settings.svelte';
   import Row from '#lib/notifications/Row.svelte';
@@ -350,6 +351,7 @@
       </p>
     {/if}
   {/if}
+  {#if !settings}<DoneBar />{/if}
 </div>
 
 <style>

@@ -8,10 +8,12 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import Switch from '#lib/ui/Switch.svelte';
   import Enable from './Enable.svelte';
-  import { hasRow, muteLabel, rowLabel, unmuted, withRow } from './mutes.js';
+  import Parts from './Parts.svelte';
+  import { hasRow, muteLabel, muteParts, rowLabel, senderKind, unmuted, withRow } from './mutes.js';
   import {
     blocked,
     changeSettings,
+    failureText,
     hasPushSettings,
     push,
     pushEvents,
@@ -31,39 +33,50 @@
   // The bar below the header has the stopped ones' reason already.
   const error = $derived(push.state === 'stopped' ? '' : push.error);
 
-  let turning = $state(false);
-  async function turn(run: () => Promise<void>) {
+  // What is said while it is under way.
+  let turning = $state('');
+  async function turn(run: () => Promise<void>, words: string) {
     if (turning) return;
-    turning = true;
+    turning = words;
     try {
       // Called in the tap itself: turning on asks for the permission before anything else.
       await run();
     } finally {
-      turning = false;
+      turning = '';
     }
   }
 
   let testing = $state(false);
   let tested = $state('');
+  // What came of a test is of the subscription there was.
+  let tests = 0;
+  $effect(() => {
+    if (push.state === 'on') return;
+    tests++;
+    tested = '';
+    testing = false;
+  });
   async function test() {
     if (testing || !live) return;
+    const mine = ++tests;
     testing = true;
     tested = '';
-    tested = await testPush();
+    const answer = await testPush();
+    if (mine !== tests) return;
+    tested = answer;
     testing = false;
   }
 
   // Why a change couldn't be saved, by what it was of. The newest try of each says.
-  let failed = $state<Record<string, string>>({});
+  let failed = $state.raw<Record<string, unknown>>({});
   const tries: Record<string, number> = {};
   async function save(what: string, change: SettingsChange) {
     const mine = (tries[what] = (tries[what] ?? 0) + 1);
-    failed[what] = '';
+    failed = { ...failed, [what]: undefined };
     try {
       await changeSettings(change);
     } catch (e) {
-      if (mine !== tries[what]) return;
-      failed[what] = `Couldn't save it: ${e instanceof Error ? e.message : String(e)}`;
+      if (mine === tries[what]) failed = { ...failed, [what]: e };
     }
   }
 
@@ -76,9 +89,11 @@
 
   // Begins a line. An app's name stays as its sender wrote it.
   function lineOf(mute: PushMute) {
-    const label = muteLabel(mute);
-    return mute.app && !mute.all ? label : label[0].toUpperCase() + label.slice(1);
+    const [first, ...rest] = muteParts(mute);
+    if (first.name) return [first, ...rest];
+    return [{ text: capital(first.text) }, ...rest];
   }
+  const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1);
 </script>
 
 <h1>Notification settings</h1>
@@ -90,7 +105,12 @@
     {#if error}
       <div class="card said">
         <p class="error" role="alert">{error}</p>
-        <button type="button" class="plain" aria-disabled={turning} onclick={() => turn(tryAgain)}>
+        <button
+          type="button"
+          class="plain"
+          aria-disabled={!!turning}
+          onclick={() => turn(tryAgain, 'Trying again…')}
+        >
           Try again
         </button>
       </div>
@@ -102,24 +122,26 @@
       <Switch
         label="Notifications on this device"
         on={wanted}
-        disabled={turning}
-        onchange={(on) => void turn(on ? turnOn : turnOff)}
+        disabled={!!turning}
+        onchange={(on) => void (on ? turn(turnOn, 'Turning on…') : turn(turnOff, 'Turning off…'))}
       />
       <div class="about" role="status">
-        {#if push.state === 'denied'}
+        {#if turning}
+          <p>{turning}</p>
+        {:else if push.state === 'denied'}
           <p>{blocked}</p>
         {:else if push.state === 'stopped'}
           <p>Turn them on again above, or off here.</p>
         {/if}
-        {#if error}<p class="error">{error}</p>{/if}
+        {#if error && !turning}<p class="error">{error}</p>{/if}
       </div>
       {#if error}
         <div class="actions">
           <button
             type="button"
             class="plain"
-            aria-disabled={turning}
-            onclick={() => turn(tryAgain)}
+            aria-disabled={!!turning}
+            onclick={() => turn(tryAgain, 'Trying again…')}
           >
             Try again
           </button>
@@ -154,7 +176,9 @@
                 describedby={waits}
                 onchange={(on) => void save(row, (s) => withRow(s, row, on))}
               >
-                {#if failed[row]}<p class="error under" role="alert">{failed[row]}</p>{/if}
+                {#if failureText(failed[row])}
+                  <p class="error under" role="alert">{failureText(failed[row])}</p>
+                {/if}
               </Switch>
             </li>
           {/each}
@@ -163,22 +187,25 @@
 
       <section aria-labelledby="push-muted">
         <h2 id="push-muted" tabindex="-1" bind:this={mutedHeading}>Muted</h2>
-        {#if failed.muted}<p class="error" role="alert">{failed.muted}</p>{/if}
+        {#if failureText(failed.muted)}
+          <p class="error" role="alert">{failureText(failed.muted)}</p>
+        {/if}
         {#if settings.muted.length}
           <ul class="card" data-muted>
             {#each settings.muted as mute, i (i)}
               <li class="mute">
                 <span class="who">
-                  <bdi>{lineOf(mute)}</bdi>
-                  {#if mute.source.kind === 'token'}<span class="kind">A token</span>
-                  {:else if mute.source.kind === 'machine'}<span class="kind">A machine</span>{/if}
+                  <span><Parts parts={lineOf(mute)} /></span>
+                  {#if senderKind(mute.source)}
+                    <span class="kind">{capital(senderKind(mute.source))}</span>
+                  {/if}
                 </span>
                 <button
                   type="button"
                   class="plain"
                   aria-disabled={!live}
                   aria-describedby={waits}
-                  aria-label={`Unmute ${muteLabel(mute)}`}
+                  aria-label={`Unmute ${[muteLabel(mute), senderKind(mute.source)].filter(Boolean).join(', ')}`}
                   onclick={() => {
                     if (live) unmute(mute);
                   }}
@@ -263,6 +290,10 @@
     gap: 6px;
     padding: 0 18px;
     font-size: 14px;
+  }
+
+  .about p:last-child {
+    margin-bottom: 12px;
   }
 
   .actions {

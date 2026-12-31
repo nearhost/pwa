@@ -13,6 +13,7 @@ import {
   changeSettings,
   confirmPush,
   declinePush,
+  failureText,
   forgetPush,
   push,
   pushSettings,
@@ -740,6 +741,18 @@ describe('whether they are wanted', () => {
     expect(pushWanted()).toBe(false);
   });
 
+  it('is off when neither side could be told that stopped ones are', async () => {
+    await wasOn(new Subscription('https://push.example.com/had'));
+    browser.permission = 'denied';
+    await confirmPush();
+    expect(push.state).toBe('stopped');
+    core.on('DELETE /api/v1/push/subscription', () => problem(500, 'control.internal', 'Broken'));
+    browser.subscription!.unsubscribe.mockRejectedValue(new DOMException('no', 'AbortError'));
+    await turnOff();
+    expect(push).toEqual({ state: 'off', error: "Couldn't turn off notifications: Broken" });
+    expect(pushWanted()).toBe(false);
+  });
+
   it('is so again when turning off did nothing', async () => {
     await confirmPush();
     await turnOn();
@@ -841,7 +854,9 @@ describe('changeSettings', () => {
     const second = changeSettings(set('devices', true));
     await vi.waitFor(() => expect(answers).toHaveLength(1));
     answers[0](problem(400, 'notify.invalid', 'Not that one'));
-    await expect(first).rejects.toThrow('Not that one');
+    await expect(first).rejects.toThrow("Couldn't save it: Not that one");
+    // An answer from the core leaves nothing to ask.
+    expect(core.count('GET /api/v1/push')).toBe(1);
     await vi.waitFor(() => expect(answers).toHaveLength(2));
     expect(pushSettings()?.off).toEqual(['devices']);
     answers[1](done());
@@ -861,12 +876,85 @@ describe('changeSettings', () => {
     expect(pushSettings()?.off).toEqual(['projects']);
   });
 
-  it('says that the core cannot be reached, in words', async () => {
-    core.on('PUT /api/v1/push/settings', () => {
-      throw new TypeError('Failed to fetch');
-    });
-    await expect(changeSettings(set('projects', true))).rejects.toThrow("Can't reach leto");
+  const lost = () => {
+    throw new TypeError('Failed to fetch');
+  };
+  const has = (off: string[]) => () =>
+    json(info({ settings: { off, muted: [] } as unknown as PushSettings }));
+
+  it('takes a change back that got lost, once the core says it lacks it', async () => {
+    core.on('PUT /api/v1/push/settings', lost);
+    await expect(changeSettings(set('projects', true))).rejects.toThrow(
+      "Couldn't save it: Can't reach leto",
+    );
+    expect(core.count('GET /api/v1/push')).toBe(2);
     expect(pushSettings()?.off).toEqual([]);
+  });
+
+  it('keeps a change the core took, though its answer was lost', async () => {
+    core.on('PUT /api/v1/push/settings', () => {
+      core.on('GET /api/v1/push', has(['projects']));
+      return lost();
+    });
+    await changeSettings(set('projects', true));
+    expect(pushSettings()?.off).toEqual(['projects']);
+  });
+
+  it('says it cannot tell while the reading fails too, and reads before the next save', async () => {
+    core.on('PUT /api/v1/push/settings', lost);
+    core.on('GET /api/v1/push', lost);
+    const failure = await changeSettings(set('projects', true)).catch((e: unknown) => e);
+    expect(failureText(failure)).toBe("Can't tell whether it was saved: Can't reach leto");
+    // Still not to be reached: this one was never sent.
+    core.on('PUT /api/v1/push/settings', done);
+    const next = await changeSettings(set('devices', true)).catch((e: unknown) => e);
+    expect(failureText(next)).toBe("Couldn't save it: Can't reach leto");
+    expect(puts()).toHaveLength(1);
+    // The core had taken the first.
+    core.on('GET /api/v1/push', has(['projects']));
+    await changeSettings(set('devices', true));
+    expect(puts()[1].off).toEqual(['projects', 'devices']);
+    expect(pushSettings()?.off).toEqual(['projects', 'devices']);
+    expect(failureText(failure)).toBe('');
+  });
+
+  it('shows what the core has at the next confirmation after not knowing', async () => {
+    core.on('PUT /api/v1/push/settings', lost);
+    core.on('GET /api/v1/push', lost);
+    const failure = await changeSettings(set('projects', true)).catch((e: unknown) => e);
+    core.on('GET /api/v1/push', has(['projects']));
+    await confirmPush();
+    expect(pushSettings()?.off).toEqual(['projects']);
+    expect(failureText(failure)).toBe('');
+  });
+
+  it('ends a save that takes too long, so that it cannot pass the next', async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    stop();
+    const fetch: typeof core.fetch = (input, init) => {
+      if (init?.method === 'PUT') signals.push(init.signal);
+      return core.fetch(input, init);
+    };
+    stop = startState(createClient({ fetch }), { EventSource: FakeEventSource });
+    core.on('PUT /api/v1/push/settings', () => new Promise(() => {}));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const first = changeSettings(set('projects', true)).catch((e: unknown) => e);
+    const second = changeSettings(set('devices', true));
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    expect(signals[0]?.aborted).toBe(false);
+    core.on('PUT /api/v1/push/settings', done);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(failureText(await first)).toMatch(/^Couldn't save it: Can't reach/);
+    await second;
+    expect(core.calls.slice(-3).map((c) => `${c.method} ${c.path}`)).toEqual([
+      'PUT /api/v1/push/settings',
+      'GET /api/v1/push',
+      'PUT /api/v1/push/settings',
+    ]);
+    expect(puts()[1].off).toEqual(['devices']);
+    expect(pushSettings()?.off).toEqual(['devices']);
   });
 
   it('says that the browser is no longer paired by the state', async () => {
@@ -910,6 +998,15 @@ describe('testPush', () => {
       ]),
     );
     expect(await testPush()).toBe("It couldn't be delivered: the push service said 403");
+    // Sending the subscription again clears why on the core, so it is asked for first.
+    await vi.waitFor(() => expect(bodies()).toHaveLength(2));
+    const calls = core.calls.map((c) => `${c.method} ${c.path}`);
+    expect(calls.lastIndexOf('PUT /api/v1/push/subscription')).toBeGreaterThan(
+      calls.indexOf('GET /api/v1/devices'),
+    );
+    expect(calls.lastIndexOf('GET /api/v1/push')).toBeGreaterThan(
+      calls.indexOf('GET /api/v1/devices'),
+    );
     core.on('GET /api/v1/devices', () => problem(500, 'control.internal'));
     expect(await testPush()).toBe("It couldn't be delivered to this device's push service.");
   });

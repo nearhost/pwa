@@ -5,36 +5,37 @@
   import { tick } from 'svelte';
   import { appState } from '#lib/state.svelte.js';
   import Icon from '#lib/ui/Icon.svelte';
-  import { isMuted, type Shown } from './model.js';
-  import { hasRow, muteChoices, rowLabel, withRow } from './mutes.js';
+  import type { Shown } from './model.js';
+  import { hasRow, leftOut, muteChoices, rowChoice, type MuteChoice } from './mutes.js';
+  import Parts from './Parts.svelte';
+  import { sayDone } from './done.svelte.js';
+  import { textOf } from './payload.js';
   import {
     changeSettings,
     hasPushSettings,
     pushEvents,
     pushSettings,
     pushWanted,
-    type SettingsChange,
   } from './push.svelte.js';
 
   let {
     n,
-    error = $bindable(''),
+    error = $bindable(),
   }: {
     n: Shown;
-    /** Why the last change couldn't be saved. */
-    error?: string;
+    /** Why the last change couldn't be saved (failureText). */
+    error?: unknown;
   } = $props();
 
   const uid = $props.id();
   const settings = $derived(pushSettings());
-  const items = $derived.by((): { label: string; on?: boolean; change: SettingsChange }[] => {
+  const row = $derived(n.source.kind === 'nearhost' ? n.event : undefined);
+  const items = $derived.by((): MuteChoice[] => {
     if (!settings || !pushWanted() || !hasPushSettings()) return [];
-    const row = n.source.kind === 'nearhost' ? n.event : undefined;
     if (!row) return muteChoices(settings, n);
-    if (!pushEvents().includes(row)) return [];
-    const on = hasRow(settings, row);
-    return [{ label: rowLabel(row), on, change: (s) => withRow(s, row, !on) }];
+    return pushEvents().includes(row) ? [rowChoice(row, hasRow(settings, row))] : [];
   });
+  const mark = $derived(leftOut(settings, n));
   const live = $derived(appState.connection === 'live');
   const machine = $derived(appState.session?.machine || 'this machine');
 
@@ -88,15 +89,17 @@
 
   // The newest try's failure is the one to tell.
   let tries = 0;
-  async function choose(change: SettingsChange) {
+  async function choose({ change, done }: MuteChoice) {
     if (!live) return;
     const mine = ++tries;
-    error = '';
+    error = undefined;
+    sayDone(undefined);
     hide();
     try {
       await changeSettings(change);
+      if (mine === tries && done) sayDone(done);
     } catch (e) {
-      if (mine === tries) error = `Couldn't save it: ${e instanceof Error ? e.message : String(e)}`;
+      if (mine === tries) error = e;
     }
   }
 </script>
@@ -111,7 +114,7 @@
       aria-haspopup="menu"
       aria-expanded={open}
       aria-controls={open ? `${uid}-menu` : undefined}
-      aria-label={`Options for ${n.title}${isMuted(settings, n) ? ', muted' : ''}`}
+      aria-label={`Options for ${n.title}${mark && `, ${mark.toLowerCase()}`}`}
       bind:this={button}
       onclick={() => (open ? hide() : void show())}
     >
@@ -119,26 +122,28 @@
     </button>
     {#if open}
       <div class="list" class:up>
+        {#if row}<p id={`${uid}-about`}>Notify this device about</p>{/if}
         <div
           role="menu"
           tabindex="-1"
           {onkeydown}
           id={`${uid}-menu`}
-          aria-label={`Options for ${n.title}`}
+          aria-label={row ? undefined : `Options for ${n.title}`}
+          aria-labelledby={row ? `${uid}-about` : undefined}
           bind:this={menu}
         >
-          {#each items as { label, on, change } (label)}
+          {#each items as item (textOf(item.parts))}
             <button
               type="button"
-              role={on === undefined ? 'menuitem' : 'menuitemcheckbox'}
-              aria-checked={on}
+              role={row ? 'menuitemcheckbox' : 'menuitem'}
+              aria-checked={row ? !mark : undefined}
               aria-disabled={!live}
               aria-describedby={live ? undefined : `${uid}-waits`}
               tabindex="-1"
-              onclick={() => choose(change)}
+              onclick={() => choose(item)}
             >
-              <bdi>{label}</bdi>
-              {#if on}<Icon name="check" size={18} stroke={2} />{/if}
+              <span><Parts parts={item.parts} /></span>
+              {#if row && !mark}<Icon name="check" size={18} stroke={2} />{/if}
             </button>
           {/each}
         </div>

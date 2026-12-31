@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type { NotificationSource, PushSettings } from '#lib/api/types.js';
-import { muteChoices, muted, muteLabel, rowLabel, unmuted, withRow } from './mutes.js';
+import {
+  leftOut,
+  muteChoices,
+  muted,
+  muteLabel,
+  muteParts,
+  rowLabel,
+  senderKind,
+  unmuted,
+  withRow,
+} from './mutes.js';
+import { textOf } from './payload.js';
 
 const mini: NotificationSource = { kind: 'machine', name: 'mini' };
 const token: NotificationSource = { kind: 'token', name: 'mini' };
 const settings = (muted: PushSettings['muted'] = []): PushSettings => ({ off: [], muted });
 const said = (s: PushSettings, n: Parameters<typeof muteChoices>[1]) =>
-  muteChoices(s, n).map((c) => c.label);
+  muteChoices(s, n).map((c) => textOf(c.parts));
 
 describe('the rows', () => {
   it('have the words for each, and an unknown one its own name', () => {
@@ -81,6 +92,32 @@ describe('muting', () => {
     expect(unmuted(s, mute).muted).toEqual([other]);
     // All of a source isn't one app of it.
     expect(unmuted(s, { source: mini, all: true }).muted).toEqual([other, mute]);
+  });
+
+  it('sets each name in it apart', () => {
+    const names = (mute: PushSettings['muted'][number]) =>
+      muteParts(mute)
+        .filter((p) => p.name)
+        .map((p) => p.text);
+    expect(names({ source: mini, app: 'backup' })).toEqual(['backup', 'mini']);
+    expect(names({ source: mini, all: true })).toEqual(['mini']);
+    expect(names({ source: mini })).toEqual(['mini']);
+  });
+
+  it('tells two of the same name apart by their kind, once', () => {
+    expect(senderKind(mini)).toBe('a machine');
+    expect(senderKind(token)).toBe('a token');
+    expect(senderKind({ kind: 'token', name: 'nearhost' })).toBe('');
+    expect(senderKind({ kind: 'nearhost', name: 'leto' })).toBe('');
+  });
+
+  it('is shown apart from a row that is off', () => {
+    const s: PushSettings = { off: ['devices'], muted: [{ source: mini, all: true }] };
+    const own = { kind: 'nearhost', name: 'leto' } as const;
+    expect(leftOut(s, { source: own, event: 'devices' })).toBe('Off');
+    expect(leftOut(s, { source: mini, app: 'backup' })).toBe('Muted');
+    expect(leftOut(s, { source: own, event: 'projects' })).toBe('');
+    expect(leftOut(undefined, { source: mini })).toBe('');
   });
 
   it('is said by who is muted', () => {

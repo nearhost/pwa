@@ -124,8 +124,12 @@ async function confirm(current: () => boolean): Promise<void> {
     throw error;
   }
   if (!current()) return;
-  // Settings saved since it was asked are newer than the ones it answered with.
-  info = info && saves !== before ? { ...read, settings: info.settings } : read;
+  // What a save has told since it was asked is newer than its answer.
+  if (info && saves !== before) info = { ...read, settings: info.settings };
+  else {
+    info = read;
+    unsure = false;
+  }
   if (!read.available) return become('not-networked');
   if (!hasPush()) return become(isIOSTab() ? 'needs-home-screen' : 'unsupported');
 
@@ -242,8 +246,9 @@ async function off(current: () => boolean): Promise<void> {
   if (!current()) return;
   const missed = await endOnCore(current);
   if (!current() || missed === 'refused') return;
-  // Either side alone ends them. With neither they are still on, if they were.
-  if (!missed || unsubscribed) become('off');
+  // Either side alone ends them. With neither they are still on, if they were; any that didn't work
+  // are given up all the same, and the next confirmation tells the core.
+  if (!missed || unsubscribed || !wasOn) become('off');
   if (!missed) return;
   if (!unsubscribed && wasOn) {
     await storage(setFlags({ wanted: true }));
@@ -276,32 +281,92 @@ export const pushSettings = (): PushSettings | undefined => settings;
 
 // The saves take turns: each holds all the settings, so one may not pass another.
 let lastSave: Promise<unknown> = Promise.resolve();
-// How many the core has taken.
+// How often what the core has was learnt from a save, or was lost with one.
 let saves = 0;
+// A save got no answer, nor did the question what the core has now: it may have taken it.
+let unsure = $state(false);
+
+/** Why a change to the settings isn't there, as a sentence. */
+class Unsaved extends Error {
+  constructor(
+    message: string,
+    /** Whether it is there after all can't be told. */
+    readonly unsure = false,
+  ) {
+    super(message);
+  }
+}
+
+/** What to say of a failed changeSettings; nothing more once the core has said what it has. */
+export function failureText(error: unknown): string {
+  if (error instanceof Unsaved && error.unsure && !unsure) return '';
+  return error instanceof Error ? error.message : '';
+}
 
 /**
  * Makes change to this device's settings, at once, and saves it. If that fails, only this change
- * is taken back, and it rejects with why. change may run more than once.
+ * is taken back, and it rejects with why (failureText). change may run more than once, and must
+ * leave settings that have it already as they are.
  */
 export function changeSettings(change: SettingsChange): Promise<void> {
   const since = signedIn;
   changes = [...changes, change];
   const save = lastSave.then(async () => {
     try {
-      if (since !== signedIn || !info) return;
-      const next = change(info.settings);
-      await answered(apiClient().send('PUT', '/v1/push/settings', next));
-      if (since !== signedIn) return;
-      saves++;
-      info = { ...info, settings: next };
-    } catch (error) {
-      if (since === signedIn && !refused(error)) throw error;
+      await saveNow(change, () => since === signedIn);
     } finally {
       changes = changes.filter((c) => c !== change);
     }
   });
   lastSave = save.catch(() => {});
   return save;
+}
+
+async function saveNow(change: SettingsChange, current: () => boolean): Promise<void> {
+  const failed = "Couldn't save it";
+  if (!current() || !info) return;
+  const end = new AbortController();
+  let sent = false;
+  try {
+    // The whole of the settings is sent, so what the core has must be known.
+    if (unsure) await readSettings(current);
+    if (!current()) return;
+    const next = change(info.settings);
+    sent = true;
+    await answered(apiClient().send('PUT', '/v1/push/settings', next, { signal: end.signal }));
+    if (current()) haveSettings(next);
+    return;
+  } catch (error) {
+    // One that took too long must not reach the core after the next.
+    end.abort();
+    if (!current() || refused(error)) return;
+    if (!sent || error instanceof ApiError) throw new Unsaved(because(failed, error));
+    // Its answer was lost, so the core may have taken it all the same.
+    saves++;
+    unsure = true;
+    try {
+      await readSettings(current);
+    } catch (again) {
+      if (!current() || refused(again)) return;
+      throw new Unsaved(because("Can't tell whether it was saved", again), true);
+    }
+    if (!current() || has(info.settings, change)) return;
+    throw new Unsaved(because(failed, error));
+  }
+}
+
+const has = (settings: PushSettings, change: SettingsChange) =>
+  JSON.stringify(change(settings)) === JSON.stringify(settings);
+
+async function readSettings(current: () => boolean): Promise<void> {
+  const read = await answered(apiClient().get('/v1/push'));
+  if (current()) haveSettings(read.settings);
+}
+
+function haveSettings(settings: PushSettings) {
+  saves++;
+  unsure = false;
+  if (info) info = { ...info, settings };
 }
 
 /**
@@ -316,13 +381,15 @@ export async function testPush(): Promise<string> {
     const { delivered, reason } = await answered(apiClient().send('POST', '/v1/push/test'));
     if (since !== signedIn) return '';
     if (delivered > 0) return 'Sent. It should arrive in a few seconds.';
+    // Before the subscription is sent again, which clears it on the core.
+    const why = reason === 'push-failed' ? await lastError() : '';
+    if (since !== signedIn) return '';
     // It isn't as this app has it: this finds out, and sends the subscription again.
     void confirmPush();
     if (reason === 'not-networked')
       return `${machine} doesn't serve the network, so it can't push.`;
     if (reason === 'no-devices')
       return `${machine} wasn't set to push to this device. Try again in a moment.`;
-    const why = await lastError();
     return why
       ? `It couldn't be delivered: ${why}`
       : "It couldn't be delivered to this device's push service.";
@@ -355,6 +422,7 @@ export async function forgetPush(): Promise<void> {
   queued = undefined;
   info = undefined;
   changes = [];
+  unsure = false;
   wanted = false;
   become('loading');
   try {

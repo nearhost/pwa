@@ -80,19 +80,35 @@ export function parsePush(data: string | undefined): PushPayload {
 }
 
 // A machine or a token that the user called Nearhost must not read as Nearhost itself.
-function senderName({ kind, name }: NotificationSource): string {
+export function senderName({ kind, name }: NotificationSource): string {
   if (name.trim().toLowerCase() !== 'nearhost') return name;
   return `${name} (${kind === 'token' ? 'a token' : 'a machine'})`;
 }
 
-/** Who sent it, in words: "disk-check on studio", "builder via uptime-bot", "Nearhost on leto". */
-export function sourceLabel({ app, source }: Pick<PushPayload, 'app' | 'source'>): string {
-  const { kind, name } = source;
-  if (kind === 'nearhost') return name ? `Nearhost on ${name}` : 'Nearhost';
-  if (!name) return app ? `${app} from an unknown sender` : 'Unknown sender';
-  if (!app) return senderName(source);
-  return `${app} ${kind === 'token' ? 'via' : 'on'} ${senderName(source)}`;
+/** A piece of a label: a name that somebody gave, or the words between names. */
+export interface LabelPart {
+  text: string;
+  /** Set apart on the page (<bdi>), as a name may be written in either direction. */
+  name?: boolean;
 }
+
+/** sourceLabel, with each name apart. */
+export function sourceParts({ app, source }: Pick<PushPayload, 'app' | 'source'>): LabelPart[] {
+  const { kind, name } = source;
+  if (kind === 'nearhost') {
+    return name ? [{ text: 'Nearhost on ' }, { text: name, name: true }] : [{ text: 'Nearhost' }];
+  }
+  const by: LabelPart[] = app ? [{ text: app, name: true }] : [];
+  if (!name) return [...by, { text: app ? ' from an unknown sender' : 'Unknown sender' }];
+  if (app) by.push({ text: kind === 'token' ? ' via ' : ' on ' });
+  return [...by, { text: senderName(source), name: true }];
+}
+
+/** Who sent it, in words: "disk-check on studio", "builder via uptime-bot", "Nearhost on leto". */
+export const sourceLabel = (n: Pick<PushPayload, 'app' | 'source'>): string =>
+  textOf(sourceParts(n));
+
+export const textOf = (parts: LabelPart[]): string => parts.map((p) => p.text).join('');
 
 // renotify is not in TypeScript's NotificationOptions.
 type ShownOptions = NotificationOptions & { renotify?: boolean };
