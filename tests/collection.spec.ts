@@ -1046,9 +1046,13 @@ test('a video whose transfer broke before its details is shown, and an unsupport
   await page.goto('/files/m/C1');
   await attached(api);
   await expect(list(page).getByText('0:03')).toHaveCount(2);
+  // WebKit may still be asking for the still of the one before, which isn't the one to break.
+  const again = (route: Route) => route.request().url().includes(encodeURIComponent('T14:22:00Z'));
   let broken = 0;
   answers.set(demo.Name, (route) =>
-    route.request().method() === 'GET' && broken++ === 0 ? route.abort() : route.fallback(),
+    again(route) && route.request().method() === 'GET' && broken++ === 0
+      ? route.abort()
+      : route.fallback(),
   );
   answers.set(other.Name, (route) =>
     route.fulfill({ contentType: 'video/mp4', body: 'not what it says it is' }),
@@ -1059,6 +1063,7 @@ test('a video whose transfer broke before its details is shown, and an unsupport
   await expect(tile(page, demo.Name).locator('video')).toHaveCount(1);
   const questions = (name: string) =>
     asked.filter((r) => r.v === v && r.method === 'HEAD' && r.path.endsWith(`/${name}`)).length;
+  expect(broken).toBeGreaterThan(0);
   expect(questions(demo.Name)).toBe(1);
   expect(questions(other.Name)).toBe(2);
 });
