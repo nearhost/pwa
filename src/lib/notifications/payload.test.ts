@@ -204,9 +204,23 @@ describe('shown', () => {
     );
   });
 
-  it('tags by core and ID without a key, as two cores may use one ID', () => {
-    expect(shown({ ...full, key: undefined }).options.tag).toBe('["core-1","n1"]');
-    expect(shown({ ...full, key: undefined, core: 'core-2' }).options.tag).toBe('["core-2","n1"]');
+  it('tags by sender and ID without a key, so one sent to two linked cores shows once', () => {
+    const plain = { ...full, key: undefined };
+    const { tag } = shown(plain).options;
+    expect(tag).toBe('["machine","mini","disk-check","","n1"]');
+    expect(shown({ ...plain, core: 'core-2' }).options.tag).toBe(tag);
+  });
+
+  it('shows two with one ID apart when their senders differ, or one has it as its key', () => {
+    const plain = { ...full, key: undefined, core: 'core-2' };
+    const tags = [
+      { ...full, key: undefined },
+      { ...plain, app: 'backup' },
+      { ...plain, source: { kind: 'token', name: 'mini' } as const },
+      { ...plain, source: { kind: 'machine', name: 'apollo' } as const },
+      { ...plain, key: 'n1' },
+    ].map((n) => shown(n).options.tag);
+    expect(new Set(tags).size).toBe(5);
   });
 
   it('sounds again for a replacement, and only where there is a key', () => {

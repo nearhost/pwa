@@ -124,9 +124,10 @@ export function shown(n: PushPayload): { title: string; options: ShownOptions } 
     options: {
       body: n.body ? `${n.body}\n${from}` : from,
       // A notification with the same tag takes the old one's place, and renotify has it heard.
-      // That holds whichever of two linked cores sent either, so a key's has no core in it; an ID
-      // is one core's. As JSON, since any part may hold whatever would join them.
-      tag: JSON.stringify(n.key ? [source.kind, source.name, n.app ?? '', n.key] : [core, id]),
+      // Without a key it is the ID's, with a part more, so that no key is taken for an ID. Neither
+      // has the core in it: what one sender sent to two linked cores shows once. As JSON, since
+      // any part may hold whatever would join them.
+      tag: JSON.stringify([source.kind, source.name, n.app ?? '', ...(n.key ? [n.key] : ['', id])]),
       ...(n.key && { renotify: true }),
       data: { id, core, source, link, approval, cut },
     },
