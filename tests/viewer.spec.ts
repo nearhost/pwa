@@ -1,0 +1,1025 @@
+import { expect, test, type Page } from './test.js';
+import type { Locator, Route } from '@playwright/test';
+import { envelope, fakeApi, type FakeApi, type FakeApiOptions } from './fake-api.js';
+import { heroes } from './fixtures.js';
+import { schemes, sizes } from './sizes.js';
+import type { State } from '../src/lib/api/types.js';
+
+type Collection = NonNullable<State['media']>[number];
+type MediaFile = Collection['Files'][number];
+
+const [linen, stack, split, type, demo, sound] = heroes.Files;
+const file = (like: MediaFile, Name: string, Caption = ''): MediaFile => ({
+  ...like,
+  Name,
+  Caption,
+  Path: `/Users/ecs/Code/storefront/${Name}`,
+});
+const copies = (like: MediaFile, n: number) =>
+  Array.from({ length: n }, (_, i) => file(like, `${i + 1}-${like.Name}`));
+const collection = (Files: MediaFile[], over: Partial<Collection> = {}): Collection => ({
+  ...heroes,
+  Files,
+  ...over,
+});
+
+const main = (page: Page) => page.locator('main');
+const heading = (page: Page) => page.getByRole('heading', { level: 1 });
+const stage = (page: Page) => main(page).locator('.stage');
+const strip = (page: Page) => main(page).getByRole('navigation', { name: 'Files' });
+const thumbs = (page: Page) => strip(page).getByRole('link');
+/** What is read out as it changes. */
+const said = (page: Page) => main(page).locator('p.visually-hidden[role=status]');
+const grid = (page: Page) => main(page).getByRole('list', { name: 'Files' });
+const next = (page: Page) => stage(page).getByRole('button', { name: 'Next file' });
+const previous = (page: Page) => stage(page).getByRole('button', { name: 'Previous file' });
+const at = (n: number) => new RegExp(`/files/m/C1/${n}$`);
+const onCollection = /\/files\/m\/C1$/;
+
+interface Asked {
+  method: string;
+  path: string;
+  query: string;
+  /** Whether the browser gave it up. */
+  ended: boolean;
+}
+type Answer = (route: Route) => Promise<void>;
+
+/** Serves a set. What is asked of it is in asked; a test may answer a file, by name, its own way. */
+async function serve(page: Page, set: Collection = heroes, opts: FakeApiOptions = {}) {
+  const api = await fakeApi(page, { ...opts, state: { media: [set], ...opts.state } });
+  const asked: Asked[] = [];
+  const answers = new Map<string, Answer>();
+  await page.route(/\/d\/C1\//, async (route) => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    const entry = { method: request.method(), path: pathname, query: search, ended: false };
+    asked.push(entry);
+    page.on('requestfailed', (r) => void (r === request && (entry.ended = true)));
+    const answer = answers.get(decodeURIComponent(pathname.split('/').at(-1)!));
+    await (answer ? answer(route) : route.fallback());
+  });
+  const askedFor = (name: string, method = 'GET') =>
+    asked.filter((r) => r.method === method && r.path.endsWith(`/${encodeURIComponent(name)}`));
+  return { api, asked, askedFor, answers };
+}
+
+/** Holds a file's answer; the function it gives lets it go. */
+function hold(answers: Map<string, Answer>, name: string): () => void {
+  let go = () => {};
+  const held = new Promise<void>((resolve) => (go = resolve));
+  answers.set(name, async (route) => {
+    await held;
+    await route.fallback().catch(() => {});
+  });
+  return go;
+}
+
+const attached = (api: FakeApi) => expect.poll(() => api.streams()).toBeGreaterThan(0);
+
+/** The set comes again: its files have new addresses. */
+async function showAgain(api: FakeApi, set: Collection, seq = 2) {
+  api.state.media = [{ ...set, Opened: `2026-11-27T14:${20 + seq}:00Z` }];
+  await api.send(envelope(seq, { kind: 'config' }));
+}
+
+const width = (img: Locator) => img.evaluate((i: HTMLImageElement) => i.naturalWidth);
+const pictured = (img: Locator, w = 640) => expect.poll(() => width(img)).toBe(w);
+
+async function fits(page: Page) {
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+}
+
+/** Standalone is emulated where the app reads it, as in shell.spec.ts. */
+async function installed(page: Page) {
+  await page.addInitScript(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = (query: string) =>
+      /display-mode:\s*standalone/.test(query)
+        ? Object.defineProperties(real('all'), {
+            matches: { value: true },
+            media: { value: query },
+          })
+        : real(query);
+  });
+}
+
+type Step = [x: number, y: number];
+
+/**
+ * Fingers on a target, each from a place to another, from its middle in px. Chromium takes real
+ * touches; elsewhere the page gets the pointer events that such touches make.
+ */
+async function touch(
+  page: Page,
+  target: Locator,
+  fingers: [Step, Step][],
+  steps = 5,
+  real = page.context().browser()!.browserType().name() === 'chromium',
+) {
+  const box = (await target.boundingBox())!;
+  const places = (t: number) =>
+    fingers.map(([[x0, y0], [x1, y1]], id) => ({
+      id,
+      x: box.x + box.width / 2 + x0 + (x1 - x0) * t,
+      y: box.y + box.height / 2 + y0 + (y1 - y0) * t,
+    }));
+  if (real) {
+    const cdp = await page.context().newCDPSession(page);
+    const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: object[]) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints } as never);
+    await send('touchStart', places(0));
+    for (let i = 1; i <= steps; i++) await send('touchMove', places(i / steps));
+    await send('touchEnd', []);
+    await cdp.detach();
+    return;
+  }
+  const all = Array.from({ length: steps + 1 }, (_, i) => places(i / (steps || 1)));
+  await page.evaluate((all) => {
+    const on = new Map(all[0].map(({ id, x, y }) => [id, document.elementFromPoint(x, y)!]));
+    const tell = (type: string, { id, x, y }: (typeof all)[0][0]) =>
+      on.get(id)!.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: id + 10,
+          pointerType: 'touch',
+          isPrimary: id === 0,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    for (const p of all[0]) tell('pointerdown', p);
+    for (const points of all.slice(1)) for (const p of points) tell('pointermove', p);
+    for (const p of all.at(-1)!) tell('pointerup', p);
+  }, all);
+}
+const swipe = (page: Page, target: Locator, by: number, [x, y]: Step = [0, 0]) =>
+  touch(page, target, [
+    [
+      [x - by / 2, y],
+      [x + by / 2, y],
+    ],
+  ]);
+const tapAt = (page: Page, target: Locator, place: Step = [0, 0]) =>
+  touch(page, target, [[place, place]], 0);
+
+/** How much larger the picture is drawn than its place. */
+const zoom = (page: Page) =>
+  stage(page)
+    .getByRole('img')
+    .evaluate((i: HTMLElement) => i.getBoundingClientRect().width / i.offsetWidth);
+
+for (const size of sizes) {
+  for (const scheme of schemes) {
+    test.describe(`${size.name}, ${scheme}`, () => {
+      test.use({ viewport: size.viewport, colorScheme: scheme });
+
+      test('one file, with where it is in the set, and the strip', async ({ page }) => {
+        await serve(page);
+        await page.goto('/files/m/C1/2');
+        await expect(heading(page)).toHaveText('Stacked blankets');
+        await expect(main(page).getByText('hero-stack.jpg', { exact: true })).toBeVisible();
+        await expect(main(page).getByText('2 of 6', { exact: true })).toBeVisible();
+        const img = stage(page).getByRole('img', { name: 'Stacked blankets' });
+        await pictured(img);
+        const box = (await img.boundingBox())!;
+        expect(box.width / box.height).toBeCloseTo(16 / 9, 1);
+        await expect(thumbs(page)).toHaveCount(6);
+        await expect(strip(page).locator('[aria-current]')).toHaveAccessibleName(
+          'Stacked blankets',
+        );
+        const phone = size.name === 'phone portrait';
+        await expect(next(page)).toHaveCount(phone ? 0 : 1);
+        await expect(previous(page)).toHaveCount(phone ? 0 : 1);
+        if (phone) expect(box.width).toBe(390);
+        for (const control of await main(page).locator('button, a').all()) {
+          const { width, height } = (await control.boundingBox())!;
+          expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+        }
+        await fits(page);
+      });
+    });
+  }
+}
+
+test('the arrow keys, the buttons and the strip move, and nothing is past the ends', async ({
+  page,
+}) => {
+  await serve(page);
+  await page.goto('/files/m/C1/2');
+  await expect(heading(page)).toHaveText('Stacked blankets');
+  await page.keyboard.press('ArrowRight');
+  await expect(page).toHaveURL(at(3));
+  await expect(heading(page)).toHaveText('Split with a cushion');
+  await expect(main(page).getByText('3 of 6', { exact: true })).toBeVisible();
+  await expect(said(page)).toHaveText('3 of 6, Split with a cushion');
+  await page.keyboard.press('ArrowLeft');
+  await expect(page).toHaveURL(at(2));
+  await previous(page).click();
+  await expect(page).toHaveURL(at(1));
+  await expect(previous(page)).toBeDisabled();
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(200);
+  await expect(page).toHaveURL(at(1));
+  // The keyboard stays on the button, which goes on being there.
+  await next(page).focus();
+  for (const n of [2, 3, 4, 5, 6]) {
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(at(n));
+  }
+  await expect(next(page)).toBeDisabled();
+  await expect(next(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(200);
+  await expect(page).toHaveURL(at(6));
+  await page.keyboard.press('ArrowLeft');
+  await expect(page).toHaveURL(at(5));
+  await thumbs(page).nth(3).click();
+  await expect(page).toHaveURL(at(4));
+  await expect(heading(page)).toHaveText('Type only');
+  // Not the browser's own keys.
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.waitForTimeout(100);
+  await expect(page).toHaveURL(at(4));
+});
+
+test('keys pressed faster than the pages come count, each of them', async ({ page }) => {
+  await serve(page);
+  await page.goto('/files/m/C1/1');
+  await expect(heading(page)).toHaveText('Linen, full width');
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++)
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+  });
+  await expect(page).toHaveURL(at(4));
+});
+
+for (const how of ['Back', 'Escape', 'the link'] as const) {
+  test(`${how} leads to the collection, once, with the file last looked at`, async ({
+    page,
+    browserName,
+  }) => {
+    await serve(page);
+    await page.goto('/files');
+    await page.locator('a[href="/files/m/C1"]').first().click();
+    await grid(page)
+      .getByRole('link', { name: /^Stacked/ })
+      .click();
+    await expect(page).toHaveURL(at(2));
+    for (const n of [3, 4]) {
+      await page.keyboard.press('ArrowRight');
+      await expect(page).toHaveURL(at(n));
+    }
+    if (how === 'Back') await page.goBack();
+    else if (how === 'Escape') await page.keyboard.press('Escape');
+    else await main(page).getByRole('link', { name: 'Back to Homepage hero options' }).click();
+    await expect(page).toHaveURL(onCollection);
+    await expect(grid(page).getByRole('link', { name: /^Type only/ })).toBeFocused();
+    // It is the entry it was, not another.
+    if (browserName !== 'webkit' || how !== 'Back') {
+      await page.goBack();
+      await expect(page).toHaveURL(/\/files$/);
+    }
+  });
+}
+
+test('opened from a link, Escape leads to the collection too, and not back again', async ({
+  page,
+}) => {
+  await serve(page);
+  await page.goto('/files');
+  await page.goto('/files/m/C1/3');
+  await expect(heading(page)).toHaveText('Split with a cushion');
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(onCollection);
+  await expect(grid(page).getByRole('link', { name: /^Split/ })).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/files$/);
+});
+
+test('the collection is where it was scrolled to, or further for the file last looked at', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serve(page, collection(copies(linen, 30)));
+  await page.goto('/files/m/C1');
+  const tile = (n: number) =>
+    grid(page).getByRole('link', { name: `${n}-hero-linen.jpg`, exact: true });
+  await expect(async () => {
+    await grid(page).evaluate((ul) => ul.scrollTo(0, ul.scrollHeight));
+    expect(await grid(page).getByRole('listitem').count()).toBeGreaterThan(10);
+  }).toPass();
+  await grid(page).evaluate((ul) => ul.scrollTo(0, 1500));
+  await page.waitForTimeout(300);
+  const top = () => grid(page).evaluate((ul) => ul.scrollTop);
+  expect(await top()).toBe(1500);
+  const inView = async () => {
+    for (let n = 1; ; n++) {
+      const box = (await tile(n).boundingBox())!;
+      if (box.y > 200) return n;
+    }
+  };
+  const first = await inView();
+  await tile(first).click();
+  await expect(page).toHaveURL(at(first));
+  await page.keyboard.press('Escape');
+  await expect(tile(first)).toBeFocused();
+  expect(await top()).toBe(1500);
+
+  // Much further on, past what the page had shown.
+  await tile(first).click();
+  await thumbs(page).nth(27).click();
+  await expect(page).toHaveURL(at(28));
+  await pictured(stage(page).getByRole('img'));
+  await page.goBack();
+  await expect(tile(28)).toBeFocused();
+  await expect(tile(28)).toBeInViewport({ ratio: 0.95 });
+  await pictured(tile(28).locator('img'));
+
+  // From elsewhere it starts at the top.
+  await main(page).getByRole('link', { name: 'Back to files' }).click();
+  await page.locator('a[href="/files/m/C1"]').first().click();
+  await expect(tile(1)).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await top()).toBe(0);
+});
+
+test('a video never plays unasked, and stops and lets go of its request as it is left', async ({
+  page,
+}) => {
+  const { askedFor } = await serve(page);
+  await page.goto('/files/m/C1/5');
+  const video = stage(page).locator('video');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(1);
+  expect(
+    await video.evaluate((v: HTMLVideoElement) => [
+      v.paused,
+      v.playsInline,
+      v.controls,
+      v.muted,
+      v.autoplay,
+    ]),
+  ).toEqual([true, true, true, false, false]);
+  // Its own shape, the height of the stage.
+  const box = (await video.boundingBox())!;
+  expect(box.height).toBeGreaterThan(box.width);
+  const element = await video.elementHandle();
+  await element!.evaluate((v) => (v as HTMLVideoElement).play());
+  await page.keyboard.press('ArrowLeft');
+  await expect(heading(page)).toHaveText('Type only');
+  expect(
+    await element!.evaluate((v) => [(v as HTMLVideoElement).paused, v.getAttribute('src')]),
+  ).toEqual([true, null]);
+  // Nor when it is gone back to.
+  const before = askedFor(demo.Name).length;
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => askedFor(demo.Name).length).toBeGreaterThan(before);
+  await page.waitForTimeout(300);
+  expect(await video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+});
+
+test('the arrow keys seek in a player that has the keyboard, and move on without it', async ({
+  page,
+}) => {
+  await serve(page);
+  await page.goto('/files/m/C1/6');
+  await expect(heading(page)).toHaveText('Order placed sound');
+  const seek = stage(page).getByRole('slider');
+  await expect(seek).toBeEnabled();
+  const audio = stage(page).locator('audio');
+  const time = (of: Locator) => of.evaluate((m: HTMLMediaElement) => m.currentTime);
+  await seek.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => time(audio)).toBeGreaterThan(0.05);
+  const was = await time(audio);
+  await stage(page).getByRole('button', { name: 'Play Order placed sound' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => time(audio)).toBeGreaterThan(was);
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(() => time(audio)).toBeCloseTo(was, 1);
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(() => time(audio)).toBe(0);
+  await expect(page).toHaveURL(at(6));
+
+  await thumbs(page).nth(4).focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page).toHaveURL(at(5));
+  const video = stage(page).locator('video');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(1);
+  await video.evaluate((v: HTMLVideoElement) => (v.currentTime = 1));
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => !v.seeking && v.currentTime))
+    .toBeCloseTo(1);
+  await video.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(200);
+  await expect(page).toHaveURL(at(5));
+  await expect.poll(() => time(video)).toBeGreaterThan(1.01);
+});
+
+test.describe('with fingers', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('a swipe moves on, and a vertical one or one past the end doesn’t', async ({ page }) => {
+    await serve(page);
+    await page.goto('/files/m/C1/1');
+    const img = stage(page).getByRole('img');
+    await pictured(img);
+    await swipe(page, img, 120);
+    await page.waitForTimeout(150);
+    await expect(page).toHaveURL(at(1));
+    await swipe(page, img, -120);
+    await expect(page).toHaveURL(at(2));
+    await pictured(stage(page).getByRole('img', { name: 'Stacked blankets' }));
+    await touch(page, img, [
+      [
+        [0, 90],
+        [-60, -90],
+      ],
+    ]);
+    await page.waitForTimeout(150);
+    await expect(page).toHaveURL(at(2));
+    await swipe(page, img, 120);
+    await expect(page).toHaveURL(at(1));
+    // Beside the picture too.
+    await swipe(page, stage(page), -120, [0, 200]);
+    await expect(page).toHaveURL(at(2));
+  });
+
+  test('two fingers and two taps zoom, and a zoomed picture is moved, not left', async ({
+    page,
+  }) => {
+    await serve(page);
+    await page.goto('/files/m/C1/2');
+    const img = stage(page).getByRole('img');
+    await pictured(img);
+    await expect(img).toHaveCSS('touch-action', 'none');
+    await expect(stage(page)).not.toHaveCSS('touch-action', 'none');
+    await touch(page, img, [
+      [
+        [-40, 0],
+        [-80, 0],
+      ],
+      [
+        [40, 0],
+        [80, 0],
+      ],
+    ]);
+    await expect.poll(() => zoom(page)).toBeCloseTo(2, 1);
+    const left = async () => (await img.boundingBox())!.x;
+    const before = await left();
+    await swipe(page, stage(page), -100);
+    await expect.poll(left).toBeCloseTo(before - 100, 0);
+    await expect(page).toHaveURL(at(2));
+    // No further than its edge.
+    for (let i = 0; i < 3; i++) await swipe(page, stage(page), -300);
+    await expect.poll(left).toBeCloseTo(-390, 0);
+    await expect(page).toHaveURL(at(2));
+
+    await tapAt(page, stage(page));
+    await tapAt(page, stage(page));
+    await expect.poll(() => zoom(page)).toBe(1);
+    await page.waitForTimeout(400);
+    await tapAt(page, img, [50, 20]);
+    await tapAt(page, img, [50, 20]);
+    await expect.poll(() => zoom(page)).toBeCloseTo(2.5, 1);
+    // The next starts whole.
+    await page.keyboard.press('ArrowRight');
+    await pictured(stage(page).getByRole('img', { name: 'Split with a cushion' }));
+    expect(await zoom(page)).toBe(1);
+  });
+
+  test('a swipe over a video moves on, but not one that starts on its controls', async ({
+    page,
+  }) => {
+    await serve(page);
+    await page.goto('/files/m/C1/5');
+    const video = stage(page).locator('video');
+    await expect
+      .poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState))
+      .toBeGreaterThan(0);
+    const { height } = (await video.boundingBox())!;
+    // Chromium's own controls keep their touches from the page, so these are made up.
+    const along = (fromBottom: number): [Step, Step][] => [
+      [
+        [60, height / 2 - fromBottom],
+        [-60, height / 2 - fromBottom],
+      ],
+    ];
+    await touch(page, video, along(70), 5, false);
+    await page.waitForTimeout(200);
+    await expect(page).toHaveURL(at(5));
+    await touch(page, video, along(75), 5, false);
+    await expect(page).toHaveURL(at(6));
+    await page.keyboard.press('ArrowLeft');
+    await expect(page).toHaveURL(at(5));
+    await swipe(page, video, -120);
+    await expect(page).toHaveURL(at(6));
+    // Two taps on what can't be zoomed leave it to swipes.
+    await tapAt(page, stage(page), [0, 150]);
+    await tapAt(page, stage(page), [0, 150]);
+    await page.waitForTimeout(400);
+    await swipe(page, stage(page), 120, [0, 150]);
+    await expect(page).toHaveURL(at(5));
+  });
+});
+
+test('a mouse moves a zoomed picture about, and never leaves it', async ({ page }) => {
+  await serve(page);
+  await page.goto('/files/m/C1/2');
+  const img = stage(page).getByRole('img');
+  await pictured(img);
+  const drag = async (by: number) => {
+    const { x, y, width, height } = (await stage(page).boundingBox())!;
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2 + by, y + height / 2, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(-150);
+  await page.waitForTimeout(150);
+  await expect(page).toHaveURL(at(2));
+  await img.dblclick();
+  await expect.poll(() => zoom(page)).toBeCloseTo(2.5, 1);
+  const before = (await img.boundingBox())!.x;
+  await drag(-80);
+  await expect.poll(async () => (await img.boundingBox())!.x).toBeCloseTo(before - 80, 0);
+});
+
+test('a sound is in the middle, with the collection’s player', async ({ page }) => {
+  await serve(page);
+  await page.goto('/files/m/C1/6');
+  await expect(stage(page).getByText('0:00 / 0:03')).toBeVisible();
+  const card = (await stage(page).locator('.sound').boundingBox())!;
+  const around = (await stage(page).boundingBox())!;
+  expect(card.x + card.width / 2).toBeCloseTo(around.x + around.width / 2, 0);
+  expect(card.y + card.height / 2).toBeCloseTo(around.y + around.height / 2, 0);
+  await stage(page).getByRole('button', { name: 'Play Order placed sound' }).click();
+  const audio = await stage(page).locator('audio').elementHandle();
+  await expect.poll(() => audio!.evaluate((a) => (a as HTMLAudioElement).paused)).toBe(false);
+  await thumbs(page).nth(0).click();
+  await expect(heading(page)).toHaveText('Linen, full width');
+  expect(
+    await audio!.evaluate((a) => [(a as HTMLAudioElement).paused, a.getAttribute('src')]),
+  ).toEqual([true, null]);
+});
+
+test('a problem fills the stage, and the strip still works', async ({ page }) => {
+  const { api, askedFor } = await serve(page);
+  api.mediaStatus['/d/C1/2/hero-stack.jpg'] = 404;
+  api.mediaStatus['/d/C1/3/hero-split.jpg'] = 500;
+  await page.goto('/files/m/C1/2');
+  await attached(api);
+  const says = stage(page).getByRole('group', { name: 'This file isn’t there any more' });
+  await expect(says).toContainText('It was moved or deleted on leto.');
+  const [box, around] = [(await says.boundingBox())!, (await stage(page).boundingBox())!];
+  expect(box.height).toBeGreaterThan(around.height * 0.9);
+  expect(box.width).toBeGreaterThan(around.width * 0.7);
+  await expect(said(page)).toHaveText('This file isn’t there any more');
+
+  await page.keyboard.press('ArrowRight');
+  const again = stage(page).getByRole('button', { name: 'Try again' });
+  await expect(again).toBeVisible();
+  await page.waitForTimeout(300);
+  await again.focus();
+  const count = () => [askedFor(split.Name).length, askedFor(split.Name, 'HEAD').length];
+  const [gets, heads] = count();
+  await page.keyboard.press('Enter');
+  await expect.poll(count).toEqual([gets + 1, heads + 1]);
+  await expect(again).toBeFocused();
+  api.mediaStatus = {};
+  await page.keyboard.press('Enter');
+  await pictured(stage(page).getByRole('img'));
+  await expect(stage(page)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page).toHaveURL(at(4));
+  await thumbs(page).nth(4).click();
+  await expect(stage(page).locator('video')).toBeVisible();
+});
+
+test('a file on a server that isn’t connected says so, and is there once it is', async ({
+  page,
+}) => {
+  const box = (status: string) => ({ 'build-box': { status } }) as unknown as State['servers'];
+  const { api } = await serve(page, collection([linen], { Server: 'build-box' }), {
+    state: { servers: box('disconnected') },
+  });
+  api.mediaStatus['/d/C1/1/hero-linen.jpg'] = 503;
+  await page.goto('/files/m/C1/1');
+  await attached(api);
+  await expect(stage(page).getByText('build-box isn’t connected')).toBeVisible();
+  api.mediaStatus = {};
+  api.state.servers = box('connected');
+  await api.send(envelope(2, { kind: 'config' }));
+  await pictured(stage(page).getByRole('img'));
+});
+
+test('the set shown again in another order keeps the file in view', async ({ page }) => {
+  const { api, askedFor } = await serve(page);
+  await page.goto('/files/m/C1');
+  await grid(page)
+    .getByRole('link', { name: /^Stacked/ })
+    .click();
+  await attached(api);
+  await pictured(stage(page).getByRole('img'));
+  const before = askedFor(stack.Name).length;
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Object.assign(window, { seen });
+    const h1 = document.querySelector('h1')!;
+    new MutationObserver(() => seen.push(h1.textContent)).observe(h1, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  await showAgain(api, collection([split, linen, stack, type, demo, sound]));
+  await expect(page).toHaveURL(at(3));
+  await expect(heading(page)).toHaveText('Stacked blankets');
+  await expect(strip(page).locator('[aria-current]')).toHaveAccessibleName('Stacked blankets');
+  await expect.poll(() => askedFor(stack.Name).length).toBe(before + 1);
+  // It was the file in view all along.
+  expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([]);
+  await page.keyboard.press('ArrowLeft');
+  await expect(heading(page)).toHaveText('Linen, full width');
+  await page.goBack();
+  await expect(page).toHaveURL(onCollection);
+});
+
+test('a collection that goes says so', async ({ page }) => {
+  const { api } = await serve(page);
+  await page.goto('/files/m/C1/2');
+  await attached(api);
+  await expect(heading(page)).toHaveText('Stacked blankets');
+  api.state.media = [];
+  await api.send(envelope(2, { kind: 'config' }));
+  await expect(main(page).getByText('These files aren’t served any more')).toBeVisible();
+  await expect(main(page).getByRole('link', { name: 'Go to files' })).toHaveAttribute(
+    'href',
+    '/files',
+  );
+  await expect(main(page).getByRole('link', { name: 'Open in browser' })).toHaveCount(0);
+});
+
+for (const n of ['0', '7', 'x', '1.0', '02']) {
+  test(`there is no file ${n}`, async ({ page }) => {
+    const { asked } = await serve(page);
+    await page.goto(`/files/m/C1/${n}`);
+    await expect(main(page).getByText('This file isn’t in the collection')).toBeVisible();
+    await expect(heading(page)).toHaveText('Homepage hero options');
+    expect(asked).toEqual([]);
+    await main(page).getByRole('link', { name: 'Go to the collection' }).click();
+    await expect(page).toHaveURL(onCollection);
+  });
+}
+
+test('an address of a set that isn’t served says so, and one before the state waits for it', async ({
+  page,
+}) => {
+  const { api } = await serve(page);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  api.on('GET /api/v1/state', async () => {
+    await held;
+    return { body: api.state };
+  });
+  await page.goto('/files/m/C1/2');
+  await expect(main(page).getByText('Connecting to leto…', { exact: true })).toBeVisible();
+  answer();
+  await expect(heading(page)).toHaveText('Stacked blankets');
+  await page.goto('/files/m/C9/2');
+  await expect(main(page).getByText('These files aren’t served any more')).toBeVisible();
+});
+
+test('the file in view comes before the strip’s, and each picture is asked for once', async ({
+  page,
+}) => {
+  const { answers, asked, askedFor } = await serve(page);
+  const go = hold(answers, stack.Name);
+  await page.goto('/files/m/C1/2');
+  await expect.poll(() => askedFor(stack.Name).length).toBe(1);
+  await page.waitForTimeout(400);
+  expect(asked).toHaveLength(1);
+  go();
+  for (const n of [0, 1, 2, 3]) await pictured(thumbs(page).nth(n).locator('img'));
+  for (const { Name } of [linen, stack, split, type]) expect(askedFor(Name)).toHaveLength(1);
+  // A still, as in a tile.
+  const video = thumbs(page).nth(4).locator('video');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(1);
+  expect(
+    await video.evaluate((v: HTMLVideoElement) => [v.paused, v.controls, v.muted, v.preload]),
+  ).toEqual([true, false, true, 'metadata']);
+  expect(askedFor(sound.Name)).toHaveLength(0);
+});
+
+test('moving on ends the request of the file left behind', async ({ page, browserName }) => {
+  test.skip(browserName === 'webkit', 'WebKit goes on with the request of an image that is gone');
+  const { answers, askedFor } = await serve(page);
+  hold(answers, stack.Name);
+  const go = hold(answers, split.Name);
+  await page.goto('/files/m/C1/2');
+  await expect.poll(() => askedFor(stack.Name).length).toBe(1);
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => askedFor(split.Name).length).toBe(1);
+  await expect.poll(() => askedFor(stack.Name)[0].ended).toBe(true);
+  await page.waitForTimeout(200);
+  expect(askedFor(stack.Name)).toHaveLength(1);
+  go();
+  await pictured(stage(page).getByRole('img'));
+});
+
+test('of fifty pictures only those near the strip’s part in view load, four at once', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const Files = copies(linen, 50);
+  const { answers, asked } = await serve(page, collection(Files));
+  const now = { asking: 0, most: 0 };
+  for (const { Name } of Files)
+    answers.set(Name, async (route) => {
+      now.most = Math.max(now.most, ++now.asking);
+      await new Promise((done) => setTimeout(done, 60));
+      now.asking--;
+      await route.fallback().catch(() => {});
+    });
+  await page.goto('/files/m/C1/25');
+  await expect(thumbs(page).nth(24)).toBeInViewport({ ratio: 1 });
+  await pictured(thumbs(page).nth(24).locator('img'));
+  await page.waitForTimeout(1200);
+  const different = () => new Set(asked.map((r) => r.path)).size;
+  expect(asked[0].path).toContain('/25-');
+  expect(different()).toBeGreaterThan(6);
+  expect(different()).toBeLessThan(18);
+  expect(now.most).toBeLessThanOrEqual(4);
+  await strip(page).evaluate((nav) => nav.scrollTo(0, 0));
+  await pictured(thumbs(page).nth(0).locator('img'));
+});
+
+test('a file in view that never answers holds the strip up for 20 seconds', async ({ page }) => {
+  const { api, answers, asked } = await serve(page);
+  hold(answers, stack.Name);
+  await page.clock.install({ time: new Date('2026-12-31T12:00:00') });
+  await page.clock.pauseAt(new Date('2026-12-31T12:00:01'));
+  await page.goto('/files/m/C1/2');
+  await attached(api);
+  await expect.poll(() => asked.length).toBe(1);
+  for (let s = 0; s < 18; s += 6) {
+    await page.clock.runFor(6000);
+    await api.heartbeat();
+    await page.waitForTimeout(50);
+  }
+  expect(asked).toHaveLength(1);
+  await page.clock.runFor(3000);
+  await pictured(thumbs(page).nth(0).locator('img'));
+});
+
+test('a video that fails as it plays is loaded again where it was, and waits', async ({ page }) => {
+  const { askedFor } = await serve(page);
+  await page.goto('/files/m/C1/5');
+  const video = stage(page).locator('video');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(1);
+  await page.waitForTimeout(300);
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.currentTime = 1.5;
+    v.dispatchEvent(new Event('error'));
+  });
+  await expect(video).toHaveAttribute('src', /attempt=1/);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(1.5);
+  expect(await video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+  expect(askedFor(demo.Name, 'HEAD')).toHaveLength(1);
+});
+
+interface Sharing {
+  /** What each share answers, in turn: an error's name, or nothing when it goes well. */
+  answers?: (string | undefined)[];
+  /** Whether this browser shares files: false is an older one's, without canShare. */
+  can?: boolean | 'refuses';
+}
+async function sharing(page: Page, { answers = [], can = true }: Sharing = {}) {
+  await page.addInitScript(
+    ({ answers, can }) => {
+      const shared: { name: string; type: string; size: number }[] = [];
+      const asked: string[] = [];
+      Object.assign(window, { shared, asked });
+      const define = (name: string, value: unknown) =>
+        Object.defineProperty(navigator, name, { configurable: true, value });
+      define(
+        'canShare',
+        can &&
+          (({ files }: ShareData) => {
+            asked.push(files![0].type);
+            return can === true;
+          }),
+      );
+      define('share', async ({ files }: ShareData) => {
+        const [{ name, type, size }] = files!;
+        shared.push({ name, type, size });
+        const error = answers.shift();
+        if (error) throw new DOMException('no', error);
+      });
+    },
+    { answers, can },
+  );
+  return () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { shared: { name: string; type: string; size: number }[] }).shared,
+    );
+}
+const button = (page: Page, name: string) => main(page).getByRole('button', { name, exact: true });
+
+for (const can of [false, 'refuses'] as const) {
+  test(`there is no Share where the browser ${can ? 'refuses the file' : 'can’t'}`, async ({
+    page,
+  }) => {
+    await sharing(page, { can });
+    await serve(page);
+    await page.goto('/files/m/C1/5');
+    await expect(main(page).getByRole('link', { name: 'Open in browser' })).toBeVisible();
+    await expect(button(page, 'Share')).toHaveCount(0);
+    if (can)
+      expect(await page.evaluate(() => (window as unknown as { asked: string[] }).asked)).toContain(
+        'video/mp4',
+      );
+  });
+}
+
+test('Share gets the file and passes it on by its real name', async ({ page }) => {
+  const shared = await sharing(page, { answers: [undefined, 'AbortError'] });
+  const Name = 'a\u202eb  c.jpg';
+  const { answers } = await serve(page, collection([{ ...linen, Name }, stack]));
+  await page.goto('/files/m/C1/1');
+  await pictured(stage(page).getByRole('img'));
+  const go = hold(answers, Name);
+  await button(page, 'Share').click();
+  await expect(button(page, 'Getting the file…')).toBeVisible();
+  expect(await shared()).toEqual([]);
+  go();
+  await expect(button(page, 'Share')).toBeVisible();
+  const [one] = await shared();
+  expect(one.name).toBe(Name);
+  expect(one.type).toBe('image/jpeg');
+  expect(one.size).toBeGreaterThan(1000);
+  // Closing the sheet says nothing.
+  await button(page, 'Share').click();
+  await expect.poll(async () => (await shared()).length).toBe(2);
+  await expect(button(page, 'Share')).toBeVisible();
+  await expect(main(page).locator('.unshared')).toBeEmpty();
+});
+
+test('a download that outlasts the tap asks for another', async ({ page }) => {
+  const shared = await sharing(page, { answers: ['NotAllowedError'] });
+  const { askedFor } = await serve(page);
+  await page.goto('/files/m/C1/2');
+  await pictured(stage(page).getByRole('img'));
+  await button(page, 'Share').click();
+  await expect(button(page, 'Share now')).toBeVisible();
+  const before = askedFor(stack.Name).length;
+  await button(page, 'Share now').click();
+  await expect(button(page, 'Share')).toBeVisible();
+  expect(await shared()).toHaveLength(2);
+  expect(askedFor(stack.Name)).toHaveLength(before);
+  await expect(main(page).locator('.unshared')).toBeEmpty();
+});
+
+test('what can’t be shared says why, until the next file', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  const shared = await sharing(page, { answers: ['NotAllowedError', 'NotAllowedError'] });
+  const { api, answers } = await serve(page);
+  await page.goto('/files/m/C1/2');
+  await pictured(stage(page).getByRole('img'));
+  const why = main(page).locator('.unshared');
+  answers.set(stack.Name, (route) =>
+    route.fulfill({ headers: { 'Content-Type': 'image/jpeg', 'Content-Length': '200000001' } }),
+  );
+  await button(page, 'Share').click();
+  await expect(why).toHaveText(
+    'This file is too large to share from here. Open it in the browser instead.',
+  );
+  await fits(page);
+  expect(await shared()).toEqual([]);
+  answers.clear();
+  api.mediaStatus['/d/C1/2/hero-stack.jpg'] = 404;
+  await button(page, 'Share').click();
+  await expect(why).toHaveText('This file isn’t there any more');
+  await page.keyboard.press('ArrowRight');
+  await expect(why).toBeEmpty();
+  await button(page, 'Share').click();
+  await button(page, 'Share now').click();
+  await expect(why).toHaveText(
+    'This file can’t be shared from here. Open it in the browser instead.',
+  );
+});
+
+test('a file that is left isn’t shared', async ({ page }) => {
+  const shared = await sharing(page);
+  const { answers } = await serve(page);
+  await page.goto('/files/m/C1/2');
+  await pictured(stage(page).getByRole('img'));
+  const go = hold(answers, stack.Name);
+  await button(page, 'Share').click();
+  await page.keyboard.press('ArrowRight');
+  await expect(button(page, 'Share')).toBeVisible();
+  go();
+  await page.waitForTimeout(300);
+  expect(await shared()).toEqual([]);
+});
+
+test('Open in browser is the file’s own address, in a new tab', async ({ page }) => {
+  await serve(page);
+  await page.goto('/files/m/C1/2');
+  const open = main(page).getByRole('link', { name: 'Open in browser' });
+  await expect(open).toHaveAttribute('href', /^\/d\/C1\/2\/hero-stack\.jpg(\?|$)/);
+  await expect(open).toHaveAttribute('target', '_blank');
+});
+
+test('what an agent wrote shows what it hides', async ({ page }) => {
+  await serve(
+    page,
+    collection([{ ...linen, Name: 'a\u202eb.jpg', Caption: 'c\u200bd' }, stack], {
+      Title: 'e\u202ef',
+    }),
+  );
+  await page.goto('/files/m/C1/1');
+  await expect(heading(page).locator('bdi')).toHaveText('c<U+200B>d');
+  await expect(main(page).locator('bdi', { hasText: 'a<U+202E>b.jpg' })).toBeVisible();
+  await expect(stage(page).getByRole('img', { name: 'c<U+200B>d' })).toBeVisible();
+  await expect(strip(page).getByRole('link', { name: 'c<U+200B>d', exact: true })).toBeVisible();
+  await expect(main(page).getByRole('link', { name: 'Back to e<U+202E>f' })).toBeVisible();
+});
+
+test('a wide, a tall and a small picture are all there, in their own shape', async ({ page }) => {
+  const shape = (w: number, h: number) => (route: Route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="teal"/></svg>`,
+    });
+  const Files = ['wide.svg', 'tall.svg', 'small.svg'].map((name) => file(linen, name));
+  const { answers } = await serve(page, collection(Files));
+  answers.set('wide.svg', shape(4000, 500));
+  answers.set('tall.svg', shape(500, 4000));
+  answers.set('small.svg', shape(48, 48));
+  for (const [width, height] of [
+    [1280, 800],
+    [320, 640],
+  ]) {
+    await page.setViewportSize({ width, height });
+    for (const [n, w, h] of [
+      [1, 4000, 500],
+      [2, 500, 4000],
+      [3, 48, 48],
+    ]) {
+      await page.goto(`/files/m/C1/${n}`);
+      const img = stage(page).getByRole('img');
+      await pictured(img, w);
+      const [box, around] = [(await img.boundingBox())!, (await stage(page).boundingBox())!];
+      expect(box.width / box.height).toBeCloseTo(w / h, 1);
+      expect(box.width).toBeLessThanOrEqual(around.width + 0.5);
+      expect(box.height).toBeLessThanOrEqual(around.height + 0.5);
+      if (n === 3 && width === 1280) expect(box.width).toBe(48);
+      await fits(page);
+    }
+  }
+});
+
+for (const [w, h] of [
+  [667, 375],
+  [844, 390],
+]) {
+  test(`installed, on a phone on its side the file has all below the bar, ${w}×${h}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: w, height: h });
+    await installed(page);
+    const { api } = await serve(page);
+    await page.goto('/files/m/C1/2');
+    await attached(api);
+    const img = stage(page).getByRole('img');
+    await pictured(img);
+    await expect(main(page).getByText('2 of 6', { exact: true })).toBeVisible();
+    await expect(strip(page)).toHaveCount(0);
+    await expect(next(page)).toHaveCount(0);
+    await expect.poll(async () => (await img.boundingBox())!.height).toBeGreaterThan(160);
+    const box = (await img.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(h + 0.5);
+    // A video's controls are above the home indicator.
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect
+      .poll(async () => {
+        const { y, height } = (await stage(page).locator('video').boundingBox())!;
+        return y + height;
+      })
+      .toBeLessThanOrEqual(h - 34 + 0.5);
+  });
+}

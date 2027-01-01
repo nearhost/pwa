@@ -3,6 +3,7 @@ import {
   ahead,
   allowance,
   clock,
+  fitted,
   gridOf,
   nextLoads,
   settleAfter,
@@ -15,6 +16,7 @@ import {
   stallAfter,
   type Queue,
   type Running,
+  thumbRatio,
 } from './layout.js';
 
 describe('tileRatio', () => {
@@ -246,4 +248,31 @@ describe('clock', () => {
     expect(clock(NaN)).toBe('');
     expect(clock(undefined)).toBe('');
   });
+});
+
+describe('fitted', () => {
+  const room = { width: 800, height: 400 };
+  it('is all there, in its own shape', () => {
+    expect(fitted({ width: 1600, height: 400 }, room, false)).toEqual({ width: 800, height: 200 });
+    expect(fitted({ width: 400, height: 1600 }, room, true)).toEqual({ width: 100, height: 400 });
+  });
+  it('is no larger than it is, unless it may grow', () => {
+    const small = { width: 40, height: 20 };
+    expect(fitted(small, room, false)).toEqual(small);
+    expect(fitted(small, room, true)).toEqual({ width: 800, height: 400 });
+  });
+  it('is 16:9 until its size is known, and nothing without room', () => {
+    for (const size of [undefined, { width: 0, height: 0 }])
+      expect(fitted(size, { width: 1600, height: 900 }, false)).toEqual({
+        width: 1600,
+        height: 900,
+      });
+    expect(fitted(undefined, { width: -176, height: 0 }, true).width).toBeCloseTo(0);
+  });
+});
+
+it('a small picture has the shape of its file, and a sound is square', () => {
+  expect(thumbRatio('video', { width: 180, height: 390 })).toBe(0.5);
+  expect(thumbRatio('image', undefined)).toBeCloseTo(16 / 9);
+  expect(thumbRatio('audio', undefined)).toBe(1);
 });

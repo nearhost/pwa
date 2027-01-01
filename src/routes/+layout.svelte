@@ -140,7 +140,8 @@
       !offline &&
       (page.route.id === '/projects/[name]' ||
         page.route.id === '/files/d/[...path]' ||
-        page.route.id === '/files/m/[id]'),
+        page.route.id === '/files/m/[id]' ||
+        page.route.id === '/files/m/[id]/[n]'),
   );
   // The setup forms are full-screen: no sections beside or below them.
   const bare = $derived(!signedOut && !offline && isSetupRoute(page.route.id));

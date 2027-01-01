@@ -3,8 +3,8 @@
   // sound that plays here, or what went wrong. The place is the page's to give (Grid.svelte).
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
-  import { isSettled, letGo } from './element.js';
   import { clock } from './layout.js';
+  import Media from './Media.svelte';
   import Player, { type Place } from './Player.svelte';
   import Problem from './Problem.svelte';
   import type { failureText } from './problems.js';
@@ -146,49 +146,7 @@
     <a {href} aria-label={label}>
       <span class="place picture" data-place>
         {#if load}
-          {#key src}
-            {#if kind === 'image'}
-              <img
-                {src}
-                alt=""
-                decoding="async"
-                {@attach letGo}
-                onload={(e) => {
-                  if (!e.currentTarget.isConnected) return;
-                  const { naturalWidth, naturalHeight } = e.currentTarget as HTMLImageElement;
-                  ondetails({ ratio: { width: naturalWidth, height: naturalHeight } });
-                  onready();
-                }}
-                onerror={(e) => e.currentTarget.isConnected && onfail()}
-              />
-            {:else}
-              <!-- The time makes Safari draw a frame, which it otherwise does only once it plays. -->
-              <video
-                src={`${src}#t=0.1`}
-                preload="metadata"
-                muted
-                playsinline
-                {@attach letGo}
-                onloadedmetadata={(e) => {
-                  if (!e.currentTarget.isConnected) return;
-                  const { videoWidth, videoHeight, duration } = e.currentTarget;
-                  // A picture it can't decode, beside a sound that it can, is no error to it.
-                  if (videoWidth === 0) return onundecodable();
-                  ondetails({
-                    ratio: { width: videoWidth, height: videoHeight },
-                    length: duration,
-                  });
-                }}
-                {onprogress}
-                onloadeddata={(e) => isSettled(e.currentTarget) && onready()}
-                onseeked={(e) => isSettled(e.currentTarget) && onready()}
-                onsuspend={(e) => isSettled(e.currentTarget) && onready()}
-                onerror={(e) =>
-                  e.currentTarget.isConnected &&
-                  onfail((e.currentTarget as HTMLVideoElement).error?.code)}
-              ></video>
-            {/if}
-          {/key}
+          <Media {kind} {src} {ondetails} {onprogress} {onready} {onfail} {onundecodable} />
         {/if}
         {#if kind === 'video'}
           <span class="length"><Icon name="start" size={14} />{clock(length)}</span>
@@ -285,17 +243,6 @@
     inset: 0;
     border: 1px solid var(--pwa-picture-line);
     border-radius: inherit;
-  }
-
-  /* Out of the flow, so that the file's own size never stretches its place, and all of it there. */
-  img,
-  video {
-    position: absolute;
-    inset: 0;
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
   }
 
   .length {

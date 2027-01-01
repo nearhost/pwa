@@ -118,6 +118,14 @@
     decide({ at });
   }
 
+  // The arrow keys do on the button what they do on the slider, so all of the player seeks.
+  function seek(e: KeyboardEvent) {
+    const by = { ArrowLeft: -step, ArrowRight: step }[e.key];
+    if (!by || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    if (lasts) goTo(Math.max(0, at + by));
+  }
+
   function sounds(on: boolean) {
     isPlaying = on;
     if (on && audio) hear(audio);
@@ -130,8 +138,13 @@
   });
 </script>
 
-<div class="player">
-  <button type="button" aria-label={`${isPlaying ? 'Pause' : 'Play'} ${name}`} onclick={toggle}>
+<div class="player" data-player>
+  <button
+    type="button"
+    aria-label={`${isPlaying ? 'Pause' : 'Play'} ${name}`}
+    onclick={toggle}
+    onkeydown={seek}
+  >
     <Icon name={isPlaying ? 'pause' : 'start'} size={22} />
   </button>
   <input
