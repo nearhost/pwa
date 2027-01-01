@@ -22,6 +22,7 @@
   import {
     contextOf,
     docView,
+    fromRoot,
     mediaShown,
     mediaView,
     mono,
@@ -232,7 +233,14 @@
     const doc = a.doc!;
     const shownDoc: Segment[] = [mono(doc.Doc), ' is shown in Files.'];
     return always
-      ? [...shownDoc, ' ', who, ' can show documents from this folder without asking.']
+      ? [
+          ...shownDoc,
+          ' ',
+          who,
+          ' can show documents from ',
+          ...fromRoot(doc.Root),
+          ' without asking.',
+        ]
       : shownDoc;
   }
 </script>

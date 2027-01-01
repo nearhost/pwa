@@ -5,7 +5,7 @@
 // agent's (or the config's), which q and mono make safe to show.
 import type { State } from '#lib/api/types.js';
 import { agentText, filesCount } from '#lib/files/model.js';
-import { displayPath } from '#lib/paths.js';
+import { displayPath, wholeOf } from '#lib/paths.js';
 import type { SiteRoute } from '#lib/overview/model.js';
 
 type Schemas = import('#lib/api/types.js').components['schemas'];
@@ -205,9 +205,25 @@ export function passView(r: PassRequest, ctx: Context): RequestView {
   };
 }
 
+/**
+ * "drive D:" or "the share \\srv\share" when root is all of it, which its path alone, D:, hardly
+ * says; undefined for a folder.
+ */
+function wholeRoot(root: string): Segment[] | undefined {
+  const whole = wholeOf(root);
+  return whole && [whole.is === 'drive' ? 'drive ' : 'the share ', mono(whole.name)];
+}
+
+/** Where documents are shown from once root is approved: "this folder", "anywhere on drive D:". */
+export function fromRoot(root: string): Segment[] {
+  const whole = wholeRoot(root);
+  return whole ? ['anywhere on ', ...whole] : ['this folder'];
+}
+
 /** An agent's request to show a document, serving the folder it is in. */
 export function docView(r: DocRequest, ctx: Context): RequestView {
   const where = originName(r.Origin, ctx);
+  const whole = wholeRoot(r.Root);
   const intro: Segment[] = [
     q(requesterName(r.Requester)),
     ' on ',
@@ -219,11 +235,15 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
   intro.push('.');
   const fields: Field[] = [
     { label: 'Document', value: [mono(r.Doc)] },
-    { label: 'Folder', value: [mono(displayPath(r.Root))] },
+    { label: 'Folder', value: whole ? ['Everything on ', ...whole] : [mono(displayPath(r.Root))] },
     { label: 'On', value: [q(where)] },
   ];
   const notes: Segment[][] = [
-    ['Nearhost will serve the files in ', mono(displayPath(r.Root)), ', except dotfiles.'],
+    [
+      'Nearhost will serve ',
+      ...(whole ? ['everything on ', ...whole] : ['the files in ', mono(displayPath(r.Root))]),
+      ', except dotfiles.',
+    ],
   ];
   if (r.CanAlways) {
     notes.push(
@@ -232,14 +252,18 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
             q(requesterName(r.Requester)),
             ' has Always allow on ',
             q(where),
-            ', but not for this folder. Always allow adds it.',
+            ', but not for ',
+            ...(whole ? ['everything on ', ...whole] : ['this folder']),
+            '. Always allow adds it.',
           ]
         : [
             'Always allow lets ',
             q(requesterName(r.Requester)),
             ' on ',
             q(where),
-            ' show documents from this folder without asking.',
+            ' show documents from ',
+            ...fromRoot(r.Root),
+            ' without asking.',
           ],
     );
   }
@@ -454,6 +478,7 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
   }
   if (a.doc) {
     const r = a.doc;
+    const whole = wholeRoot(r.Root);
     return {
       key: a.id,
       href,
@@ -465,7 +490,12 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
         ' wants to show ',
         mono(baseName(r.Doc) || r.Doc),
       ],
-      detail: ['From ', mono(displayPath(r.Root)), `. ${waitsText(r.Expires, ctx.now)}`],
+      detail: [
+        ...(whole
+          ? ['Would serve everything on ', ...whole]
+          : ['From ', mono(displayPath(r.Root))]),
+        `. ${waitsText(r.Expires, ctx.now)}`,
+      ],
     };
   }
   if (a.media) {

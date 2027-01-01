@@ -6,6 +6,7 @@ import {
   changeView,
   contextOf,
   docView,
+  fromRoot,
   mediaView,
   originName,
   passView,
@@ -212,6 +213,38 @@ describe('a document request', () => {
     expect(plain(v.notes[1])).toBe(
       'Codex has Always allow on leto, but not for this folder. Always allow adds it.',
     );
+  });
+
+  // D: alone is easy to miss.
+  it.each([
+    ['local', 'D:', 'drive D:'],
+    ['local', 'D:/', 'drive D:'],
+    ['build-box', '/D:', 'drive D:'],
+    ['local', '//srv/share', 'the share \\\\srv\\share'],
+  ])('from %s for %s says that it is everything on it', (Origin, Root, whole) => {
+    const on = Origin === 'local' ? 'leto' : Origin;
+    const v = docView(doc({ Origin, Root }), ctx);
+    expect(plain(v.fields[1].value)).toBe(`Everything on ${whole}`);
+    expect(v.notes.map(plain)).toEqual([
+      `Nearhost will serve everything on ${whole}, except dotfiles.`,
+      `Always allow lets Codex on ${on} show documents from anywhere on ${whole} without asking.`,
+    ]);
+    expect(plain(docView(doc({ Origin, Root, NewRoot: true }), ctx).notes[1])).toBe(
+      `Codex has Always allow on ${on}, but not for everything on ${whole}. Always allow adds it.`,
+    );
+    expect(plain(fromRoot(Root))).toBe(`anywhere on ${whole}`);
+    const [waiting] = waitingList(
+      state(1, { approvals: [{ id: '1', doc: doc({ Origin, Root }) }] }),
+      ctx,
+    );
+    expect(plain(waiting.detail)).toBe(`Would serve everything on ${whole}. Waits 1 more minute.`);
+  });
+
+  it('for a folder on a drive names the folder', () => {
+    const v = docView(doc({ Origin: 'build-box', Root: '/D:/plans' }), ctx);
+    expect(plain(v.fields[1].value)).toBe('D:\\plans');
+    expect(plain(v.notes[0])).toBe('Nearhost will serve the files in D:\\plans, except dotfiles.');
+    expect(plain(fromRoot('/D:/plans'))).toBe('this folder');
   });
 });
 
