@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayPath, storedPath } from './paths.js';
+import { displayPath, storedPath, wholeOf } from './paths.js';
 
 describe('displayPath', () => {
   it('shows a Windows SFTP path the way the CLI does', () => {
@@ -44,5 +44,30 @@ describe('storedPath', () => {
     for (const p of ['/C:/Users/ecs/proj', '/D:/', '/C:/x/'])
       expect(storedPath(displayPath(p))).toBe(p);
     expect(displayPath(storedPath('C:\\x\\y'))).toBe('C:\\x\\y');
+  });
+});
+
+describe('wholeOf', () => {
+  it.each(['D:', 'D:/', 'D:\\', 'd:', '/D:', '/D:/', '/d:'])('%s is a whole drive', (root) => {
+    expect(wholeOf(root)).toEqual({ is: 'drive', name: 'D:' });
+  });
+
+  it.each(['//srv/share', '//srv/share/', '\\\\srv\\share'])('%s is a whole share', (root) => {
+    expect(wholeOf(root)).toEqual({ is: 'share', name: '\\\\srv\\share' });
+  });
+
+  it.each([
+    'D:/a',
+    '/D:/a',
+    'D:\\a',
+    '//srv/share/a',
+    '//srv',
+    '/srv/share',
+    '/srv',
+    '/',
+    '',
+    'D:a',
+  ])('%j is neither', (root) => {
+    expect(wholeOf(root)).toBeUndefined();
   });
 });

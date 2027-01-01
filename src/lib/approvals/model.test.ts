@@ -12,6 +12,7 @@ import {
   plain,
   proposalView,
   requesterName,
+  rootWords,
   shownDocTarget,
   waitingList,
   waitsText,
@@ -213,6 +214,38 @@ describe('a document request', () => {
       'Codex has Always allow on leto, but not for this folder. Always allow adds it.',
     );
   });
+
+  // D: alone is easy to miss.
+  it.each([
+    ['local', 'D:', 'drive D:'],
+    ['local', 'D:/', 'drive D:'],
+    ['build-box', '/D:', 'drive D:'],
+    ['local', '//srv/share', 'the share \\\\srv\\share'],
+  ])('from %s for %s says that it is everything on it', (Origin, Root, whole) => {
+    const on = Origin === 'local' ? 'leto' : Origin;
+    const v = docView(doc({ Origin, Root }), ctx);
+    expect(plain(v.fields[1].value)).toBe(`Everything on ${whole}`);
+    expect(v.notes.map(plain)).toEqual([
+      `Nearhost will serve everything on ${whole}, except dotfiles.`,
+      `Always allow lets Codex on ${on} show documents from the top of ${whole} without asking.`,
+    ]);
+    expect(plain(docView(doc({ Origin, Root, NewRoot: true }), ctx).notes[1])).toBe(
+      `Codex has Always allow on ${on}, but not for the top of ${whole}. Always allow adds it.`,
+    );
+    expect(plain(rootWords(Root))).toBe(`the top of ${whole}`);
+    const [waiting] = waitingList(
+      state(1, { approvals: [{ id: '1', doc: doc({ Origin, Root }) }] }),
+      ctx,
+    );
+    expect(plain(waiting.detail)).toBe(`Would serve everything on ${whole}. Waits 1 more minute.`);
+  });
+
+  it('for a folder on a drive names the folder', () => {
+    const v = docView(doc({ Origin: 'build-box', Root: '/D:/plans' }), ctx);
+    expect(plain(v.fields[1].value)).toBe('D:\\plans');
+    expect(plain(v.notes[0])).toBe('Nearhost will serve the files in D:\\plans, except dotfiles.');
+    expect(plain(rootWords('/D:/plans'))).toBe('this folder');
+  });
 });
 
 describe('a media request', () => {
@@ -329,9 +362,10 @@ describe("a project's change", () => {
       ['localhost:3306', 'binds localhost on this machine'],
       ['Docker clients', 'opens the project to containers'],
     ]);
-    expect(v.intro).toBe(
+    expect(plain(v.intro)).toBe(
       'Its .nearhostrc changed. Until you approve it, shop keeps serving what was approved before.',
     );
+    expect(v.intro).toContainEqual({ text: 'shop' });
   });
 
   it('marks only what is sure: hosts no longer served, and new ports or approved hosts', () => {
@@ -386,7 +420,7 @@ describe('what hides in a change', () => {
       },
       [{ host: `old.${bad}`, port: 1, url: '' }],
     );
-    const texts = [v.intro, ...v.items.flatMap((i) => [plain(i.what), i.why])];
+    const texts = [plain(v.intro), ...v.items.flatMap((i) => [plain(i.what), i.why])];
     for (const text of [...texts, ...v.diff.map((d) => d.text)]) {
       expect(text).toContain('a<U+202E>b');
       expect(text).not.toContain('\u202e');

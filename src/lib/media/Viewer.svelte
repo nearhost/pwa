@@ -104,9 +104,9 @@
   });
 
   const problem = $derived.by(() => {
-    const { phase, status, broke = false } = loads.get(item.src);
+    const { phase, status, fault } = loads.get(item.src);
     if (phase !== 'failed') return undefined;
-    const failure = failureOf(status, isConnected(collection.Server), broke);
+    const failure = failureOf(status, isConnected(collection.Server), fault);
     return failureText(failure, item.kind, whereOf(collection.Server, machine));
   });
 
@@ -236,7 +236,12 @@
 >
   {#if problem}
     <div class="problem" bind:this={place}>
-      <Problem says={problem} onretry={() => loads.retry(item.src)} />
+      <Problem
+        says={problem}
+        width={stageWidth - (arrows ? 176 : 32)}
+        height={stageHeight - (arrows ? 40 : 32)}
+        onretry={() => loads.retry(item.src)}
+      />
     </div>
   {:else if item.kind === 'audio'}
     <div class="sound" bind:this={place}>
@@ -413,6 +418,7 @@
   }
 
   .problem {
+    display: flex;
     width: calc(100% - 32px);
     height: calc(100% - 32px);
     border-radius: var(--nh-radius-m);

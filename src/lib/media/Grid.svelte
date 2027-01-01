@@ -241,9 +241,9 @@
 
   const connected = $derived(isConnected(collection.Server));
   function problemOf(t: Item) {
-    const { phase, status, broke = false } = loads.get(t.src);
+    const { phase, status, fault } = loads.get(t.src);
     if (phase !== 'failed') return undefined;
-    const failure = failureOf(status, connected, broke);
+    const failure = failureOf(status, connected, fault);
     return failureText(failure, t.kind, whereOf(collection.Server, machine));
   }
 

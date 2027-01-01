@@ -112,9 +112,11 @@
       title={[answering.done === 'accept' ? 'Approved' : 'Declined']}
     >
       <p class="done" role="status" tabindex="-1" bind:this={result}>
-        {answering.done === 'accept'
-          ? 'Approved what .nearhostrc asks for.'
-          : `Declined. ${called} keeps serving what was approved before.`}
+        {#if answering.done === 'accept'}
+          Approved what .nearhostrc asks for.
+        {:else}
+          Declined. <bdi>{called}</bdi> keeps serving what was approved before.
+        {/if}
       </p>
       <div role="status" class:visually-hidden={!another}>
         {#if another}
@@ -134,11 +136,14 @@
   {:else if !view || !pending}
     <RequestCard icon="check" tone="quiet" level={2} title={['This request is no longer waiting']}>
       <p class="note">
-        {seen
-          ? 'It ended while this page was open: it was approved or declined elsewhere, or the file changed back.'
-          : status
-            ? `${called}'s .nearhostrc asks for nothing that needs approval now.`
-            : `There is no project called ${called} on ${machine}.`}
+        {#if seen}
+          It ended while this page was open: it was approved or declined elsewhere, or the file
+          changed back.
+        {:else if status}
+          <bdi>{called}</bdi>'s .nearhostrc asks for nothing that needs approval now.
+        {:else}
+          There is no project called <bdi>{called}</bdi> on {machine}.
+        {/if}
       </p>
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>
@@ -147,7 +152,7 @@
       icon="document"
       level={2}
       title={['Approve what its .nearhostrc asks for?']}
-      intro={[view.intro]}
+      intro={view.intro}
     >
       <ConnectionNotice waits="answering" />
       <!-- There before what it says, and new each time, so that each is read out. -->
@@ -175,7 +180,7 @@
                         {s.text}
                       </bdi>{/if}{/each}
                 </span>
-                <span class="why">{item.why}</span>
+                <span class="why"><bdi>{item.why}</bdi></span>
               </li>
             {/each}
           </ul>

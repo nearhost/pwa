@@ -29,6 +29,19 @@ test('lists each tree’s newest document, newest first, when the core opens no 
   await expect(rows.nth(1)).toContainText('Claude Code · leto');
 });
 
+test('who opened something and where are apart, whichever way their letters go', async ({
+  page,
+}) => {
+  await fakeApi(page, {
+    state: { documents: [{ ...trees[0], Requester: 'עיצוב 2' }] },
+    session: { opensLinks: false },
+  });
+  await page.goto('/');
+  const row = opened(page).getByRole('listitem');
+  await expect(row.locator('.detail bdi')).toHaveText(['עיצוב 2', 'build-box', /\d/]);
+  await expect(row.locator('.detail')).toHaveText(/^עיצוב 2 · build-box · \d/);
+});
+
 test('Open goes to the reader', async ({ page }) => {
   await withTrees(page, false);
   await page.goto('/');

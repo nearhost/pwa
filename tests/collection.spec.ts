@@ -498,7 +498,10 @@ test('each problem takes its tile’s place, and the others still load', async (
   for (const [name, title, hint] of says) {
     await expect(place(tile(page, name)).getByText(title)).toBeVisible();
     await expect(place(tile(page, name)).getByText(hint)).toBeVisible();
-    await expect(tile(page, name).getByRole('button')).toHaveCount(0);
+    // One that is there may have failed by its link, so it can be tried again.
+    await expect(tile(page, name).getByRole('button', { name: 'Try again' })).toHaveCount(
+      name === stack.Name ? 0 : 1,
+    );
     await expect(tile(page, name).getByRole('link')).toHaveCount(0);
   }
   await expect(tiles(page).locator('bdi').first()).toHaveText(linen.Caption);
@@ -559,6 +562,8 @@ test('a video that has only sound here can’t be played', async ({ page }) => {
   answers.set(demo.Name, (route) => route.fulfill({ contentType: 'audio/mpeg', body }));
   await page.goto('/files/m/C1');
   await expect(list(page).getByText('This device can’t play this video')).toBeVisible();
+  // It was read, so another go would end the same.
+  await expect(list(page).getByRole('button')).toHaveCount(0);
 });
 
 test('files on a server that isn’t connected say so, and load once it is back', async ({
@@ -646,6 +651,97 @@ test('at 320 px each problem reads in its place', async ({ page }) => {
     .evaluateAll((all) => all.filter((e) => e.scrollHeight > e.clientHeight + 1 && e.clientHeight));
   expect(hidden).toHaveLength(0);
 });
+
+test('what to ask for instead and Try again are both in a problem’s place, at every width', async ({
+  page,
+}) => {
+  const { answers } = await open(page, collection([linen, sound, demo]));
+  for (const { Name } of [linen, sound, demo])
+    answers.set(Name, (route) => (isGet(route) ? route.abort() : route.fallback()));
+  for (const width of [1280, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/files/m/C1');
+    await expect(list(page).getByText('Ask the agent for')).toHaveCount(3);
+    await expect(list(page).getByRole('button', { name: 'Try again' })).toHaveCount(3);
+    await fits(page);
+    const cut = await list(page)
+      .locator('[data-problem] :is(p, button)')
+      .evaluateAll((all) =>
+        all
+          .filter((e) => {
+            const [own, at] = [e, e.closest('[data-place]')!].map((x) => x.getBoundingClientRect());
+            return own.top < at.top || own.bottom > at.bottom || own.right > at.right;
+          })
+          .map((e) => e.textContent),
+      );
+    expect(cut, `${width} px`).toEqual([]);
+  }
+});
+
+/** Every text by times larger, as a browser that enlarges text alone does it. */
+async function enlarge(page: Page, times: number) {
+  await page.evaluate((times) => {
+    const visit = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if (rule instanceof CSSStyleRule && rule.style.fontSize.endsWith('px'))
+          rule.style.fontSize = `${parseFloat(rule.style.fontSize) * times}px`;
+        if ('cssRules' in rule) visit(rule.cssRules as CSSRuleList);
+      }
+    };
+    for (const sheet of document.styleSheets) visit(sheet.cssRules);
+  }, times);
+}
+
+for (const times of [1, 1.3, 2])
+  for (const width of [320, 390])
+    test(`a problem is whole at ${width} px with text ${times} times the size`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const unread = file(sound, 'unread.mp3');
+      const { api, answers } = await open(page, collection([sound, unread, linen, demo, stack]));
+      for (const { Name } of [linen, sound, demo])
+        answers.set(Name, (route) => (isGet(route) ? route.abort() : route.fallback()));
+      api.mediaStatus['/d/C1/2/unread.mp3'] = 500;
+      api.mediaStatus['/d/C1/5/hero-stack.jpg'] = 404;
+      await page.goto('/files/m/C1');
+      await attached(api);
+      await expect(list(page).locator('[data-problem]')).toHaveCount(5);
+      const before = (await boxes(page)).map((b) => b.height);
+      await enlarge(page, times);
+      expect(
+        await page
+          .locator('[data-problem] p')
+          .first()
+          .evaluate((e) => parseFloat(getComputedStyle(e).fontSize)),
+      ).toBeCloseTo(14 * times);
+      await expect(list(page).getByRole('button', { name: 'Try again' })).toHaveCount(4);
+      await fits(page);
+      const found = await list(page)
+        .locator('[data-place]')
+        .evaluateAll((all) => {
+          const parts = all.flatMap((place) => {
+            const at = place.getBoundingClientRect();
+            return [...place.querySelectorAll('p, button')].map((e) => {
+              const own = e.getBoundingClientRect();
+              const em = parseFloat(getComputedStyle(e).fontSize);
+              return {
+                text: e.textContent,
+                cut: own.top < at.top || own.bottom > at.bottom || own.right > at.right,
+                // Words one to a line are as hard to read as cut ones.
+                squeezed: e.matches('p') && own.height > 4.6 * em,
+              };
+            });
+          });
+          const scrolls = all
+            .flatMap((place) => [...place.querySelectorAll('*')])
+            .filter((e) => e.clientHeight && e.scrollHeight > e.clientHeight + 1).length;
+          return { scrolls, wrong: parts.filter((p) => p.cut || p.squeezed) };
+        });
+      expect(found).toEqual({ scrolls: 0, wrong: [] });
+      // It grows only for the words: a sound's place is as high as its player's otherwise.
+      if (times === 1) expect(before[0]).toBe(96);
+    });
 
 test('what an agent wrote shows what it hides, in what is read out too', async ({ page }) => {
   const Files = [
@@ -1018,6 +1114,68 @@ for (const early of [false, true])
       expect(questions).toHaveLength(2);
     }
   });
+
+const isGet = (route: Route) => route.request().method() === 'GET';
+
+for (const [kind, of] of Object.entries({ picture: linen, video: demo, sound }))
+  test(`a ${kind} that never got going has two more goes after Try again`, async ({ page }) => {
+    const { api, answers, askedFor } = await open(page, collection([of]));
+    let [broken, breaks] = [0, 2];
+    answers.set(of.Name, (route) =>
+      isGet(route) && broken < breaks ? (broken++, route.abort()) : route.fallback(),
+    );
+    // The stream opening loads afresh what failed before it.
+    await page.goto('/files/m/C1');
+    await attached(api);
+    const again = list(page).getByRole('button', { name: 'Try again' });
+    await expect(again).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(again).toBeVisible();
+    await expect(list(page).getByText('Ask the agent for')).toBeVisible();
+    // It breaks once more, and the go after that is made by itself.
+    breaks = broken + 1;
+    const heads = askedFor(of.Name, 'HEAD').length;
+    await again.click();
+    await expect(list(page).locator('[data-problem]')).toHaveCount(0);
+    if (kind === 'picture') await pictures(page, 1);
+    else await expect(list(page).getByText('0:03')).toBeVisible();
+    expect(broken).toBe(breaks);
+    expect(askedFor(of.Name, 'HEAD')).toHaveLength(heads + 1);
+  });
+
+for (const [kind, of] of Object.entries({ picture: linen, video: demo, sound }))
+  for (const ends of ['works', 'fails'])
+    test(`the keyboard stays with a ${kind} tried again whose second go ${ends}`, async ({
+      page,
+    }) => {
+      const { api, answers } = await open(page, collection([of]));
+      let [broken, breaks] = [0, Infinity];
+      answers.set(of.Name, (route) =>
+        isGet(route) && broken < breaks ? (broken++, route.abort()) : route.fallback(),
+      );
+      await page.goto('/files/m/C1');
+      await attached(api);
+      const it = tiles(page).first();
+      const again = it.getByRole('button', { name: 'Try again' });
+      await expect(again).toBeVisible();
+      await page.waitForTimeout(300);
+      const before = broken;
+      if (ends === 'works') breaks = before + 1;
+      await again.focus();
+      await page.keyboard.press('Enter');
+      if (ends === 'fails') {
+        await expect.poll(() => broken).toBe(before + 2);
+        await expect(again).toBeFocused();
+        return;
+      }
+      await expect(it.locator('img, video, audio')).toHaveAttribute('src', /attempt=/);
+      await expect.poll(() => broken).toBe(breaks);
+      if (kind === 'picture') await pictures(page, 1);
+      else await expect(it.getByText('0:03')).toBeVisible();
+      await expect(
+        kind === 'sound' ? it.getByRole('button', { name: /^Play/ }) : it.getByRole('link'),
+      ).toBeFocused();
+    });
 
 /** Its element loads well and then breaks, as over a poor link, whatever this browser asks for. */
 async function breakOff(media: Locator, attempt: number) {

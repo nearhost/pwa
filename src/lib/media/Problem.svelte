@@ -1,13 +1,36 @@
 <script lang="ts">
-  // What a file's place says when it can't be shown. It fills the place, whatever its size.
+  // What a file's place says when it can't be shown. It fills the place, a flex box, which may
+  // grow with it: words are never cut in one that can.
   import Icon from '#lib/ui/Icon.svelte';
   import type { failureText } from './problems.js';
 
-  let { says, onretry }: { says: ReturnType<typeof failureText>; onretry: () => void } = $props();
+  let {
+    says,
+    width,
+    height,
+    onretry,
+  }: {
+    says: ReturnType<typeof failureText>;
+    /** The place's own size, in px, before it grows. */
+    width: number;
+    height: number;
+    onretry: () => void;
+  } = $props();
+
+  const low = $derived(height <= 122);
+  const small = $derived(height <= 162 || (height <= 212 && width <= 242));
 </script>
 
 <!-- Focus comes here when what had it is gone and there is nothing to press. -->
-<div class="problem" role="group" aria-label={says.title} tabindex="-1" data-problem>
+<div
+  class="problem"
+  class:small
+  class:low
+  role="group"
+  aria-label={says.title}
+  tabindex="-1"
+  data-problem
+>
   <div class="says">
     <span class="icon"><Icon name="warning" size={22} /></span>
     <p class="title">{says.title}</p>
@@ -18,9 +41,12 @@
 
 <style>
   .problem {
-    container-type: size;
+    container-type: inline-size;
+    align-self: stretch;
+    display: flex;
     width: 100%;
-    height: 100%;
+    /* What the container's em is. */
+    font-size: 14px;
     border: 1px dashed var(--nh-faint);
     border-radius: inherit;
   }
@@ -31,11 +57,10 @@
     align-items: center;
     justify-content: safe center;
     gap: 6px;
-    height: 100%;
+    width: 100%;
     padding: 16px;
     overflow-y: auto;
     color: var(--nh-muted);
-    font-size: 14px;
     text-align: center;
   }
 
@@ -85,14 +110,29 @@
   }
 
   /* In a small place, such as a sound's on a phone, the words need the room. */
-  @container (max-height: 160px) or ((max-height: 210px) and (max-width: 240px)) {
-    .icon {
-      display: none;
+  .small .icon {
+    display: none;
+  }
+
+  .small .says {
+    gap: 4px;
+    padding: 6px 12px;
+  }
+
+  /* A low one has the button beside the words, when they have room enough there for their size. */
+  @container (min-width: 18em) {
+    .low .says:has(p + p + button) {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-content: safe center;
+      gap: 0 12px;
+      line-height: 1.35;
+      text-align: start;
     }
 
-    .says {
-      gap: 4px;
-      padding: 6px 12px;
+    .low .says:has(p + p + button) button {
+      grid-area: 1 / 2 / span 2;
+      align-self: center;
     }
   }
 </style>

@@ -5,7 +5,7 @@
 // agent's (or the config's), which q and mono make safe to show.
 import type { State } from '#lib/api/types.js';
 import { agentText, filesCount } from '#lib/files/model.js';
-import { displayPath } from '#lib/paths.js';
+import { displayPath, wholeOf } from '#lib/paths.js';
 import type { SiteRoute } from '#lib/overview/model.js';
 
 type Schemas = import('#lib/api/types.js').components['schemas'];
@@ -205,9 +205,28 @@ export function passView(r: PassRequest, ctx: Context): RequestView {
   };
 }
 
+/**
+ * "drive D:" or "the share \\srv\share" when root is all of it, which its path alone, D:, hardly
+ * says; undefined for a folder.
+ */
+function wholeRoot(root: string): Segment[] | undefined {
+  const whole = wholeOf(root);
+  return whole && [whole.is === 'drive' ? 'drive ' : 'the share ', mono(whole.name)];
+}
+
+/**
+ * What Always allow is for, as root itself is all that it covers: a folder on D: that is served as
+ * its own root is asked about again. "this folder", "the top of drive D:".
+ */
+export function rootWords(root: string): Segment[] {
+  const whole = wholeRoot(root);
+  return whole ? ['the top of ', ...whole] : ['this folder'];
+}
+
 /** An agent's request to show a document, serving the folder it is in. */
 export function docView(r: DocRequest, ctx: Context): RequestView {
   const where = originName(r.Origin, ctx);
+  const whole = wholeRoot(r.Root);
   const intro: Segment[] = [
     q(requesterName(r.Requester)),
     ' on ',
@@ -219,11 +238,15 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
   intro.push('.');
   const fields: Field[] = [
     { label: 'Document', value: [mono(r.Doc)] },
-    { label: 'Folder', value: [mono(displayPath(r.Root))] },
+    { label: 'Folder', value: whole ? ['Everything on ', ...whole] : [mono(displayPath(r.Root))] },
     { label: 'On', value: [q(where)] },
   ];
   const notes: Segment[][] = [
-    ['Nearhost will serve the files in ', mono(displayPath(r.Root)), ', except dotfiles.'],
+    [
+      'Nearhost will serve ',
+      ...(whole ? ['everything on ', ...whole] : ['the files in ', mono(displayPath(r.Root))]),
+      ', except dotfiles.',
+    ],
   ];
   if (r.CanAlways) {
     notes.push(
@@ -232,14 +255,18 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
             q(requesterName(r.Requester)),
             ' has Always allow on ',
             q(where),
-            ', but not for this folder. Always allow adds it.',
+            ', but not for ',
+            ...rootWords(r.Root),
+            '. Always allow adds it.',
           ]
         : [
             'Always allow lets ',
             q(requesterName(r.Requester)),
             ' on ',
             q(where),
-            ' show documents from this folder without asking.',
+            ' show documents from ',
+            ...rootWords(r.Root),
+            ' without asking.',
           ],
     );
   }
@@ -327,7 +354,7 @@ export interface DiffLine {
 
 export interface ChangeView {
   sha: string;
-  intro: string;
+  intro: Segment[];
   /** What needs approval, each with why. */
   items: { what: Segment[]; why: string }[];
   /**
@@ -393,7 +420,11 @@ export function changeView(name: string, change: Change, current: SiteRoute[]): 
   const items = (change.Items ?? []).map((it) => ({ what: itemWhat(it), why: agentText(it.Why) }));
   return {
     sha: change.SHA256,
-    intro: `Its .nearhostrc changed. Until you approve it, ${agentText(name)} keeps serving what was approved before.`,
+    intro: [
+      'Its .nearhostrc changed. Until you approve it, ',
+      q(name),
+      ' keeps serving what was approved before.',
+    ],
     items,
     diff,
   };
@@ -454,6 +485,7 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
   }
   if (a.doc) {
     const r = a.doc;
+    const whole = wholeRoot(r.Root);
     return {
       key: a.id,
       href,
@@ -465,7 +497,12 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
         ' wants to show ',
         mono(baseName(r.Doc) || r.Doc),
       ],
-      detail: ['From ', mono(displayPath(r.Root)), `. ${waitsText(r.Expires, ctx.now)}`],
+      detail: [
+        ...(whole
+          ? ['Would serve everything on ', ...whole]
+          : ['From ', mono(displayPath(r.Root))]),
+        `. ${waitsText(r.Expires, ctx.now)}`,
+      ],
     };
   }
   if (a.media) {

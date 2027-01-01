@@ -475,6 +475,72 @@ test('what hides in the names of a request is shown, in its answers and after th
   await expect(main).not.toContainText('\u202e');
 });
 
+test('a project’s name and why it asks are apart from the words around them', async ({ page }) => {
+  const name = 'חנות 2';
+  const change = structuredClone(requests.change);
+  change!.Items![0].Why = 'אתר 3';
+  const api = await fakeApi(page, {
+    state: { ...canvas, projects: { [name]: project('running', { Pending: change }) } },
+  });
+  api.on(`POST /api/v1/projects/${encodeURIComponent(name)}/change/decline`, () => ({
+    status: 204,
+  }));
+  await page.goto(`/change/${encodeURIComponent(name)}`);
+  const main = page.locator('main');
+  await expect(main.locator('.intro bdi')).toHaveText(name);
+  await expect(main.locator('.why bdi').first()).toHaveText('אתר 3');
+  await settled(page);
+  await main.getByRole('button', { name: 'Decline' }).click();
+  await expect(main.getByRole('status').first()).toHaveText(
+    `Declined. ${name} keeps serving what was approved before.`,
+  );
+  await expect(main.locator('.done bdi')).toHaveText(name);
+  await page.goto('/change/%D7%90%202');
+  await expect(main.locator('.note bdi').first()).toHaveText('א 2');
+});
+
+// D: alone, as the path is, would be easy to miss.
+for (const { name, viewport } of [
+  { name: 'phone', viewport: { width: 320, height: 844 } },
+  { name: 'desktop', viewport: { width: 1280, height: 900 } },
+])
+  for (const [root, whole] of [
+    ['/D:', 'drive D:'],
+    ['//srv/share', 'the share \\\\srv\\share'],
+  ])
+    test(`a document from ${whole} says it is everything on it, on a ${name}`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      const api = await fakeApi(page, {
+        state: { ...canvas, approvals: [requests.doc('a1', { Root: root })] },
+      });
+      api.on('POST /api/v1/documents/requests/a1/answer', () => ({ status: 204 }));
+      await page.goto('/');
+      const main = page.locator('main');
+      const item = main.getByRole('link', { name: /wants to show checkout\.md/ });
+      await expect(item).toContainText(`Would serve everything on ${whole}.`);
+      await item.click();
+      await expect(main.locator('dd').nth(1)).toHaveText(`Everything on ${whole}`);
+      const serves = `Nearhost will serve everything on ${whole}, except dotfiles.`;
+      const lets = `Always allow lets Codex on leto show documents from the top of ${whole} without asking.`;
+      await expect(main.getByText(serves)).toBeVisible();
+      await expect(
+        main.getByRole('button', { name: 'Show the document' }),
+      ).toHaveAccessibleDescription(serves);
+      const always = main.getByRole('button', { name: /^Always allow/ });
+      await expect(always).toHaveAccessibleDescription(lets);
+      expect(
+        await page.evaluate(() => {
+          const { scrollWidth, clientWidth } = document.documentElement;
+          return scrollWidth - clientWidth;
+        }),
+      ).toBe(0);
+      await settled(page);
+      await always.click();
+      await expect(main.getByRole('status')).toContainText(
+        `Codex can show documents from the top of ${whole} without asking.`,
+      );
+    });
+
 // An agent can open something, and so raise or end a notice, at a moment it chooses. What is above
 // the answers must never put another one under a finger that is on its way.
 const asked = [

@@ -21,3 +21,14 @@ export function storedPath(text: string): string {
   const rest = m[2].slice(1).replaceAll('\\', '/');
   return `/${m[1].toUpperCase()}:/${rest}`;
 }
+
+/**
+ * The drive or the Windows share that the folder p is the whole of, in either form, as the core's
+ * terminal prompt tells it; undefined for a folder on one.
+ */
+export function wholeOf(p: string): { is: 'drive' | 'share'; name: string } | undefined {
+  const drive = /^\/?([A-Za-z]:)[\\/]*$/.exec(p);
+  if (drive) return { is: 'drive', name: drive[1].toUpperCase() };
+  const share = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(p);
+  return share ? { is: 'share', name: `\\\\${share[1]}\\${share[2]}` } : undefined;
+}

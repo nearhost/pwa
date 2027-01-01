@@ -1433,6 +1433,31 @@ for (const [kind, of] of Object.entries({ video: demo, audio: sound }))
     await expect(stage(page).locator('[data-problem]')).toHaveCount(0);
   });
 
+for (const [kind, of] of Object.entries({ picture: linen, video: demo, sound }))
+  test(`a ${kind} that never got going can be tried again in the viewer`, async ({ page }) => {
+    await serve(page, collection([of]));
+    let breaks = true;
+    await page.route(/\/d\/C1\//, (route) =>
+      breaks && route.request().method() === 'GET' ? route.abort() : route.fallback(),
+    );
+    await page.goto('/files/m/C1/1');
+    await expect(stage(page)).toContainText('Ask the agent for');
+    const again = stage(page).getByRole('button', { name: 'Try again' });
+    await expect(again).toBeVisible();
+    breaks = false;
+    await again.click();
+    await expect(stage(page).locator('[data-problem]')).toHaveCount(0);
+    if (kind === 'picture') await pictured(stage(page).getByRole('img'));
+    else
+      await expect
+        .poll(() =>
+          stage(page)
+            .locator('video, audio')
+            .evaluate((m: HTMLMediaElement) => m.readyState),
+        )
+        .toBeGreaterThan(0);
+  });
+
 test('a video has its turn until the browser has gone to its place', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(HTMLMediaElement.prototype, 'seeking', {
