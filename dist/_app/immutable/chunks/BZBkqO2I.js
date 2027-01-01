@@ -1,0 +1,1 @@
+import{$ as e,N as t,j as n,m as r,n as i,u as a}from"./CGrHmIFg.js";var o=t(`<span class="dot svelte-1avbh7e" data-state-dot="" aria-hidden="true"></span>`);function s(t,s){let c=i(s,`size`,3,8);var l=o();let u;e(()=>{a(l,`data-state`,s.state),u=r(l,``,u,{"--size":`${c()??``}px`})}),n(t,l)}export{s as t};
