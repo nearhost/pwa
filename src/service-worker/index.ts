@@ -106,7 +106,9 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-const cachedShell = () => caches.match(shellPath, { cacheName });
+// Undefined too when the cache can't be read: the network may still answer.
+const cachedFile = (path: string) => caches.match(path, { cacheName }).catch(() => undefined);
+const cachedShell = () => cachedFile(shellPath);
 
 async function navigate(request: Request): Promise<Response> {
   // A navigation the network hasn't answered in time is given up, not left to run on.
@@ -132,6 +134,6 @@ async function navigate(request: Request): Promise<Response> {
 }
 
 async function precachedFile(request: Request): Promise<Response> {
-  const cached = await caches.match(new URL(request.url).pathname, { cacheName });
+  const cached = await cachedFile(new URL(request.url).pathname);
   return cached ?? fetch(request);
 }

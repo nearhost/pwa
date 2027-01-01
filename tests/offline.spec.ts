@@ -186,6 +186,23 @@ test.describe('the service worker', () => {
     expect(asked).not.toContain('/notifications');
   });
 
+  test('a tap that goes on is answered by the network when the cache can’t be read', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium gives the worker to the test');
+    await fakeApi(page, { state: canvas });
+    await page.goto('/');
+    await workerReady(page);
+    const [worker] = context.serviceWorkers();
+    await worker.evaluate(() => {
+      CacheStorage.prototype.match = () => Promise.reject(new DOMException('no', 'UnknownError'));
+    });
+    await page.goto('/notifications?open=unknown&go');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notification');
+  });
+
   test('shows and keeps a push, and a tap on it opens the app’s page', async ({
     page,
     context,
