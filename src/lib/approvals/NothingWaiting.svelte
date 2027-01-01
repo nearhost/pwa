@@ -7,8 +7,8 @@
   <span class="icon"><Icon name="waiting" size={44} /></span>
   <h2>Nothing is waiting for you.</h2>
   <p>
-    When an agent asks to show a document or add a project, or a project's settings change, it
-    appears here.
+    When an agent asks to show a document or other files, open a port or add a project, or a
+    project's settings change, it appears here.
   </p>
 </div>
 

@@ -24,7 +24,7 @@ for (const size of sizes) {
           'Nothing is waiting for you.',
         );
         await expect(main).toContainText(
-          "When an agent asks to show a document or add a project, or a project's settings change, it appears here.",
+          "When an agent asks to show a document or other files, open a port or add a project, or a project's settings change, it appears here.",
         );
         await expect(sections(page).getByRole('link', { name: /Waiting/ })).toHaveAttribute(
           'aria-current',
