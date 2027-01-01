@@ -8,7 +8,7 @@ import type { SettingsChange } from './push.svelte.js';
 
 const rows: Record<string, string> = {
   requests: 'Requests waiting for you',
-  opened: 'Documents and ports opened without asking',
+  opened: 'Documents, media and ports opened without asking',
   projects: 'New projects',
   problems: 'Projects and servers with problems',
   devices: 'New devices',

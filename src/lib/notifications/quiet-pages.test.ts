@@ -25,6 +25,7 @@ describe('the pages without banners', () => {
       '/',
       '/files',
       '/files/d/[...path]',
+      '/files/m/[id]',
       '/machine',
       '/notifications',
       '/projects/[name]',

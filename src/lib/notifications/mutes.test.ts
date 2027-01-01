@@ -25,7 +25,7 @@ describe('the rows', () => {
       ['requests', 'opened', 'projects', 'problems', 'devices', 'tides'].map(rowLabel),
     ).toEqual([
       'Requests waiting for you',
-      'Documents and ports opened without asking',
+      'Documents, media and ports opened without asking',
       'New projects',
       'Projects and servers with problems',
       'New devices',

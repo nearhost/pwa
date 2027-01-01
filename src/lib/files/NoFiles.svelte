@@ -1,15 +1,12 @@
 <script lang="ts">
-  // No documents yet: what will show up here, in the canvas's words.
+  // No files yet: what will show up here.
   import Icon from '#lib/ui/Icon.svelte';
 </script>
 
 <div class="empty">
   <span class="icon"><Icon name="document" size={44} /></span>
-  <h2>No documents yet</h2>
-  <p>
-    When an agent using the Nearhost skill writes a plan, spec or report for you, it shows up here
-    to read.
-  </p>
+  <h2>No files yet</h2>
+  <p>Documents, images, video and audio that an agent shows you appear here.</p>
 </div>
 
 <style>

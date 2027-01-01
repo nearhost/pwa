@@ -1,7 +1,7 @@
 import { expect, test, type Page } from './test.js';
 import { sizes, schemes } from './sizes.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
-import { checkoutPlan, trees } from './fixtures.js';
+import { checkoutPlan, heroes, trees } from './fixtures.js';
 import { session as makeSession } from '../src/lib/api/testing.js';
 import type { State } from '../src/lib/api/types.js';
 
@@ -560,6 +560,128 @@ test('old dismissals are pruned once the state loads, keeping those still in the
   expect(
     await page.evaluate(() => localStorage.getItem('nearhost.dismissedOpened.T2')),
   ).not.toBeNull();
+});
+
+// Collections: images, video and audio an agent showed.
+type Collection = NonNullable<State['media']>[number];
+
+async function showHeroes(api: FakeApi, seq: number, over: Partial<Collection> = {}) {
+  const c: Collection = { ...heroes, ...over };
+  api.state.media = [c];
+  const titled = c.Title !== '';
+  await api.send(
+    envelope(seq, {
+      kind: 'shown',
+      shown: {
+        origin: 'local',
+        requester: 'claude-code',
+        doc: titled ? c.Title : 'hero-linen.jpg and 5 more',
+        media: { id: c.ID, files: c.Files.length, titled },
+      },
+    }),
+  );
+}
+
+test('a collection is a row that opens its page, and Dismiss hides it until it is shown again', async ({
+  page,
+}) => {
+  const api = await fakeApi(page, {
+    state: { media: [heroes], documents: [trees[1]!] },
+    session: { opensLinks: false },
+  });
+  await page.goto('/');
+  const rows = opened(page).getByRole('listitem');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Homepage hero options');
+  await expect(rows.nth(0)).toContainText('Claude Code · leto');
+  await expect(
+    rows.nth(0).getByRole('link', { name: 'Open Homepage hero options' }),
+  ).toHaveAttribute('href', '/files/m/C1');
+  await rows.nth(0).getByRole('button', { name: 'Dismiss Homepage hero options' }).click();
+  await expect(rows).toHaveCount(1);
+  // Dismissed on this device: a reload, which prunes what the core no longer has, keeps it so.
+  await page.reload();
+  await expect(rows).toHaveCount(1);
+  await streamUp(api);
+  await showHeroes(api, 2, { Opened: '2026-11-27T14:21:00Z' });
+  await expect(rows).toHaveCount(2);
+});
+
+test('the banner says how many files a titled collection has, and Open goes to it', async ({
+  page,
+}) => {
+  const { api } = await startWithOne(page);
+  await showHeroes(api, 2);
+  await expect(banner(page).locator('p')).toHaveText(
+    'Claude Code opened Homepage hero options, 6 files.',
+  );
+  await banner(page).getByRole('link', { name: 'Open Homepage hero options' }).click();
+  await expect(page).toHaveURL(/\/files\/m\/C1$/);
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('the banner names an untitled collection by its first file, with no count', async ({
+  page,
+}) => {
+  const { api } = await startWithOne(page);
+  await showHeroes(api, 2, { Title: '' });
+  await expect(banner(page).locator('p')).toHaveText(
+    'Claude Code opened hero-linen.jpg and 5 more.',
+  );
+});
+
+test('no banner for a collection when the core opens links itself', async ({ page }) => {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { documents: [trees[1]!] },
+    session: { opensLinks: true },
+  });
+  await page.goto('/files');
+  await streamUp(api);
+  const before = reads.count();
+  await showHeroes(api, 2);
+  await reads.after(before);
+  await expect(page.getByRole('heading', { level: 2, name: heroes.Title })).toBeVisible();
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('no banner on the page of that same collection', async ({ page }) => {
+  const reads = watchReads(page);
+  const api = await fakeApi(page, {
+    state: { media: [heroes], documents: [] },
+    session: { opensLinks: false },
+  });
+  await page.goto('/files/m/C1');
+  await streamUp(api);
+  const before = reads.count();
+  await showHeroes(api, 2, { Opened: '2026-11-27T14:21:00Z' });
+  await reads.after(before);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Homepage hero options');
+  await expect(banner(page)).toHaveCount(0);
+});
+
+test('a collection shown again while its banner is up leaves focus on the banner', async ({
+  page,
+}) => {
+  const { api, reads } = await startWithOne(page);
+  await showHeroes(api, 2);
+  const later = banner(page).getByRole('button', { name: 'Not now, Homepage hero options' });
+  await later.focus();
+  const before = reads.count();
+  await showHeroes(api, 3, { Opened: '2026-11-27T14:20:01Z' });
+  await reads.after(before);
+  await expect(later).toBeFocused();
+});
+
+test('more than five files of either kind lead to the list of all', async ({ page }) => {
+  const media = Array.from({ length: 5 }, (_, i) => ({ ...heroes, ID: `C${i}` }));
+  await fakeApi(page, {
+    state: { media, documents: [trees[1]!] },
+    session: { opensLinks: false },
+  });
+  await page.goto('/');
+  await expect(opened(page).getByRole('listitem')).toHaveCount(5);
+  await expect(opened(page).getByRole('link', { name: 'All files' })).toBeVisible();
 });
 
 for (const size of sizes) {

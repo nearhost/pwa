@@ -1,8 +1,8 @@
 <script lang="ts">
   // What the core opened for the person, on the overview, when the core opens nothing in a browser
-  // of its own (a networked core): each tree's newest document (the newest five), with a link to
-  // read it here, and every passthrough, with a link to open it in the browser. A passthrough has
-  // no other list, so none is held back.
+  // of its own (a networked core): each tree's newest document and each collection of media (the
+  // newest five of both), with a link to see it here, and every passthrough, with a link to open it
+  // in the browser. A passthrough has no other list, so none is held back.
   import { tick } from 'svelte';
   import { resolve } from '$app/paths';
   import { appState } from '#lib/state.svelte.js';
@@ -19,10 +19,10 @@
     if (appState.session?.opensLinks !== false) return [];
     return openedEntries(appState.state, machine, dismissedAt);
   });
-  const documents = $derived(entries.filter((e) => e.kind === 'document'));
-  // Every passthrough, and the newest documents up to the limit, newest first.
+  const files = $derived(entries.filter((e) => e.kind !== 'passthrough'));
+  // Every passthrough, and the newest files up to the limit, newest first.
   const shown = $derived.by(() => {
-    const keep = new Set(documents.slice(0, limit).map((e) => e.key));
+    const keep = new Set(files.slice(0, limit).map((e) => e.key));
     return entries.filter((e) => e.kind === 'passthrough' || keep.has(e.key));
   });
 
@@ -60,14 +60,14 @@
       {#each shown as entry (entry.key)}
         <li data-key={entry.key}>
           <span class="what">
-            <span class="title">{entry.title}</span>
+            <span class="title"><bdi>{entry.title}</bdi></span>
             <span class="detail">
               {[entry.requester, entry.where, openedLabel(entry.opened)]
                 .filter(Boolean)
                 .join(' · ')}
             </span>
           </span>
-          <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own reader path, or a passthrough's network address -->
+          <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own path, or a passthrough's network address -->
           {#if entry.kind === 'passthrough'}
             <a
               class="open"
@@ -92,7 +92,7 @@
         </li>
       {/each}
     </ul>
-    {#if documents.length > limit}
+    {#if files.length > limit}
       <a class="all" href={resolve('/files')}>All files</a>
     {/if}
   </section>

@@ -453,6 +453,47 @@ describe('startState', () => {
     expect(appState.state?.clients).toBe(2);
   });
 
+  it('reads the session once for a burst of configs, after the state that includes them', async () => {
+    const t = setup(state(5));
+    stops.push(t.stop);
+    await settle();
+    const es = FakeEventSource.last;
+    es.open();
+    let answer!: (r: Response) => void;
+    t.fake.on('GET /api/v1/state', () => new Promise<Response>((r) => (answer = r)));
+    for (let seq = 6; seq <= 15; seq++) es.send(envelope(seq, { kind: 'config' }));
+    await settle();
+    t.fake.on('GET /api/v1/session', () => json(session({ machine: 'kronos' })));
+    answer(json(state(15)));
+    await settle();
+    expect(t.fake.count('GET /api/v1/state')).toBe(2);
+    expect(t.fake.count('GET /api/v1/session')).toBe(2);
+    expect(appState.session?.machine).toBe('kronos');
+
+    // The next one is news again.
+    t.fake.on('GET /api/v1/state', () => json(state(16)));
+    es.send(envelope(16, { kind: 'config' }));
+    await settle();
+    expect(t.fake.count('GET /api/v1/session')).toBe(3);
+  });
+
+  it('reads the session for a config that came during a state read of something else', async () => {
+    const t = setup(state(5));
+    stops.push(t.stop);
+    await settle();
+    const es = FakeEventSource.last;
+    es.open();
+    let answer!: (r: Response) => void;
+    t.fake.on('GET /api/v1/state', () => new Promise<Response>((r) => (answer = r)));
+    es.send(envelope(6, { kind: 'shown' }));
+    es.send(envelope(7, { kind: 'config' }));
+    es.send(envelope(8, { kind: 'config' }));
+    answer(json(state(8)));
+    await settle();
+    expect(t.fake.count('GET /api/v1/state')).toBe(2);
+    expect(t.fake.count('GET /api/v1/session')).toBe(2);
+  });
+
   it('counts a heartbeat as an answer', async () => {
     const t = setup();
     stops.push(t.stop);

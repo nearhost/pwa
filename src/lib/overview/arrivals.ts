@@ -1,14 +1,15 @@
 // Tells what has newly been opened since the app last looked: the banner's source.
-import { time, type OpenedEntry } from './opened.js';
+import { time } from '#lib/documents/model.js';
+import type { OpenedEntry } from './opened.js';
 
 export class Arrivals {
-  // The newest time opened seen for each tree. Plain bookkeeping, nothing renders it.
+  // The newest time opened seen for each tree, collection and passthrough. Plain bookkeeping, nothing renders it.
   private seen = new Map<string, number>();
   private started = false;
 
   /**
    * Takes the entries as they stand now. The first call only records them. A later one returns the
-   * newest entry opened after what was seen for its tree (or in a tree not seen before), if any.
+   * newest entry opened after what was seen under its key (or under a key not seen before), if any.
    */
   see(entries: OpenedEntry[]): OpenedEntry | undefined {
     let arrival: OpenedEntry | undefined;
