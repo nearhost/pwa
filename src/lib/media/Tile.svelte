@@ -96,10 +96,11 @@
     void goto(href, { state: { fromCollection: true }, persistState: true });
   }
 
-  // A problem that comes or goes takes what had the keyboard with it: what is there now has it.
+  // A problem that comes or goes takes what had the keyboard with it, and so does another go at a
+  // sound, which has a new player: what is there now has it.
   let item: HTMLLIElement;
   let within = false;
-  const state = $derived(problem?.title ?? '');
+  const state = $derived(`${src} ${problem?.title}`);
   $effect.pre(() => {
     void state;
     within = !!item?.contains(document.activeElement);

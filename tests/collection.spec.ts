@@ -1078,6 +1078,40 @@ for (const [kind, of] of Object.entries({ picture: linen, video: demo, sound }))
     expect(askedFor(of.Name, 'HEAD')).toHaveLength(heads + 1);
   });
 
+for (const [kind, of] of Object.entries({ picture: linen, video: demo, sound }))
+  for (const ends of ['works', 'fails'])
+    test(`the keyboard stays with a ${kind} tried again whose second go ${ends}`, async ({
+      page,
+    }) => {
+      const { api, answers } = await open(page, collection([of]));
+      let [broken, breaks] = [0, Infinity];
+      answers.set(of.Name, (route) =>
+        isGet(route) && broken < breaks ? (broken++, route.abort()) : route.fallback(),
+      );
+      await page.goto('/files/m/C1');
+      await attached(api);
+      const it = tiles(page).first();
+      const again = it.getByRole('button', { name: 'Try again' });
+      await expect(again).toBeVisible();
+      await page.waitForTimeout(300);
+      const before = broken;
+      if (ends === 'works') breaks = before + 1;
+      await again.focus();
+      await page.keyboard.press('Enter');
+      if (ends === 'fails') {
+        await expect.poll(() => broken).toBe(before + 2);
+        await expect(again).toBeFocused();
+        return;
+      }
+      await expect(it.locator('img, video, audio')).toHaveAttribute('src', /attempt=/);
+      await expect.poll(() => broken).toBe(breaks);
+      if (kind === 'picture') await pictures(page, 1);
+      else await expect(it.getByText('0:03')).toBeVisible();
+      await expect(
+        kind === 'sound' ? it.getByRole('button', { name: /^Play/ }) : it.getByRole('link'),
+      ).toBeFocused();
+    });
+
 /** Its element loads well and then breaks, as over a poor link, whatever this browser asks for. */
 async function breakOff(media: Locator, attempt: number) {
   if (attempt > 0) await expect(media).toHaveAttribute('src', new RegExp(`attempt=${attempt}`));
