@@ -9,10 +9,12 @@ export const shellPath = '/index.html';
 
 /**
  * - `shell`: a navigation of the app. The network first; the cached shell when it doesn't answer.
+ * - `shell-first`: one that goes on to a notification's link. The cached shell at once, as the link
+ *   may be another machine's while this one is down; the network when there is none.
  * - `precached`: one of the build's or the static files. The cache first.
  * - `pass`: not the worker's. It doesn't answer, and the browser goes to the network.
  */
-export type Handling = 'shell' | 'precached' | 'pass';
+export type Handling = 'shell' | 'shell-first' | 'precached' | 'pass';
 
 export interface RequestLike {
   url: string;
@@ -50,7 +52,9 @@ export function handling(request: RequestLike, origin: string, precached: Set<st
   if (serverPath(pathname) || serverPath(url.pathname)) return 'pass';
   // The page key's sign-in, /?k=…: the core sets its cookie and redirects.
   if (url.pathname === '/' && url.searchParams.has('k')) return 'pass';
-  if (request.mode === 'navigate') return 'shell';
+  if (request.mode === 'navigate') {
+    return pathname === '/notifications' && url.searchParams.has('go') ? 'shell-first' : 'shell';
+  }
   return precached.has(url.pathname) ? 'precached' : 'pass';
 }
 

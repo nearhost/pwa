@@ -19,7 +19,7 @@
     onPage,
     opened,
   } from './banners.svelte.js';
-  import { isAppPath, linkHost, wayOut } from './links.js';
+  import { isAppPath, linkHost, openQuery, wayOut } from './links.js';
   import { sourceLabel } from './payload.js';
   import { opens } from './push.svelte.js';
   import type { NotificationRecord } from '#lib/api/types.js';
@@ -117,7 +117,7 @@
   // Where a tap on the pushed one would go; without a link, to all of its text.
   function target(n: NotificationRecord): string {
     if (n.link && isAppPath(n.link)) return n.link;
-    return wayOut(n.link, way) ?? `${resolve('/notifications')}?open=${encodeURIComponent(n.id)}`;
+    return wayOut(n.link, way) ?? `${resolve('/notifications')}${openQuery(n)}`;
   }
 </script>
 

@@ -23,6 +23,8 @@ import { within } from './within.js';
  * - `needs-home-screen`: a browser tab on iOS, where only an app on the Home Screen has push.
  * - `not-networked`: the core doesn't serve the network, so it pushes nothing.
  * - `not-paired`: the browser isn't a paired device, and pushes belong to one.
+ * - `through`: this core is linked with another, whose app this device is to have; that one pushes
+ *   for both. Nothing is sent from here unless the person asks for it.
  * - `denied`: the person or the device's settings block them.
  * - `on`: the core pushes to this device's subscription.
  * - `stopped`: they were on, and the browser no longer lets this device subscribe.
@@ -33,6 +35,7 @@ export type PushState =
   | 'needs-home-screen'
   | 'not-networked'
   | 'not-paired'
+  | 'through'
   | 'off'
   | 'denied'
   | 'on'
@@ -63,7 +66,15 @@ export const pushEvents = (): string[] => info?.events ?? [];
 
 /** Whether there is anything to set here: not where the core or the browser has no push. */
 export const hasPushSettings = (): boolean =>
-  !['unsupported', 'needs-home-screen', 'not-networked', 'not-paired'].includes(push.state);
+  !['unsupported', 'needs-home-screen', 'not-networked', 'not-paired', 'through'].includes(
+    push.state,
+  );
+
+/** The machine that this device's notifications come through, while the state is `through`. */
+export const pushThrough = (): string => info?.through ?? '';
+
+/** Whether they could be turned on here, rather than in another app or browser of the device. */
+export const canTurnOn = (): boolean => hasPush();
 
 // Goes up when the device signs out: a run from before it then changes nothing more.
 let signedIn = 0;
@@ -141,6 +152,7 @@ async function confirm(current: () => boolean): Promise<void> {
     unsure = false;
   }
   if (!read.available) return become('not-networked');
+  if (read.through && (hasPush() || isIOSTab())) return goThrough();
   if (!hasPush()) return become(isIOSTab() ? 'needs-home-screen' : 'unsupported');
 
   const kept = await storage(flags());
@@ -197,6 +209,8 @@ async function confirm(current: () => boolean): Promise<void> {
 export async function turnOn(): Promise<void> {
   if (!info?.available || !hasPush()) return;
   const since = signedIn;
+  // Only where the person was told what it means: each comes twice if the other app is here too.
+  const anyway = push.state === 'through';
   const failed = "Couldn't turn on notifications";
   push.error = '';
   again = turnOn;
@@ -231,7 +245,7 @@ export async function turnOn(): Promise<void> {
       await want(current);
       if (!current()) return;
       try {
-        await tell(subscription);
+        await tell(subscription, anyway);
       } catch (error) {
         if (!current() || refused(error)) return;
         throw error;
@@ -284,7 +298,8 @@ async function off(current: () => boolean): Promise<void> {
   // Either side alone ends them. With neither they are still on, if they were; any that didn't work
   // are given up all the same, and the next confirmation tells the core.
   if (!missed || unsubscribed || !wasOn) become('off');
-  if (!missed) return;
+  // They may have been on here too: the core has forgotten that, and they come through the other.
+  if (!missed) return void askThrough();
   if (!unsubscribed && wasOn) {
     await storage(setFlags({ wanted: true }));
     if (current()) wanted = true;
@@ -476,6 +491,27 @@ export async function forgetPush(): Promise<void> {
   await emptied;
 }
 
+/** They come through the other core: none are wanted from this one. */
+function goThrough() {
+  wanted = false;
+  become('through');
+}
+
+/** Finds out from the core whether they come through another, and which. Never rejects. */
+async function askThrough(): Promise<void> {
+  const since = signedIn;
+  try {
+    const { through } = await answered(apiClient().get('/v1/push'));
+    // Unless the state has moved on meanwhile.
+    if (!through || since !== signedIn || !info) return;
+    if (push.state !== 'off' && push.state !== 'through') return;
+    info = { ...info, through };
+    if (push.state === 'off') goThrough();
+  } catch {
+    // The next confirmation finds out.
+  }
+}
+
 function become(state: PushState) {
   push.state = state;
   push.error = '';
@@ -495,7 +531,11 @@ function turnedOn() {
 /** Takes the answers that say what this device or core can't do, rather than that it failed. */
 function refused(error: unknown): boolean {
   const status = error instanceof ApiError ? error.status : 0;
-  if (status === 409) become('not-paired');
+  if (error instanceof ApiError && error.problem.code === 'notify.through-link') {
+    // The core joined another since it was asked; the refusal doesn't name that.
+    goThrough();
+    void askThrough();
+  } else if (status === 409) become('not-paired');
   else if (status === 404 || status === 501) become('unsupported');
   else return false;
   return true;
@@ -531,13 +571,19 @@ async function answered<T>(request: Promise<T>): Promise<T> {
   }
 }
 
-function tell(subscription: PushSubscription): Promise<unknown> {
+/**
+ * Sends the subscription. With anyway, this device gets them from here though they come through
+ * another core. This core remembers that until it is turned off or joins again, so a renewal never
+ * says it: it would undo what joining did to this device.
+ */
+function tell(subscription: PushSubscription, anyway = false): Promise<unknown> {
   const { endpoint, keys } = subscription.toJSON();
   return answered(
     apiClient().send('PUT', '/v1/push/subscription', {
       endpoint: endpoint ?? '',
       auth: keys?.auth ?? '',
       p256dh: keys?.p256dh ?? '',
+      ...(anyway && { anyway }),
     }),
   );
 }

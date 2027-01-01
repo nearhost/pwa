@@ -21,6 +21,7 @@
   import { closeDelivered, showBadge } from '#lib/notifications/delivered.js';
   import {
     forgetNotifications,
+    isKnownRead,
     notifications,
     startNotifications,
   } from '#lib/notifications/list.svelte.js';
@@ -87,8 +88,7 @@
   });
   const read = $derived(notifications.read);
   $effect(() => {
-    const ids = read;
-    if (ids.size > 0) void closeDelivered(({ id }) => !!id && ids.has(id));
+    if (read.size > 0) void closeDelivered(({ id, ...n }) => !!id && isKnownRead({ id, ...n }));
   });
 
   // The machine and when it last answered, as this device last heard: a shell from the cache, with

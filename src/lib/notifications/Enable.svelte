@@ -1,7 +1,8 @@
 <script lang="ts">
   // Offers to turn notifications on for this device, or says what is in the way: an iOS browser
   // tab, or a block in the device's settings; and, but for the overview, a core that serves no
-  // network or a browser that isn't paired. It shows nothing where there is nothing to do or to
+  // network, a browser that isn't paired, or that they come through the core this one is linked
+  // with, where they can be turned on here too. It shows nothing where there is nothing to do or to
   // say, nor until the core has given the key a tap needs, so there is no button to tap too early.
   // Stopped ones have their own bar (StoppedBar). With `once` it is the overview's one offer: Not
   // now, or turning them on, ends it on this device for good.
@@ -9,7 +10,7 @@
   import { dismissals } from '#lib/dismissals.svelte.js';
   import { notificationsOffered, setNotificationsOffered } from '#lib/settings.js';
   import { appState } from '#lib/state.svelte.js';
-  import { blocked, declinePush, push, turnOn } from './push.svelte.js';
+  import { blocked, canTurnOn, declinePush, push, pushThrough, turnOn } from './push.svelte.js';
 
   let {
     once = false,
@@ -22,8 +23,12 @@
 
   let turning = $state(false);
   let what = $state<HTMLElement>();
+  const uid = $props.id();
 
   const machine = $derived(appState.session?.machine || 'This machine');
+
+  const through = $derived(pushThrough());
+  const here = $derived(push.state === 'through' && canTurnOn());
 
   const offered = $derived.by(() => {
     void dismissals.version;
@@ -34,12 +39,13 @@
       (push.state === 'off' ||
         push.state === 'denied' ||
         push.state === 'needs-home-screen' ||
-        (!once && (push.state === 'not-networked' || push.state === 'not-paired'))),
+        (!once && ['not-networked', 'not-paired', 'through'].includes(push.state))),
   );
 
   async function enable() {
     if (turning) return;
     turning = true;
+    const before = push.state;
     try {
       // Called in the tap itself: it asks for the permission before anything else.
       await turnOn();
@@ -51,7 +57,7 @@
     if (document.activeElement !== document.body) return;
     if (!shown) onclose?.();
     // The button has gone, and what is said in its place is the answer to the tap.
-    else if (push.state !== 'off') what?.focus();
+    else if (push.state !== before) what?.focus();
   }
 
   function dismiss() {
@@ -80,6 +86,19 @@
         <p>
           Only a paired device can be notified, and this browser isn't one. You can read them here.
         </p>
+      {:else if push.state === 'through'}
+        <p>
+          Notifications come through Nearhost on
+          {#if through}<bdi>{through}</bdi>{:else}the linked machine{/if}.
+        </p>
+        {#if here}
+          <p class="hint" id="{uid}-twice">
+            Do this only on a device that doesn't have
+            {#if through}<bdi>{through}</bdi>{:else}that machine{/if}'s app, or each one comes
+            twice.
+          </p>
+        {/if}
+        {#if push.error}<p class="error">{push.error}</p>{/if}
       {:else}
         <p>Get notified when something needs you.</p>
         {#if push.error}<p class="error">{push.error}</p>{/if}
@@ -89,6 +108,16 @@
       {#if push.state === 'off'}
         <button type="button" class="on" aria-disabled={turning} onclick={enable}>
           {turning ? 'Turning on…' : 'Enable notifications'}
+        </button>
+      {:else if here}
+        <button
+          type="button"
+          class="on"
+          aria-disabled={turning}
+          aria-describedby="{uid}-twice"
+          onclick={enable}
+        >
+          {turning ? 'Turning on…' : 'Turn on here too'}
         </button>
       {/if}
       {#if once}
@@ -119,6 +148,12 @@
     margin: 0;
     line-height: 1.45;
     overflow-wrap: anywhere;
+  }
+
+  .hint {
+    margin-top: 2px;
+    color: var(--nh-muted);
+    font-size: 14px;
   }
 
   .error {

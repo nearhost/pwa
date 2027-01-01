@@ -2,6 +2,7 @@
 // service worker couldn't give: the permission, its prompt, and the one subscription. It outlives a
 // reload, as the browser's does, in the page's sessionStorage.
 import type { Page } from '@playwright/test';
+import type { NotificationSource } from '../src/lib/api/types.js';
 
 export interface FakePushOptions {
   /** The permission before the app asks. */
@@ -24,7 +25,9 @@ export interface FakeBrowserPush {
   /** How often the app has asked for the permission. */
   asked(): Promise<number>;
   /** Shows these on the device, as the service worker does with a push. */
-  deliver(...data: { id: string; approval?: string }[]): Promise<void>;
+  deliver(
+    ...data: { id: string; core?: string; source?: NotificationSource; approval?: string }[]
+  ): Promise<void>;
   /** The IDs of those the device still shows. */
   delivered(): Promise<string[]>;
 }

@@ -5,6 +5,7 @@ import type {
   Envelope,
   NotificationEvent,
   NotificationRecord,
+  NotificationSource,
   PushSettings,
 } from '#lib/api/types.js';
 import { openedLabel } from '#lib/documents/model.js';
@@ -16,7 +17,30 @@ export type Shown = Omit<PushPayload, 'v'> & {
   read?: boolean;
   /** Which row of Nearhost's own events it is; a pushed one doesn't say. */
   event?: NotificationEvent;
+  /** The other machine, for one that the linked core made; a pushed one doesn't say. */
+  from?: string;
 };
+
+/** What tells a notification from any other: two linked cores may use one ID. */
+export interface Ref {
+  id: string;
+  /** The core that made it. Not known of one that an older version of the app showed. */
+  core?: string;
+  source?: NotificationSource;
+}
+
+/**
+ * Whether they are one notification, by the core's rule: one ID from one sender is the same alert
+ * on both cores, as it was sent to both.
+ */
+export function sameRecord(a: Ref, b: Ref): boolean {
+  if (a.id !== b.id) return false;
+  if (!a.core || !b.core || a.core === b.core) return true;
+  return !!a.source && !!b.source && sameSource(a.source, b.source);
+}
+
+const sameSource = (a: NotificationSource, b: NotificationSource) =>
+  a.kind === b.kind && a.name === b.name;
 
 export interface History {
   /** Newest first. */
@@ -41,20 +65,16 @@ function parts(iso: string): [number, string] {
   return [Number.isNaN(seconds) ? 0 : seconds, fraction.padEnd(9, '0')];
 }
 
-type Listed = Pick<Shown, 'id' | 'source' | 'app' | 'key' | 'created'>;
+type Listed = Pick<Shown, 'id' | 'core' | 'source' | 'app' | 'key' | 'created'>;
 
 /** Whether they are about the same thing, so that the newer one replaces the other. */
 export const sameSubject = (a: Listed, b: Listed) =>
-  !!a.key &&
-  a.key === b.key &&
-  (a.app ?? '') === (b.app ?? '') &&
-  a.source.kind === b.source.kind &&
-  a.source.name === b.source.name;
+  !!a.key && a.key === b.key && (a.app ?? '') === (b.app ?? '') && sameSource(a.source, b.source);
 
-// n in items: in the place of the one with its ID and of an older one about the same thing, or not
+// n in items: in the place of the one that it is and of an older one about the same thing, or not
 // at all when a newer one about it is there.
 function put<T extends Listed>(items: T[], n: T): T[] {
-  const others = items.filter((i) => i.id !== n.id);
+  const others = items.filter((i) => !sameRecord(i, n));
   if (others.some((i) => sameSubject(i, n) && compareCreated(i.created, n.created) > 0)) {
     return others;
   }
@@ -72,9 +92,7 @@ export function isMuted(
   if (n.event && settings.off.includes(n.event)) return true;
   return settings.muted.some(
     ({ source, app, all }) =>
-      source.kind === n.source.kind &&
-      source.name === n.source.name &&
-      (all || (app ?? '') === (n.app ?? '')),
+      sameSource(source, n.source) && (all || (app ?? '') === (n.app ?? '')),
   );
 }
 
@@ -103,12 +121,22 @@ export function fetched(h: History, answer: NotificationRecord[], since: Envelop
   return since.reduce(applied, markedRead({ ...h, items: answer }, known));
 }
 
+/**
+ * Whether the core's list has n's ID for another notification, of the other core or its own. What
+ * the core says of that ID, and is told of it, is then not about n.
+ */
+export const isAnothers = (h: History, n: Ref): boolean =>
+  h.items.some((i) => i.id === n.id && !sameRecord(i, n));
+
+/** Whether n is known to be read. */
+export const isRead = (h: History, n: Ref): boolean => h.read.has(n.id) && !isAnothers(h, n);
+
 /** h's list with the pushes kept on this device that it lacks, as while the core is away. */
 export function withStored(h: History, stored: PushPayload[]): Shown[] {
   let all: Shown[] = h.items;
   for (const n of stored) {
-    if (h.items.some((i) => i.id === n.id)) continue;
-    all = put(all, h.read.has(n.id) ? { ...n, read: true } : n);
+    if (all.some((i) => sameRecord(i, n))) continue;
+    all = put(all, isRead(h, n) ? { ...n, read: true } : n);
   }
   return all;
 }

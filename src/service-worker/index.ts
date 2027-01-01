@@ -11,7 +11,8 @@
 //
 // Navigations go to the network first: the core always serves the app it has now. Only when the
 // network gives no answer, or none within 4 s (a VPN with no route swallows requests rather than
-// failing them), is the cached index.html served.
+// failing them), is the cached index.html served. A tap on a notification that goes on to its link
+// is the exception: it gets the cached one at once.
 //
 // Updates: each build is a new worker (its file list and version are in it) with its own cache,
 // nearhost-app-<version>. Over an earlier build's worker it does not skip waiting: a page that is
@@ -94,6 +95,9 @@ self.addEventListener('fetch', (event) => {
     case 'shell':
       event.respondWith(navigate(request));
       return;
+    case 'shell-first':
+      event.respondWith(cachedShell().then((shell) => shell ?? navigate(request)));
+      return;
     case 'precached':
       event.respondWith(precachedFile(request));
       return;
@@ -101,6 +105,8 @@ self.addEventListener('fetch', (event) => {
       return;
   }
 });
+
+const cachedShell = () => caches.match(shellPath, { cacheName });
 
 async function navigate(request: Request): Promise<Response> {
   // A navigation the network hasn't answered in time is given up, not left to run on.
@@ -112,7 +118,7 @@ async function navigate(request: Request): Promise<Response> {
   try {
     return await fetch(request, { signal: controller.signal });
   } catch {
-    const shell = await caches.match(shellPath, { cacheName });
+    const shell = await cachedShell();
     return (
       shell ??
       new Response("Can't reach Nearhost", {

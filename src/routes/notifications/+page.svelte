@@ -1,8 +1,8 @@
 <script lang="ts">
-  // The notifications, newest first, with ?open=<id> one of them in full, and with ?settings what
-  // this device is notified about: a view of its own, so that the list keeps its place. While the
-  // core can't be reached it lists those this device kept from its pushes, so it is the one page
-  // the offline view doesn't replace.
+  // The notifications, newest first, with ?open=<id>&core=<core> one of them in full, and with
+  // ?settings what this device is notified about: a view of its own, so that the list keeps its
+  // place. While the core can't be reached it lists those this device kept from its pushes, so it
+  // is the one page the offline view doesn't replace.
   //
   // A tap on a pushed notification with an external link comes here with &go on iOS, where only the
   // app's own window can open Safari: the page goes straight on, once. The link is only ever the
@@ -17,15 +17,16 @@
   import Settings from '#lib/notifications/Settings.svelte';
   import Row from '#lib/notifications/Row.svelte';
   import { leave } from '#lib/notifications/leave.js';
-  import { wayOut } from '#lib/notifications/links.js';
+  import { openQuery, wayOut } from '#lib/notifications/links.js';
   import {
     listWith,
     load,
+    markOpen,
     markRead,
     notifications,
     untilAnswered,
   } from '#lib/notifications/list.svelte.js';
-  import type { Shown } from '#lib/notifications/model.js';
+  import { sameRecord, type Ref, type Shown } from '#lib/notifications/model.js';
   import type { PushPayload } from '#lib/notifications/payload.js';
   import { hasPushSettings, opens } from '#lib/notifications/push.svelte.js';
   import { allStored, stored } from '#lib/notifications/stored.js';
@@ -57,6 +58,8 @@
   // ---- one of them
 
   const id = $derived(page.url.searchParams.get('open') ?? '');
+  // Which core made it. An address from an older version of the app, or from a sender, has none.
+  const core = $derived(page.url.searchParams.get('core') ?? '');
   const settings = $derived(!id && page.url.searchParams.has('settings'));
   // As this device kept it from its push, for the one last opened.
   let kept = $state.raw<PushPayload>();
@@ -65,14 +68,20 @@
   let unreadable = $state(false);
   // It goes on to its link as soon as the core has answered with it.
   let goes = $state(false);
-  const listed = $derived(notifications.items.find((n) => n.id === id));
+  // The one that is open. Who sent it is known once the push is found here: see sameRecord.
+  const refOf = (id: string, core: string): Ref =>
+    core ? { id, core, source: kept?.source } : { id };
+  const ref = $derived(refOf(id, core));
+  const listed = $derived(notifications.items.find((n) => sameRecord(n, ref)));
   // The core's record stays on the screen when a newer one takes its place in the list.
   let last = $state.raw<Shown>();
   $effect(() => {
     if (listed) last = listed;
   });
-  const record = $derived(listed ?? (last?.id === id ? last : undefined));
-  const shown = $derived<Shown | undefined>(record ?? (kept?.id === id ? kept : undefined));
+  const record = $derived(listed ?? (last && sameRecord(last, ref) ? last : undefined));
+  const shown = $derived<Shown | undefined>(
+    record ?? (kept && sameRecord(kept, { id, core }) ? kept : undefined),
+  );
   // What the push left out is on the core, unless a newer one has replaced it there.
   const missing = $derived.by(() => {
     if (record || !shown?.cut) return '';
@@ -86,8 +95,8 @@
   });
 
   $effect(() => {
-    const read = shown?.id;
-    if (read) untrack(() => void markRead([read]));
+    const read = shown;
+    if (read) untrack(() => markOpen(read));
   });
 
   // Ended by the next arrival here and on leaving: what it was waiting for then does nothing more.
@@ -113,11 +122,12 @@
     arrival = new AbortController();
     const query = to.url.searchParams;
     const open = query.get('open') ?? '';
+    const by = query.get('core') ?? '';
     const go = query.has('go');
     if (go) {
       // Out of the address before anything else, so that no reload or return goes again. Not with
       // SvelteKit's own: it notes the address it replaces, and a reload would bring that back.
-      const clean = open ? `?open=${encodeURIComponent(open)}` : '';
+      const clean = open ? openQuery({ id: open, core: by }) : '';
       history.replaceState(history.state, '', location.pathname + clean);
     }
     kept = undefined;
@@ -125,11 +135,11 @@
     unreadable = false;
     goes = false;
     stay = () => {};
-    if (open) void arrive(open, go && type !== 'popstate', arrival.signal);
+    if (open) void arrive(open, by, go && type !== 'popstate', arrival.signal);
   });
 
-  async function arrive(open: string, go: boolean, left: AbortSignal) {
-    const record = () => notifications.items.find((n) => n.id === open);
+  async function arrive(open: string, by: string, go: boolean, left: AbortSignal) {
+    const record = () => notifications.items.find((n) => sameRecord(n, refOf(open, by)));
     // Goes on, once, if there is a link to go to.
     const goOn = () => {
       if (!go || appState.connection === 'signed-out') return;
@@ -140,7 +150,7 @@
     };
     const lookHere = async () => {
       const found = await within<PushPayload | 'failed' | undefined>(
-        stored(open),
+        stored(open, by),
         storageTimeout,
         'failed',
       );
@@ -255,7 +265,7 @@
     {/if}
   {:else if id}
     {#if shown}
-      {#key shown.id}<Detail n={shown} opens={way} {missing} />{/key}
+      {#key JSON.stringify([shown.core, shown.id])}<Detail n={shown} opens={way} {missing} />{/key}
     {:else}
       <h1>Notification</h1>
       {#if notifications.status === 'unsupported'}
@@ -335,7 +345,7 @@
       {@render tooOld()}
     {:else if items?.length}
       <ul>
-        {#each items as n (n.id)}<Row {n} {now} />{/each}
+        {#each items as n (JSON.stringify([n.core, n.id]))}<Row {n} {now} />{/each}
       </ul>
     {:else if items && !unreachable}
       <div class="empty">

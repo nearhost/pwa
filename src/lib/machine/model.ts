@@ -1,6 +1,6 @@
 // What the This machine screen says: how the core serves, from GET /v1/status, and the paired
 // devices from GET /v1/devices, as the canvas's lines.
-import type { DeviceInfo, Info, Status } from '#lib/api/types.js';
+import type { DeviceInfo, Info, LinkInfo, Status } from '#lib/api/types.js';
 
 export type Tone = 'running' | 'starting' | 'failed' | 'quiet';
 
@@ -28,15 +28,36 @@ const certificateNames: Record<string, string> = {
   ca: "Nearhost's own certificate authority",
 };
 
+// What the link is like while nothing is wrong with it. A state from a newer core says nothing.
+const linkTones: Record<string, Tone> = { answering: 'running', restarting: 'starting' };
+
+/**
+ * The machine this one is linked with and when that last answered, or what the core says is wrong.
+ */
+function linkFact(link: LinkInfo | undefined, now: Date): Fact | undefined {
+  if (link?.problem) return { term: 'Link', value: link.problem, tone: 'failed' };
+  if (!link?.linked) return undefined;
+  const state = link.state ?? '';
+  const ago = agoLabel(link.last_answered ?? '', now);
+  const parts = [
+    `Linked with ${link.machine || 'another machine'}`,
+    state === 'restarting' || state === 'stopped' ? state : '',
+    ago && `last answered ${ago}`,
+  ];
+  const tone = Object.hasOwn(linkTones, state) ? linkTones[state] : 'quiet';
+  return { term: 'Link', value: parts.filter(Boolean).join(', '), tone };
+}
+
 /**
  * The facts about the machine, in the canvas's order: its status, page address, the projects'
- * domain and certificates when it serves the network, and the version of the core (once known)
- * and of this app. Before the status is read, the version alone.
+ * domain and certificates when it serves the network, its link if it has one, and the version of
+ * the core (once known) and of this app. Before the status is read, the version alone.
  */
 export function machineFacts(
   status: Status | undefined,
   info: Info | undefined,
   appVersion: string,
+  now = new Date(),
 ): Fact[] {
   const facts: Fact[] = [];
   if (status) {
@@ -62,6 +83,8 @@ export function machineFacts(
         value: certificateNames[network.certificates] ?? network.certificates,
       });
     }
+    const link = linkFact(status.link, now);
+    if (link) facts.push(link);
   }
   const core = (status?.info ?? info)?.version;
   facts.push({

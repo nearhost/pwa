@@ -10,6 +10,7 @@ import { session as makeSession, state as makeState } from '../src/lib/api/testi
 import type {
   DeviceInfo,
   Envelope,
+  LinkInfo,
   NetworkInfo,
   NotificationRecord,
   PushInfo,
@@ -57,6 +58,8 @@ export interface FakeApiOptions {
    * from yet. Without it the core is one from before notifications: its push routes are 404.
    */
   push?: Partial<PushInfo>;
+  /** The link with another core, as GET /api/v1/status has it: none unless given. */
+  link?: Partial<LinkInfo>;
   /** The notifications it keeps. Without it the core is one from before them: their routes are 404. */
   notifications?: NotificationRecord[];
   /** Open the event stream as soon as the app connects (the default), or leave it to the test. */
@@ -125,6 +128,8 @@ export interface FakePush {
   refuse: Answer | undefined;
   /** What a test push comes to. */
   test: PushResult;
+  /** The machine they come through elsewhere, while this device has them from here too. */
+  passed?: string;
   /** Every write to the push routes, oldest first, refused ones too. */
   sent: FakeRequest[];
 }
@@ -399,6 +404,19 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
         approvals: null,
         page: network?.url || 'https://nearhost.localhost',
         network,
+        ...(opts.link && {
+          link: {
+            linked: true,
+            machine: 'mini',
+            url: 'https://nearhost.mini.example.dev',
+            joined: false,
+            watch: true,
+            in_step: true,
+            state: 'answering',
+            last_answered: new Date(now - 5 * 60_000).toISOString(),
+            ...opts.link,
+          },
+        }),
       };
       return json(200, status);
     }
@@ -478,11 +496,25 @@ function answerPush(push: FakePush, { method, body }: FakeRequest, url: URL): An
   switch (`${method} ${url.pathname.slice('/api/v1'.length)}`) {
     case 'GET /push':
       return { body: push.info };
-    case 'PUT /push/subscription':
-      push.info.endpoint = (body as { endpoint: string }).endpoint;
+    case 'PUT /push/subscription': {
+      const { endpoint, anyway } = body as { endpoint: string; anyway?: boolean };
+      if (push.info.through && !anyway) {
+        const title = `Notifications come through Nearhost on ${push.info.through}`;
+        return {
+          status: 409,
+          body: { error: title, title, status: 409, code: 'notify.through-link' },
+        };
+      }
+      // Remembered until this device is turned off.
+      push.passed ??= push.info.through;
+      delete push.info.through;
+      push.info.endpoint = endpoint;
       return { status: 204 };
+    }
     case 'DELETE /push/subscription':
       push.info.endpoint = '';
+      if (push.passed) push.info.through = push.passed;
+      delete push.passed;
       return { status: 204 };
     case 'PUT /push/settings':
       push.info.settings = body as PushSettings;

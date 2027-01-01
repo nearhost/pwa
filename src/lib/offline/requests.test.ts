@@ -28,6 +28,15 @@ describe('handling', () => {
     }
   });
 
+  it('answers a tap that goes on to a link from the cached shell first', () => {
+    for (const path of ['/notifications?open=a&core=b&go', '/notifications?go&open=a']) {
+      expect(handling(get(path, 'navigate'), origin, precached)).toBe('shell-first');
+    }
+    for (const path of ['/notifications', '/notifications?open=a', '/machine?go']) {
+      expect(handling(get(path, 'navigate'), origin, precached)).toBe('shell');
+    }
+  });
+
   it('answers the build’s and the static files from the precache', () => {
     expect(handling(get('/_app/immutable/entry/start.abc.js'), origin, precached)).toBe(
       'precached',

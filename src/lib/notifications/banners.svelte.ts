@@ -127,6 +127,8 @@ const isHigh = (n: NotificationRecord) => n.priority === 'high';
 
 function isWanted(n: NotificationRecord, inState: boolean, came: number): boolean {
   if (push.state !== 'on' || document.visibilityState !== 'visible') return false;
+  // The other core's is pushed to this device at once, whatever the app shows.
+  if (n.from) return false;
   if (n.read || n.priority === 'low') return false;
   if (n.reason === 'muted' || isMuted(pushSettings(), n)) return false;
   // Behind a dialog it would be neither seen nor in reach.

@@ -64,6 +64,40 @@ describe('kept notifications', () => {
     await keep(note('a', minute(1), 'second'));
     expect((await allStored()).map((n) => n.title)).toEqual(['second']);
   });
+
+  it('keeps those of two cores apart, though they have one ID', async () => {
+    const of = (core: string, title: string) =>
+      parsePush(JSON.stringify({ id: 'a', core, title, created: minute(0) }));
+    await keep(of('core-1', 'first'));
+    await keep(of('core-2', 'second'));
+    await keep(of('core-2', 'third'));
+    expect(await stored('a', 'core-1')).toEqual(of('core-1', 'first'));
+    expect(await stored('a', 'core-2')).toEqual(of('core-2', 'third'));
+    expect(await stored('a', 'core-3')).toBeUndefined();
+    expect((await allStored()).map((n) => [n.id, n.title]).sort()).toEqual([
+      ['a', 'first'],
+      ['a', 'third'],
+    ]);
+  });
+
+  it('still finds one that an older version of the app kept', async () => {
+    const old = { ...note('a'), core: 'core-1' };
+    await keep(note('makes the stores'));
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.open('nearhost-notifications');
+      request.onsuccess = () => {
+        const tx = request.result.transaction('items', 'readwrite');
+        tx.objectStore('items').put(old);
+        tx.oncomplete = () => {
+          request.result.close();
+          resolve();
+        };
+      };
+    });
+    expect(await stored('a', 'core-1')).toEqual(old);
+    expect(await stored('a')).toEqual(old);
+    expect(await stored('a', 'core-2')).toBeUndefined();
+  });
 });
 
 describe('flags', () => {

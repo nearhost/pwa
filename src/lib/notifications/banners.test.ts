@@ -202,6 +202,19 @@ describe('a banner', () => {
     expect(ids()).toEqual([]);
   });
 
+  it('is not raised for the other core’s, which comes as a push', async () => {
+    await show(record('theirs', { core: 'core-2', from: 'mini', priority: 'high' }), record('own'));
+    expect(ids()).toEqual(['own']);
+    expect(shown()).toEqual(['own']);
+  });
+
+  it('gives way to a newer one of the other core’s about the same thing', async () => {
+    await show(record('own', { key: 'disk' }));
+    expect(ids()).toEqual(['own']);
+    await show(record('theirs', { key: 'disk', core: 'core-2', from: 'mini' }));
+    expect(ids()).toEqual([]);
+  });
+
   it('is not raised without a subscription, hidden, or behind a dialog', async () => {
     push.state = 'off';
     await show(record('a'));

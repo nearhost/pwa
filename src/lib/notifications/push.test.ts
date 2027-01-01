@@ -17,7 +17,9 @@ import {
   failureText,
   forgetPush,
   push,
+  hasPushSettings,
   pushSettings,
+  pushThrough,
   pushWanted,
   testPush,
   tryAgain,
@@ -668,6 +670,144 @@ describe('what only failed for now', () => {
     device({ serviceWorker: { ready } });
     await confirmPush();
     expect(push).toEqual({ state: 'on', error: '' });
+  });
+});
+
+describe('on a core that joined another', () => {
+  const through = (over: Partial<PushInfo> = {}) =>
+    core.on('GET /api/v1/push', () => json(info({ through: 'leto', ...over })));
+  /** The core as it is with this: it refuses a subscription that doesn't say anyway. */
+  const joined = () => {
+    let chosen = false;
+    core.on('GET /api/v1/push', () =>
+      json(info(chosen ? { endpoint: sent.endpoint } : { through: 'leto' })),
+    );
+    core.on('PUT /api/v1/push/subscription', (call) => {
+      chosen ||= (JSON.parse(call.body ?? '{}') as { anyway?: boolean }).anyway === true;
+      return chosen ? done() : problem(409, 'notify.through-link');
+    });
+    core.on('DELETE /api/v1/push/subscription', () => {
+      chosen = false;
+      return done();
+    });
+  };
+
+  it.each(['was subscribed', 'never was'])(
+    'says so on a device that %s, and sends none',
+    async (had) => {
+      if (had === 'was subscribed') await wasOn(new Subscription('https://push.example.com/old'));
+      through();
+      await confirmPush();
+      expect(push).toEqual({ state: 'through', error: '' });
+      expect(pushThrough()).toBe('leto');
+      // As it comes back to the app.
+      await confirmPush();
+      expect(push.state).toBe('through');
+      expect(writes()).toEqual([]);
+      expect(browser.subscribe).not.toHaveBeenCalled();
+      expect(browser.requestPermission).not.toHaveBeenCalled();
+      expect(pushWanted()).toBe(false);
+      expect(hasPushSettings()).toBe(false);
+    },
+  );
+
+  it('says so in a tab on iOS, rather than to add this app to the Home Screen', async () => {
+    device({ standalone: false, maxTouchPoints: 5 }, false);
+    through();
+    await confirmPush();
+    expect(push.state).toBe('through');
+  });
+
+  it('says nothing in a browser that has no push', async () => {
+    device({}, false);
+    through();
+    await confirmPush();
+    expect(push.state).toBe('unsupported');
+  });
+
+  it('becomes so while the app is open, as the core joins', async () => {
+    await wasOn(new Subscription(sent.endpoint));
+    core.on('GET /api/v1/push', () => json(info({ endpoint: sent.endpoint })));
+    await confirmPush();
+    expect(push.state).toBe('on');
+    const before = writes().length;
+    through();
+    await confirmPush();
+    expect(push.state).toBe('through');
+    expect(writes()).toHaveLength(before);
+  });
+
+  it('turns on here too from the tap, asking for the permission in it', async () => {
+    joined();
+    await confirmPush();
+    const turning = turnOn();
+    expect(browser.requestPermission).toHaveBeenCalledOnce();
+    await turning;
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([{ ...sent, anyway: true }]);
+    expect(pushWanted()).toBe(true);
+  });
+
+  it('renews as usual after that, without choosing again', async () => {
+    joined();
+    await confirmPush();
+    await turnOn();
+    await confirmPush();
+    expect(push.state).toBe('on');
+    // The core remembers the choice, and ends it as it joins: a renewal mustn't make it anew.
+    expect(bodies()).toEqual([{ ...sent, anyway: true }, sent]);
+  });
+
+  it('comes through the other one again once turned off here', async () => {
+    joined();
+    await confirmPush();
+    await turnOn();
+    await turnOff();
+    await vi.waitFor(() => expect(push.state).toBe('through'));
+    expect(pushThrough()).toBe('leto');
+  });
+
+  it('never says anyway where the person wasn’t told', async () => {
+    await confirmPush();
+    expect(push.state).toBe('off');
+    joined();
+    await turnOn();
+    expect(push).toEqual({ state: 'through', error: '' });
+    expect(bodies()).toEqual([sent]);
+    await vi.waitFor(() => expect(pushThrough()).toBe('leto'));
+  });
+
+  it('goes by the refusal of a renewal, which is not one of an unpaired browser', async () => {
+    await wasOn(new Subscription(sent.endpoint));
+    core.on('GET /api/v1/push', () => json(info({ endpoint: sent.endpoint })));
+    core.on('PUT /api/v1/push/subscription', () => problem(409, 'notify.through-link'));
+    await confirmPush();
+    expect(push).toEqual({ state: 'through', error: '' });
+    expect(pushWanted()).toBe(false);
+  });
+
+  it('keeps saying so, and why, when turning on here fails', async () => {
+    joined();
+    core.on('PUT /api/v1/push/subscription', () => problem(500, 'x', 'The disk is full'));
+    await confirmPush();
+    await turnOn();
+    expect(push.state).toBe('through');
+    expect(push.error).toContain("Couldn't turn on notifications");
+    await tryAgain();
+    expect(bodies().at(-1)).toMatchObject({ anyway: true });
+  });
+
+  it.each([
+    ['renews one that had them on', true, 'on'],
+    ['makes one that never had them the usual offer', undefined, 'off'],
+  ])('%s once the core is unlinked', async (_, wanted, state) => {
+    if (wanted) await wasOn();
+    through();
+    await confirmPush();
+    core.on('GET /api/v1/push', () => json(info()));
+    await confirmPush();
+    expect(push.state).toBe(state);
+    expect(bodies()).toEqual(wanted ? [sent] : []);
   });
 });
 

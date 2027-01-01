@@ -46,6 +46,17 @@
     }
   }
 
+  let heading = $state<HTMLElement>();
+  // The switch gives way to what is said of another core, or comes in its place: what was tapped
+  // has gone then, and its focus with it.
+  let was = push.state;
+  $effect(() => {
+    const { state } = push;
+    const isSwapped = was !== 'loading' && (was === 'through') !== (state === 'through');
+    if (isSwapped && document.activeElement === document.body) heading?.focus();
+    was = state;
+  });
+
   let testing = $state(false);
   let tested = $state('');
   // What came of a test is of the subscription there was.
@@ -96,7 +107,7 @@
   const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1);
 </script>
 
-<h1>Notification settings</h1>
+<h1 tabindex="-1" bind:this={heading}>Notification settings</h1>
 
 {#if hasPushSettings()}
   <ConnectionNotice waits="changing these" />
@@ -238,6 +249,11 @@
     margin: 0;
     font-size: 30px;
     letter-spacing: -0.02em;
+  }
+
+  h1:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   h2 {

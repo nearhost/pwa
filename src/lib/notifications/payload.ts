@@ -115,7 +115,7 @@ type ShownOptions = NotificationOptions & { renotify?: boolean };
 
 /** What showNotification is given for n. */
 export function shown(n: PushPayload): { title: string; options: ShownOptions } {
-  const { id, link, cut, approval, source } = n;
+  const { id, core, link, cut, approval, source } = n;
   // Where an external link leads is named before it is tapped.
   const host = link && linkHost(link);
   const from = host ? `${sourceLabel(n)} · ${host}` : sourceLabel(n);
@@ -124,10 +124,11 @@ export function shown(n: PushPayload): { title: string; options: ShownOptions } 
     options: {
       body: n.body ? `${n.body}\n${from}` : from,
       // A notification with the same tag takes the old one's place, and renotify has it heard.
-      // As JSON, since any part may hold whatever would join them.
-      tag: n.key ? JSON.stringify([n.core, source.kind, source.name, n.app ?? '', n.key]) : id,
+      // That holds whichever of two linked cores sent either, so a key's has no core in it; an ID
+      // is one core's. As JSON, since any part may hold whatever would join them.
+      tag: JSON.stringify(n.key ? [source.kind, source.name, n.app ?? '', n.key] : [core, id]),
       ...(n.key && { renotify: true }),
-      data: { id, link, approval, cut },
+      data: { id, core, source, link, approval, cut },
     },
   };
 }

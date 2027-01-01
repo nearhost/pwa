@@ -189,11 +189,13 @@ describe('shown', () => {
     );
   });
 
-  it('tags by core, source, app and key, so a newer one replaces it', () => {
-    expect(shown(full).options.tag).toBe('["core-1","machine","mini","disk-check","backup"]');
-    expect(shown({ ...full, app: undefined }).options.tag).toBe(
-      '["core-1","machine","mini","","backup"]',
-    );
+  it('tags by source, app and key, so a newer one replaces it', () => {
+    expect(shown(full).options.tag).toBe('["machine","mini","disk-check","backup"]');
+    expect(shown({ ...full, app: undefined }).options.tag).toBe('["machine","mini","","backup"]');
+  });
+
+  it('gives those of one key one tag, whichever of two linked cores sent them', () => {
+    expect(shown({ ...full, core: 'core-2' }).options.tag).toBe(shown(full).options.tag);
   });
 
   it('gives no two senders one tag, whatever their parts hold', () => {
@@ -202,8 +204,9 @@ describe('shown', () => {
     );
   });
 
-  it('tags by ID without a key', () => {
-    expect(shown({ ...full, key: undefined }).options.tag).toBe('n1');
+  it('tags by core and ID without a key, as two cores may use one ID', () => {
+    expect(shown({ ...full, key: undefined }).options.tag).toBe('["core-1","n1"]');
+    expect(shown({ ...full, key: undefined, core: 'core-2' }).options.tag).toBe('["core-2","n1"]');
   });
 
   it('sounds again for a replacement, and only where there is a key', () => {
@@ -214,6 +217,8 @@ describe('shown', () => {
   it('carries what a tap needs', () => {
     expect(shown(full).options.data).toEqual({
       id: 'n1',
+      core: 'core-1',
+      source: { kind: 'machine', name: 'mini' },
       link: full.link,
       approval: 'a1',
       cut: true,

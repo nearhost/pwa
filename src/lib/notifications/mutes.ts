@@ -10,8 +10,8 @@ const rows: Record<string, string> = {
   requests: 'Requests waiting for you',
   opened: 'Documents, media and ports opened without asking',
   projects: 'New projects',
-  problems: 'Projects and servers with problems',
-  devices: 'New devices',
+  problems: 'Projects, servers and linked machines with problems',
+  devices: 'New devices and linked machines',
 };
 
 /** The words for a row of Nearhost's own events; one from a newer core has its own name. */

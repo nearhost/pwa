@@ -38,6 +38,33 @@ const themeColorContents = (page: Page) =>
 
 const devices = (page: Page) => page.locator('main [data-devices] > li');
 
+for (const scheme of schemes) {
+  test(`what is wrong with the link is in the core’s words, as text, on a 320 px screen, ${scheme}`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 320, height: 720 });
+    const problem = `leto can't reach ${'m'.repeat(60)}: <b data-bad>nothing</b> answers there.`;
+    await fakeApi(page, { link: { state: 'not-answering', problem } });
+    await page.goto('/machine');
+    const row = page.locator('[data-facts] .row').filter({ hasText: "can't reach" });
+    await expect(row.locator('dd')).toHaveText(problem);
+    await expect(row.locator('[data-state="error"]')).toBeVisible();
+    await expect(page.locator('[data-bad]')).toHaveCount(0);
+    const overflow = () =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+    expect(await overflow()).toBe(0);
+    await page.screenshot({ path: info.outputPath('problem.png') });
+    await fakeApi(page, { link: { machine: 'm'.repeat(60) } });
+    await page.reload();
+    await expect(page.getByText(/Linked with m{60}, last answered/)).toBeVisible();
+    expect(await overflow()).toBe(0);
+    await page.screenshot({ path: info.outputPath('linked.png') });
+  });
+}
+
 for (const size of sizes) {
   for (const scheme of schemes) {
     test.describe(`${size.name}, ${scheme}`, () => {
@@ -87,6 +114,19 @@ for (const size of sizes) {
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
         );
         expect(overflow).toBeLessThanOrEqual(0);
+      });
+
+      test('the link with another machine is a fact, with nothing to press', async ({
+        page,
+      }, info) => {
+        await fakeApi(page, { link: {} });
+        await page.goto('/machine');
+        const row = page.locator('[data-facts] .row').filter({ hasText: 'Linked with' });
+        await expect(row).toHaveText('Link Linked with mini, last answered 5 minutes ago');
+        await expect(row.locator('[data-state="running"]')).toBeVisible();
+        await expect(page.locator('[data-facts]').getByRole('button')).toHaveCount(0);
+        await expect(page.locator('[data-facts]').getByRole('link')).toHaveCount(0);
+        await page.screenshot({ path: info.outputPath('linked.png') });
       });
 
       test('revoking another device asks first, then the list updates', async ({ page }) => {

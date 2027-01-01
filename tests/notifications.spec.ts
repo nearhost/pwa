@@ -438,7 +438,7 @@ test.describe('the page', () => {
     });
     await page.goto('/notifications');
     await page.getByRole('link', { name: /Sign in to AWS/ }).click();
-    await expect(page).toHaveURL(/\/notifications\?open=aws$/);
+    await expect(page).toHaveURL(/\/notifications\?open=aws&core=core-1$/);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in to AWS');
     await expect(detail(page).locator('.body')).toHaveText(
       'First line\n  second line <b>not bold</b>',
@@ -1227,7 +1227,7 @@ test.describe('while the app is open', () => {
     await expect(page).toHaveURL(/\/files$/);
     await expect.poll(() => marked(api)).toEqual([{ ids: ['app'] }]);
     await open('text').click();
-    await expect(page).toHaveURL(/\/notifications\?open=text$/);
+    await expect(page).toHaveURL(/\/notifications\?open=text&core=core-1$/);
     await expect(detail(page)).toContainText('All of it');
     await expect(banner(page)).toHaveCount(1);
   });
@@ -1697,8 +1697,8 @@ test.describe('the settings', () => {
       'Requests waiting for you',
       'Documents, media and ports opened without asking',
       'New projects',
-      'Projects and servers with problems',
-      'New devices',
+      'Projects, servers and linked machines with problems',
+      'New devices and linked machines',
       'tides',
     ]);
     await expect(toggle(page, 'New projects')).not.toBeChecked();
@@ -2217,3 +2217,174 @@ async function fits(page: Page, buttons: string[]) {
     expect(box.x + box.width, name).toBeLessThanOrEqual(width);
   }
 }
+
+// A core that joined another: the other one's app is the one this device is to have.
+const here = (page: Page) => page.getByRole('button', { name: 'Turn on here too' });
+const throughLeto = 'Notifications come through Nearhost on leto.';
+const twice = "Do this only on a device that doesn't have leto's app, or each one comes twice.";
+const joined = {
+  session: { machine: 'mini' },
+  push: { through: 'leto' },
+  notifications: [aws],
+} satisfies FakeApiOptions;
+const theirs = (id: string, extra: Parameters<typeof notification>[2] = {}) =>
+  notification(id, 1, { core: 'core-2', from: 'mini', ...extra });
+
+test.describe('on a core that joined another', () => {
+  test('says where they come from, and sends nothing, at launch or on coming back', async ({
+    page,
+  }) => {
+    const { push, api } = await start(page, { permission: 'granted' }, joined);
+    await page.route('**/blank', (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+    await page.goto('/blank');
+    // As it was before the core joined.
+    await wantPushes(page);
+    await page.goto('/notifications');
+    await expect(page.getByText(throughLeto)).toBeVisible();
+    await expect(page.getByText(twice)).toBeVisible();
+    await expect(here(page)).toHaveAccessibleDescription(twice);
+    await expect(enable(page)).toHaveCount(0);
+    const reads = () => api.requests.filter((r) => r.path === '/api/v1/push').length;
+    const before = reads();
+    await reopen(page);
+    await expect.poll(reads).toBeGreaterThan(before);
+    await settled(page);
+    expect(await push.endpoint()).toBeNull();
+    expect(api.push.sent).toEqual([]);
+    // The overview offers what can be done here, and this is done on leto.
+    await page.goto('/');
+    await settled(page);
+    await expect(offer(page)).toHaveCount(0);
+  });
+
+  test('turns them on here too, renews them, and turns them off again', async ({ page }) => {
+    const { push, api } = await start(page, {}, joined);
+    await page.goto('/notifications');
+    await here(page).click();
+    await expect(offer(page)).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    expect(await push.asked()).toBe(1);
+    expect(api.push.sent.map((r) => r.body)).toMatchObject([{ anyway: true }]);
+    await page.reload();
+    await expect.poll(() => api.push.sent.length).toBe(2);
+    expect(api.push.sent[1].body).not.toHaveProperty('anyway');
+    await page.goto(settingsPage);
+    await toggle(page, device).click();
+    await expect(page.getByText(throughLeto)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    // And on once more, from the settings.
+    await here(page).click();
+    await expect(toggle(page, device)).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  });
+
+  test('says why it couldn’t, and still where they come from', async ({ page }) => {
+    const { api } = await start(page, {}, joined);
+    api.on('PUT /api/v1/push/subscription', () => refusal);
+    await page.goto('/notifications');
+    await here(page).click();
+    await expect(page.getByText("Couldn't turn on notifications: The disk is full")).toBeVisible();
+    await expect(page.getByText(throughLeto)).toBeVisible();
+    await expect(here(page)).toBeVisible();
+  });
+
+  test('has no button in a tab on iOS, which can’t take them', async ({ page }) => {
+    await start(page, { browser: 'ios-tab' }, joined);
+    await page.goto('/notifications');
+    await expect(page.getByText(throughLeto)).toBeVisible();
+    await expect(here(page)).toHaveCount(0);
+    await expect(page.getByText(twice)).toHaveCount(0);
+  });
+
+  for (const scheme of schemes) {
+    for (const width of [320, 1194]) {
+      test(`it fits ${width} px, ${scheme}`, async ({ page }, info) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.setViewportSize({ width, height: 800 });
+        const own = notification('own', 3, { title: 'Backup done' });
+        const long = theirs('long', { from: 'm'.repeat(60), title: 'Backup failed' });
+        await start(
+          page,
+          {},
+          { ...joined, notifications: [theirs('a', { from: 'leto' }), own, long] },
+        );
+        await page.goto('/notifications');
+        await expect(here(page)).toBeVisible();
+        await expect(rows(page)).toHaveCount(3);
+        await fits(page, ['Turn on here too']);
+        await page.screenshot({ path: info.outputPath('through.png') });
+        await page.goto('/notifications?open=long&core=core-2');
+        await expect(detail(page)).toBeVisible();
+        await fits(page, []);
+        await page.screenshot({ path: info.outputPath('detail.png') });
+      });
+    }
+  }
+});
+
+test.describe('from a linked core', () => {
+  test('one is listed with its machine, and raises no banner', async ({ page }) => {
+    const { come, api } = await openAt(page, '/notifications');
+    await come(now('theirs', { core: 'core-2', from: 'mini', ...high }), now('own', high));
+    await expect(banner(page, 'own')).toBeVisible();
+    await expect(banner(page, 'theirs')).toHaveCount(0);
+    await expect.poll(() => shownOf(api)).toEqual(['own']);
+    const row = rows(page).filter({ hasText: 'Title theirs' });
+    await expect(row.locator('.from')).toContainText('from mini');
+    await expect(rows(page).filter({ hasText: 'Title own' }).locator('.from')).not.toContainText(
+      'from mini',
+    );
+  });
+
+  test('a request has the other app to open, and no answer here; it is marked as read', async ({
+    page,
+  }) => {
+    const link = 'https://nearhost.mini.example.dev/approve/r1';
+    const source = { kind: 'nearhost', name: 'mini' } as const;
+    const { api } = await installed(page, {
+      notifications: [theirs('request:r1', { event: 'requests', source, app: undefined, link })],
+    });
+    await page.goto('/notifications');
+    await rows(page).getByRole('link').click();
+    await expect(detail(page).locator('.from')).toContainText('from mini');
+    await expect(page.getByRole('link', { name: 'Open in Safari' })).toHaveAttribute(
+      'href',
+      `x-safari-${link}`,
+    );
+    await expect(page.getByRole('link', { name: 'Open the request' })).toHaveCount(0);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['request:r1'] }]);
+  });
+
+  test('a push is shown by its own text, though the core has its ID for another', async ({
+    page,
+  }) => {
+    const { api } = await installed(page, { notifications: [notification('a', 5)] });
+    await page.route('**/blank', (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+    await page.goto('/blank');
+    await wantPushes(page);
+    const source = { kind: 'token', name: 'ci' } as const;
+    await keepPushes(page, [
+      { v: 1, ...notification('a', 1, { core: 'core-2', source, title: 'Build failed' }) },
+    ]);
+    await page.goto('/notifications?open=a&core=core-2');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Build failed');
+    await settled(page);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Build failed');
+    await page.goto('/notifications?open=a&core=core-1');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Title a');
+    await expect.poll(() => marked(api).length).toBeGreaterThan(0);
+  });
+
+  test('a delivered one stays as the core’s own of its ID is read', async ({ page }) => {
+    const { push, api, next } = await openAt(page, '/', { notifications: [notification('a', 5)] });
+    const own = { kind: 'machine', name: 'mini' } as const;
+    const ci = { kind: 'token', name: 'ci' } as const;
+    await push.deliver({ id: 'a', core: 'core-2', source: ci });
+    await api.send(envelope(next(), { kind: 'read', ids: ['a'] }));
+    await settled(page);
+    expect(await push.delivered()).toEqual(['a']);
+    await push.deliver({ id: 'b', core: 'core-1', source: own });
+    await api.send(envelope(next(), { kind: 'read', ids: ['b'] }));
+    await expect.poll(() => push.delivered()).toEqual([]);
+  });
+});

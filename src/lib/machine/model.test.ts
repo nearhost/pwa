@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DeviceInfo, Info, NetworkInfo, Status } from '#lib/api/types.js';
+import type { DeviceInfo, Info, LinkInfo, NetworkInfo, Status } from '#lib/api/types.js';
 import { deviceViews, machineFacts, seenLabel } from './model.js';
 
 const info = { api: 1, version: '0.17.0', pid: 1, started: '', startedBy: 'service' } as Info;
@@ -27,6 +27,76 @@ const facts = (s: Status | undefined, i: Info | undefined = info) =>
   Object.fromEntries(machineFacts(s, i, '0.4.0').map((f) => [f.term, f]));
 
 describe('machineFacts', () => {
+  describe('of the link', () => {
+    const now = new Date('2027-01-01T12:00:00Z');
+    const link = (over: Partial<LinkInfo> = {}) => {
+      const all = machineFacts(
+        {
+          ...status({}),
+          link: {
+            linked: true,
+            machine: 'mini',
+            url: 'https://nearhost.mini.example.dev',
+            joined: false,
+            watch: true,
+            in_step: true,
+            state: 'answering',
+            last_answered: '2027-01-01T11:55:00Z',
+            ...over,
+          },
+        },
+        info,
+        '0.4.0',
+        now,
+      );
+      return all.find((f) => f.term === 'Link');
+    };
+
+    it('says with which machine and when that last answered, after the network’s', () => {
+      expect(link()).toEqual({
+        term: 'Link',
+        value: 'Linked with mini, last answered 5 minutes ago',
+        tone: 'running',
+      });
+      const linked = { ...status({}), link: { linked: true, machine: 'mini' } as LinkInfo };
+      expect(machineFacts(linked, info, '0.4.0').map((f) => f.term)).toEqual([
+        'Status',
+        'Page address',
+        'Projects',
+        'Certificates',
+        'Link',
+        'Version',
+      ]);
+    });
+
+    it('leaves out when, until it has answered', () => {
+      expect(link({ state: 'unchecked', last_answered: undefined })).toMatchObject({
+        value: 'Linked with mini',
+        tone: 'quiet',
+      });
+    });
+
+    it.each([
+      ['restarting', 'Linked with mini, restarting, last answered 5 minutes ago', 'starting'],
+      ['stopped', 'Linked with mini, stopped, last answered 5 minutes ago', 'quiet'],
+      ['not-answering', 'Linked with mini, last answered 5 minutes ago', 'quiet'],
+      // From a newer core.
+      ['dreaming', 'Linked with mini, last answered 5 minutes ago', 'quiet'],
+    ])('makes no fault of %s', (state, value, tone) => {
+      expect(link({ state })).toMatchObject({ value, tone });
+    });
+
+    it.each([true, false])('gives the core’s own words for a problem, linked: %s', (linked) => {
+      const problem = 'leto can’t reach mini: <b>nothing</b> answers there';
+      expect(link({ linked, problem })).toEqual({ term: 'Link', value: problem, tone: 'failed' });
+    });
+
+    it('is not there without one', () => {
+      expect(link({ linked: false })).toBeUndefined();
+      expect(facts(status({})).Link).toBeUndefined();
+    });
+  });
+
   it('says how a networked core serves, as the canvas has it', () => {
     const f = facts(status({}));
     expect(f.Status).toMatchObject({ value: 'Serving on the network', tone: 'running' });

@@ -11,7 +11,17 @@ import {
   followStream,
   type EnvelopeInfo,
 } from '#lib/state.svelte.js';
-import { applied, emptyHistory, fetched, markedRead, withStored, type Shown } from './model.js';
+import {
+  applied,
+  emptyHistory,
+  fetched,
+  isAnothers,
+  isRead,
+  markedRead,
+  withStored,
+  type Ref,
+  type Shown,
+} from './model.js';
 import type { PushPayload } from './payload.js';
 
 /**
@@ -58,6 +68,14 @@ export const notifications = {
     return error;
   },
 };
+
+/** Whether n, such as one that was pushed, is known to be read. */
+export const isKnownRead = (n: Ref): boolean => isRead(history, n);
+
+/** Marks as read the one that is open, unless the core would take its ID for another's. */
+export function markOpen(n: Ref) {
+  if (!isAnothers(history, n)) void markRead([n.id]);
+}
 
 /** The list with what this device kept of the pushes it lacks. */
 export function listWith(stored: PushPayload[]): Shown[] {
