@@ -145,42 +145,53 @@ export function confirmPush(): Promise<void> {
   return run;
 }
 
-// The last confirmation got no answer, so what the core said before may no longer hold.
-let old = false;
+// Why the last confirmation didn't get to its end; undefined if it did. Until one does, the core
+// may have no subscription for a device that wants them.
+let unconfirmed: unknown;
 
-/** Whether what the core said of this device's pushes is from before the last time it was asked. */
-export const isPushOld = (): boolean => old;
+/** Whether the last confirmation failed in a way that trying it again soon may mend. */
+export const isPushDue = (): boolean => unconfirmed !== undefined && mayPass(unconfirmed);
+
+/** Whether error may be gone in a while, without the person: no refusal by the core is. */
+function mayPass(error: unknown): boolean {
+  // The app has to be closed first, and looking for a worker holds up what is tapped meanwhile.
+  if (error instanceof NoWorker) return false;
+  if (!(error instanceof ApiError)) return true;
+  return error.status >= 500 || error.status === 408 || error.status === 429;
+}
 
 /**
  * Asks the core whether what it says of this device's pushes is still so, and confirms them only if
  * not: it is asked at any change of the config, and mostly nothing here has changed. Gives whether
- * the core answered; if it didn't, the person isn't told, and whoever called asks again.
+ * that is done; if not, whoever called asks again. The person isn't told of a core that gave no
+ * answer, only of a confirmation that failed.
  */
 export async function checkPush(): Promise<boolean> {
   const since = signedIn;
   const current = () => since === signedIn;
-  let answer = true;
+  let isDone = true;
   last = last.then(async () => {
     // A core that got push is another program, whose stream is another too.
     if (!current() || push.state === 'unsupported') return;
     const before = saves;
     let read: PushInfo;
     try {
-      read = await answered(apiClient().get('/v1/push'));
+      read = await readPush();
     } catch (error) {
-      answer = !current() || refused(error);
+      isDone = !current() || refused(error);
       return;
     }
     if (!current() || !isNews(read)) return;
     await attempt(failedCheck, confirmPush, () => confirm(current, { read, before }), current);
+    isDone = !isPushDue();
   });
   await last;
-  return answer;
+  return isDone;
 }
 
 /** Whether read, just answered, is other than what the state goes by. */
 function isNews(read: PushInfo): boolean {
-  if (!info || old) return true;
+  if (!info || unconfirmed !== undefined) return true;
   // The refusal of a subscription said so, and the core no longer does.
   if (push.state === 'through' && !read.through) return true;
   return (
@@ -194,24 +205,32 @@ function isNews(read: PushInfo): boolean {
 /** Tries again what `push.error` is about. From a tap, as turning on asks for the permission. */
 export const tryAgain = (): Promise<void> => again();
 
-/** confirmPush's own; with an answer just read, and how many saves there were before it, by that. */
-async function confirm(
-  current: () => boolean,
-  early?: { read: PushInfo; before: number },
-): Promise<void> {
+// An answer just read, and how many saves there were before it.
+type Early = { read: PushInfo; before: number };
+
+/** confirmPush's own; by early, if there is one. Keeps whether it got to its end. */
+async function confirm(current: () => boolean, early?: Early): Promise<void> {
+  try {
+    await confirmNow(current, early);
+    if (current()) unconfirmed = undefined;
+  } catch (error) {
+    if (current()) unconfirmed = error;
+    throw error;
+  }
+}
+
+async function confirmNow(current: () => boolean, early?: Early): Promise<void> {
   const before = early?.before ?? saves;
   let read = early?.read;
   if (!read) {
     try {
-      read = await answered(apiClient().get('/v1/push'));
+      read = await readPush();
     } catch (error) {
       if (!current() || refused(error)) return;
-      old = !!info;
       throw error;
     }
   }
   if (!current()) return;
-  old = false;
   // What a save has told since it was asked is newer than its answer.
   if (info && saves !== before) info = { ...read, settings: info.settings };
   else {
@@ -545,7 +564,7 @@ export async function forgetPush(): Promise<void> {
   info = undefined;
   changes = [];
   unsure = false;
-  old = false;
+  unconfirmed = undefined;
   wanted = false;
   become('loading');
   forgetNotificationsOffered();
@@ -560,6 +579,19 @@ export async function forgetPush(): Promise<void> {
   await emptied;
 }
 
+// How often the core was asked what it says of this device's pushes, and which of those questions
+// was the latest to be answered.
+let asked = 0;
+let heard = 0;
+
+/** What the core says of this device's pushes. */
+async function readPush(): Promise<PushInfo> {
+  const mine = ++asked;
+  const read = await answered(apiClient().get('/v1/push'));
+  heard = Math.max(heard, mine);
+  return read;
+}
+
 /** They come through the other core: none are wanted from this one. */
 function goThrough() {
   wanted = false;
@@ -569,9 +601,12 @@ function goThrough() {
 /** Finds out from the core whether they come through another, and which. Never rejects. */
 async function askThrough(): Promise<void> {
   const since = signedIn;
+  const mine = asked + 1;
   try {
-    const { through } = await answered(apiClient().get('/v1/push'));
-    // Unless the state has moved on meanwhile.
+    const { through } = await readPush();
+    // Unless the state has moved on meanwhile, or a later question was answered first: whoever
+    // turned them off waits only so long for this, and the core may have been unlinked since.
+    if (heard > mine) return;
     if (!through || since !== signedIn || !info) return;
     if (push.state !== 'off' && push.state !== 'through') return;
     info = { ...info, through };

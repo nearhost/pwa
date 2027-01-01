@@ -2455,6 +2455,44 @@ test.describe('as the core is linked or unlinked while the app is open', () => {
     await expect(page.getByText(throughLeto)).toBeVisible();
   });
 
+  /** The core fails at the next subscription, and takes those after it. */
+  const failOnce = (api: Api) => {
+    let fails = 1;
+    api.on('PUT /api/v1/push/subscription', ({ body }) => {
+      if (fails-- > 0) return refusal;
+      api.push.info!.endpoint = (body as { endpoint: string }).endpoint;
+      return { status: 204 };
+    });
+  };
+
+  test('it is subscribed again after an unlink, though the core fails first', async ({ page }) => {
+    const app = await openAt(page, '/notifications');
+    const { api, push } = app;
+    await expect.poll(() => api.push.sent.length).toBe(1);
+    join(app);
+    await say(app, 'config');
+    await expect(page.getByText(throughLeto)).toBeVisible();
+    delete api.push.info!.through;
+    failOnce(api);
+    await say(app, 'config');
+    await expect.poll(() => api.push.info!.endpoint).not.toBe('');
+    expect(api.push.info!.endpoint).toBe(await push.endpoint());
+    expect(api.push.sent).toHaveLength(3);
+  });
+
+  test('it is subscribed again as it is reopened, though the core fails first', async ({
+    page,
+  }) => {
+    const { api, push } = await openAt(page, '/notifications');
+    await expect.poll(() => api.push.sent.length).toBe(1);
+    // Its push service ended the one it had.
+    api.push.info!.endpoint = '';
+    failOnce(api);
+    await reopen(page);
+    await expect.poll(() => api.push.info!.endpoint).not.toBe('');
+    expect(api.push.info!.endpoint).toBe(await push.endpoint());
+  });
+
   test('an ordinary config change reads once, and nothing on the page moves', async ({ page }) => {
     const app = await openAt(page, settingsPage);
     const { api, next } = app;

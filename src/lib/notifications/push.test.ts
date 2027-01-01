@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '#lib/api/client.js';
 import { FakeEventSource, fakeFetch, json, problem, session, state } from '#lib/api/testing.js';
 import type { PushInfo, PushSettings } from '#lib/api/types.js';
+import { rereads } from '#lib/reread.js';
 import { notificationsOffered } from '#lib/settings.js';
 import { signOut, startState } from '#lib/state.svelte.js';
 import { parsePush } from './payload.js';
@@ -19,7 +20,7 @@ import {
   forgetPush,
   push,
   hasPushSettings,
-  isPushOld,
+  isPushDue,
   pushSettings,
   pushThrough,
   pushWanted,
@@ -770,6 +771,26 @@ describe('on a core that joined another', () => {
     expect(pushThrough()).toBe('leto');
   });
 
+  it('goes by an unlink, not by what was asked before it and is answered after', async () => {
+    joined();
+    await confirmPush();
+    await turnOn();
+    let late!: (r: Response) => void;
+    core.on('GET /api/v1/push', () => new Promise((r) => (late = r)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const turning = turnOff();
+    await vi.waitFor(() => expect(late).toBeDefined());
+    await vi.advanceTimersByTimeAsync(5000);
+    await turning;
+    expect(push.state).toBe('off');
+    core.on('GET /api/v1/push', () => json(info()));
+    await checkPush();
+    late(json(info({ through: 'leto' })));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(push.state).toBe('off');
+    expect(pushThrough()).toBe('');
+  });
+
   it('never says anyway where the person wasn’t told', async () => {
     await confirmPush();
     expect(push.state).toBe('off');
@@ -898,15 +919,133 @@ describe('checkPush, as the core may have been linked or unlinked', () => {
 
   it('confirms in full once the core answers, after a confirmation it gave no answer', async () => {
     await confirmPush();
-    expect(isPushOld()).toBe(false);
+    expect(isPushDue()).toBe(false);
     core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
     await confirmPush();
     expect(push.error).toContain('Broken');
-    expect(isPushOld()).toBe(true);
+    expect(isPushDue()).toBe(true);
     answers({});
     await checkPush();
     expect(push).toEqual({ state: 'off', error: '' });
-    expect(isPushOld()).toBe(false);
+    expect(isPushDue()).toBe(false);
+  });
+});
+
+describe('a confirmation that fails, after an unlink or as the stream attaches', () => {
+  // What fake-indexeddb goes by, which the fake timers don't stop.
+  const turn = setImmediate;
+  const pass = async (ms: number) => {
+    for (let i = 0; i < ms; i += 100) {
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise((resolve) => turn(resolve));
+    }
+  };
+  const puts = () => bodies().length;
+  const broken = () => problem(500, 'control.internal', 'Broken');
+
+  /** What the core keeps, once it has answered the first subscriptions with these. */
+  const answersPut = (...first: (() => Response)[]) => {
+    const kept = { endpoint: '' };
+    core.on('GET /api/v1/push', () => json(info(kept)));
+    core.on('PUT /api/v1/push/subscription', (call) => {
+      const fail = first.shift();
+      if (fail) return fail();
+      kept.endpoint = (JSON.parse(call.body ?? '{}') as typeof sent).endpoint;
+      return done();
+    });
+    return kept;
+  };
+  /** A device that wants them, on a core that has just been unlinked, and what asks as it says so. */
+  const unlinked = async (...first: (() => Response)[]) => {
+    await wasOn();
+    core.on('GET /api/v1/push', () => json(info({ through: 'leto' })));
+    await confirmPush();
+    expect(push.state).toBe('through');
+    vi.useFakeTimers();
+    return { kept: answersPut(...first), again: rereads(checkPush, () => true) };
+  };
+  /** Each subscription the browser made, and hasn't ended. */
+  const alive = async () => {
+    const all = await Promise.all(browser.subscribe.mock.results.map((r) => r.value));
+    return (all as Subscription[]).filter((s) => s.unsubscribe.mock.calls.length === 0);
+  };
+
+  it.each([
+    ['once', [broken]],
+    [
+      'three times',
+      [broken, () => problem(429, 'x'), () => Promise.reject(new TypeError()) as never],
+    ],
+  ])('is tried again when the core fails %s', async (_, fails) => {
+    const { kept, again } = await unlinked(...fails);
+    again.ask();
+    await pass(12_000);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(puts()).toBe(fails.length + 1);
+    expect(kept.endpoint).toBe(sent.endpoint);
+    expect(await alive()).toHaveLength(1);
+    await pass(30_000);
+    expect(puts()).toBe(fails.length + 1);
+  });
+
+  it('is news at the next config, when nothing tried again meanwhile', async () => {
+    const { kept } = await unlinked(broken);
+    vi.useRealTimers();
+    await checkPush();
+    expect(push.state).toBe('off');
+    await checkPush();
+    expect(push.state).toBe('on');
+    expect(kept.endpoint).toBe(sent.endpoint);
+  });
+
+  it('is due again after one as the stream attached', async () => {
+    await wasOn();
+    answersPut(broken);
+    await confirmPush();
+    expect(isPushDue()).toBe(true);
+    expect(await checkPush()).toBe(true);
+    expect(push.state).toBe('on');
+    expect(isPushDue()).toBe(false);
+  });
+
+  it.each<[string, () => Response, string]>([
+    ['it comes through another', () => problem(409, 'notify.through-link'), 'through'],
+    ['the browser isn’t paired', () => problem(409, 'notify.device-needed'), 'not-paired'],
+    ['the core won’t take it', () => problem(400, 'control.bad-request'), 'off'],
+    ['it is signed out', () => problem(401, 'proxy.not-signed-in'), 'loading'],
+  ])('asks once where %s', async (_, refusal, state) => {
+    const { again } = await unlinked(refusal, refusal, refusal);
+    again.ask();
+    await pass(30_000);
+    expect(push.state).toBe(state);
+    expect(puts()).toBe(1);
+  });
+
+  it('asks the browser once where it refuses, and not without the permission', async () => {
+    const { again } = await unlinked();
+    browser.subscribe.mockRejectedValue(new DOMException('no', 'NotAllowedError'));
+    again.ask();
+    await pass(30_000);
+    expect(push.state).toBe('stopped');
+    expect(browser.subscribe).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+    browser.permission = 'denied';
+    await confirmPush();
+    expect(isPushDue()).toBe(false);
+    expect(browser.subscribe).toHaveBeenCalledOnce();
+  });
+
+  it('leaves it to the next config or launch where the app has to be closed first', async () => {
+    const { again } = await unlinked();
+    vi.mocked(pushWorker).mockClear();
+    vi.mocked(pushWorker).mockRejectedValueOnce(new Error('an older version is running'));
+    again.ask();
+    await pass(30_000);
+    expect(pushWorker).toHaveBeenCalledOnce();
+    expect(push.error).toContain('an older version is running');
+    again.ask();
+    await pass(1000);
+    expect(push).toEqual({ state: 'on', error: '' });
   });
 });
 
