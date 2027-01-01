@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { fakeApi, type FakeApi } from './fake-api.js';
 import { keepPushes, wantPushes, watchLeaving } from './fake-push.js';
@@ -309,38 +311,54 @@ test.describe('the service worker', () => {
   });
 
   // A next build: this one's worker with a line more, which answers /__build with "next", so the
-  // page can tell which worker it has. It is served by a route mock once next.on is set, which only
-  // Chromium applies to a worker's script. Chromium sends registration.update()'s fetch past
-  // Playwright's routes, so the test asks with register() of the same script, which runs the same
-  // update and is routed; the app's own update() on becoming visible is unit tested.
+  // page can tell which worker it has. A server of its own gives it at url once next.on is set, and
+  // all else from this build. A route mock wouldn't do: Chromium also asks for the worker by itself,
+  // a while after each navigation, past Playwright's routes. It would then get this build's again,
+  // and the page would rightly offer that as a new version.
   async function nextBuild(context: BrowserContext) {
-    const next = { on: false };
-    await context.route('**/service-worker.js', async (route) => {
-      if (!next.on) return route.fallback();
-      const response = await route.fetch();
-      const body = [
-        await response.text(),
-        "self.addEventListener('fetch', (e) => {",
-        "  if (new URL(e.request.url).pathname === '/__build') e.respondWith(new Response('next'));",
-        '});',
-      ].join('\n');
-      await route.fulfill({ response, body });
+    const from = test.info().project.use.baseURL!;
+    const next = { on: false, url: '' };
+    const server = createServer((request, response) => {
+      void (async () => {
+        const answer = await context.request.get(new URL(request.url!, from).href, {
+          headers: { accept: request.headers.accept ?? '*/*' },
+        });
+        const body = [await answer.body()];
+        if (next.on && request.url === '/service-worker.js')
+          body.push(
+            Buffer.from(`
+self.addEventListener('fetch', (e) => {
+  if (new URL(e.request.url).pathname === '/__build') e.respondWith(new Response('next'));
+});`),
+          );
+        const type = answer.headers()['content-type'] ?? 'application/octet-stream';
+        response.writeHead(answer.status(), { 'content-type': type, 'cache-control': 'no-cache' });
+        response.end(Buffer.concat(body));
+      })().catch(() => response.destroy());
     });
+    await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+    context.on('close', () => {
+      server.close();
+      server.closeAllConnections();
+    });
+    next.url = `http://localhost:${(server.address() as AddressInfo).port}/`;
     return next;
   }
 
   // The app loaded once, its worker installed and in control: the first install.
-  async function installed(page: Page, state: Partial<State> = canvas) {
+  async function installed(page: Page, state: Partial<State> = canvas, url = '/') {
     await fakeApi(page, { state });
-    await page.goto('/');
+    await page.goto(url);
     await expect(page.locator('[data-connection]')).toHaveText('Live');
     await workerReady(page);
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
   }
 
+  // As the app does when it becomes visible again. Not by register(), which the app calls with type
+  // module: with another type it has the same script installed anew, as one more version.
   async function checkForUpdate(page: Page) {
     await page.evaluate(async () => {
-      await navigator.serviceWorker.register('/service-worker.js', { scope: '/' });
+      await (await navigator.serviceWorker.ready).update();
     });
   }
 
@@ -358,9 +376,9 @@ test.describe('the service worker', () => {
     context,
     browserName,
   }) => {
-    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    test.skip(browserName !== 'chromium', 'only Chromium routes a controlled page’s requests');
     const next = await nextBuild(context);
-    await installed(page);
+    await installed(page, canvas, next.url);
     expect(await build(page)).not.toBe('next');
     const bar = updateBar(page);
     await expect(bar).toHaveCount(0);
@@ -390,9 +408,9 @@ test.describe('the service worker', () => {
   });
 
   test('Not now hides the new version for the session', async ({ page, context, browserName }) => {
-    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    test.skip(browserName !== 'chromium', 'only Chromium routes a controlled page’s requests');
     const next = await nextBuild(context);
-    await installed(page);
+    await installed(page, canvas, next.url);
     next.on = true;
     await checkForUpdate(page);
     const bar = updateBar(page);
@@ -416,9 +434,9 @@ test.describe('the service worker', () => {
     context,
     browserName,
   }) => {
-    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    test.skip(browserName !== 'chromium', 'only Chromium routes a controlled page’s requests');
     const next = await nextBuild(context);
-    await installed(page, { projects: {}, sites: {} });
+    await installed(page, { projects: {}, sites: {} }, next.url);
     next.on = true;
     await checkForUpdate(page);
     await expect(updateBar(page)).toBeVisible({ timeout: 15_000 });
@@ -435,11 +453,11 @@ test.describe('the service worker', () => {
     context,
     browserName,
   }) => {
-    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    test.skip(browserName !== 'chromium', 'only Chromium routes a controlled page’s requests');
     const next = await nextBuild(context);
-    await installed(page);
+    await installed(page, canvas, next.url);
     const other = await context.newPage();
-    await installed(other);
+    await installed(other, canvas, next.url);
     next.on = true;
     await checkForUpdate(page);
     await expect(updateBar(page)).toBeVisible({ timeout: 15_000 });
@@ -465,11 +483,11 @@ test.describe('the service worker', () => {
     context,
     browserName,
   }) => {
-    test.skip(browserName !== 'chromium', 'only Chromium routes a service worker’s script');
+    test.skip(browserName !== 'chromium', 'only Chromium routes a controlled page’s requests');
     const next = await nextBuild(context);
-    await installed(page);
+    await installed(page, canvas, next.url);
     const other = await context.newPage();
-    await installed(other);
+    await installed(other, canvas, next.url);
     next.on = true;
     await checkForUpdate(page);
     await expect(updateBar(other)).toBeVisible({ timeout: 15_000 });
