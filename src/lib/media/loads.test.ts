@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Loads } from './loads.svelte.js';
+
+const MB = 1_000_000;
+const minute = 60_000;
+
+/**
+ * Pictures over one link that all requests share, which say nothing until they are whole. A size
+ * of Infinity never answers. Every address loaded is in asked, with when.
+ */
+function link(sizes: number[], speed = MB) {
+  const loads = new Loads();
+  const srcs = sizes.map((_, i) => `/${i + 1}?v=1`);
+  const asked: { src: string; at: number }[] = [];
+  const got = new Map<string, number>();
+  let [aborted, most] = [0, 0];
+  const step = 100;
+  const start = performance.now();
+  const now = () => performance.now() - start;
+
+  function look() {
+    const on = srcs.filter((src) => loads.get(src).phase === 'loading');
+    const addresses = on.map((src) => loads.address(src));
+    for (const a of [...got.keys()]) {
+      if (addresses.includes(a)) continue;
+      got.delete(a);
+      aborted++;
+    }
+    for (const [i, a] of addresses.entries()) {
+      if (got.has(a)) continue;
+      got.set(a, 0);
+      asked.push({ src: on[i], at: now() });
+    }
+    most = Math.max(most, on.length);
+    return on;
+  }
+
+  function run(ms: number) {
+    for (let t = 0; t < ms; t += step) {
+      const moving = look().filter((src) => sizes[srcs.indexOf(src)] !== Infinity);
+      vi.advanceTimersByTime(step);
+      for (const src of moving) {
+        const a = loads.address(src);
+        if (!got.has(a)) continue;
+        got.set(a, got.get(a)! + (speed * step) / 1000 / moving.length);
+        if (got.get(a)! < sizes[srcs.indexOf(src)]) continue;
+        got.delete(a);
+        loads.ready(src);
+      }
+    }
+    look();
+  }
+  const loaded = () => srcs.filter((src) => loads.get(src).phase === 'loaded').length;
+  const of = (src: string) => asked.filter((r) => r.src === src).map((r) => r.at);
+  loads.want(srcs);
+  return { loads, srcs, asked, of, run, loaded, aborted: () => aborted, most: () => most };
+}
+
+const many = (n: number, size: number) => Array.from({ length: n }, () => size);
+
+describe('Loads', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('loads sixteen pictures over a slow link and throws none of them away', () => {
+    const l = link(many(16, 5 * MB));
+    l.run(90_000);
+    expect(l.loaded()).toBe(16);
+    expect(l.aborted()).toBe(0);
+    expect(l.asked).toHaveLength(16);
+  });
+
+  it('loads them all in the end when eight can’t be whole within a minute', () => {
+    const l = link(many(16, 30 * MB));
+    l.run(minute);
+    expect(l.loaded()).toBe(0);
+    l.run(39 * minute);
+    expect(l.loaded()).toBe(16);
+    expect(l.aborted()).toBeGreaterThan(0);
+    expect(l.most()).toBe(8);
+  });
+
+  it('gets past files that never answer, and asks for those less and less', () => {
+    const l = link([...many(12, Infinity), MB, MB]);
+    l.run(2 * minute);
+    expect(l.loaded()).toBe(2);
+    l.run(8 * minute);
+    // A file runs for 1, 2, then 4 minutes before it gives up: a fifth request is after 15.
+    for (const src of l.srcs.slice(0, 12)) expect(l.of(src).length).toBeLessThanOrEqual(4);
+    const within = (from: number, to: number) =>
+      l.asked.filter(({ at }) => at >= from * minute && at < to * minute).length;
+    expect(within(5, 10)).toBeLessThan(within(0, 5) / 2);
+    l.run(20 * minute);
+    expect(within(20, 30)).toBeLessThanOrEqual(within(5, 10));
+    expect(l.most()).toBe(8);
+  });
+
+  it('asks for nothing and has no timer while hidden, and starts the minute afresh after', () => {
+    const l = link(many(12, Infinity));
+    l.run(50_000);
+    expect(l.asked).toHaveLength(8);
+    l.loads.show(false);
+    expect(vi.getTimerCount()).toBe(0);
+    l.run(10 * minute);
+    expect(l.asked).toHaveLength(8);
+    l.loads.show(true);
+    l.run(minute - 1000);
+    expect(l.asked).toHaveLength(8);
+    l.run(2000);
+    expect(l.asked).toHaveLength(12);
+    expect(l.aborted()).toBe(4);
+  });
+
+  it('asks afresh for a few that never answer, less and less', () => {
+    const l = link(many(3, Infinity));
+    l.run(119_000);
+    expect(l.asked).toHaveLength(3);
+    l.run(2000);
+    expect(l.asked).toHaveLength(6);
+    expect(l.loads.address(l.srcs[0])).toMatch(/attempt=1$/);
+    l.run(238_000);
+    expect(l.asked).toHaveLength(6);
+    l.run(3000);
+    expect(l.asked).toHaveLength(9);
+  });
+
+  it('leaves them all for a minute after one shows progress', () => {
+    const l = link(many(9, Infinity));
+    l.run(50_000);
+    l.loads.moved(l.srcs[7]);
+    l.run(minute - 1000);
+    expect(l.asked).toHaveLength(8);
+    l.run(2000);
+    expect(l.asked).toHaveLength(9);
+  });
+
+  it('gives a file its first minute again as the app is back with the core', () => {
+    const l = link(many(9, Infinity));
+    const [first] = l.srcs;
+    // It gave up after a minute, and would now have two.
+    l.run(70_000);
+    expect(l.loads.get(first).phase).toBe('idle');
+    l.loads.restart(true);
+    l.run(minute - 1000);
+    expect(l.loads.get(first).phase).toBe('loading');
+    l.run(2000);
+    expect(l.loads.get(first).phase).toBe('idle');
+  });
+});

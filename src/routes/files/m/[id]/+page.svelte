@@ -1,11 +1,14 @@
 <script lang="ts">
-  // One collection: the images, video and audio an agent showed together, by name.
+  // One collection: the images, video and audio an agent showed together, on one page.
   import { page } from '$app/state';
   import { resolve } from '$app/paths';
   import { appState } from '#lib/state.svelte.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import Icon from '#lib/ui/Icon.svelte';
-  import { agentText, findCollection, nameOf } from '#lib/files/model.js';
+  import { requesterName } from '#lib/approvals/model.js';
+  import { openedLabel, whereOf } from '#lib/documents/model.js';
+  import { agentText, filesCount, findCollection, nameOf } from '#lib/files/model.js';
+  import Grid from '#lib/media/Grid.svelte';
 
   const machine = $derived(appState.session?.machine || 'this machine');
   const id = $derived(page.params.id ?? '');
@@ -34,9 +37,20 @@
     <a class="back" href={resolve('/files')} aria-label="Back to files">
       <Icon name="back" size={22} stroke={2} />
     </a>
-    <h1>
-      {#if found}<bdi>{nameOf(found)}</bdi>{:else}Files{/if}
-    </h1>
+    <div class="title">
+      <h1>
+        {#if found}<bdi>{nameOf(found)}</bdi>{:else}Files{/if}
+      </h1>
+      {#if found}
+        {@const opened = openedLabel(found.Opened)}
+        <span class="sub">
+          <bdi>{agentText(requesterName(found.Requester))}</bdi> on
+          <bdi>{whereOf(found.Server, machine)}</bdi> · {filesCount(
+            found.Files.length,
+          )}{#if opened}<time datetime={found.Opened}>{` · ${opened}`}</time>{/if}
+        </span>
+      {/if}
+    </div>
   </div>
 
   <ConnectionNotice waits="reading" />
@@ -54,13 +68,7 @@
       <a class="text-link" href={resolve('/files')}>Go to files</a>
     </div>
   {:else}
-    <!-- It scrolls by itself, so the keyboard has to reach it. -->
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <ul class="names" tabindex="0" aria-label="Files">
-      {#each found.Files as file, i (i)}
-        <li><bdi>{agentText(file.Name)}</bdi></li>
-      {/each}
-    </ul>
+    {#key found.ID}<Grid collection={found} {machine} />{/key}
   {/if}
 </div>
 
@@ -105,9 +113,14 @@
     transform: scale(0.96);
   }
 
-  h1 {
+  .title {
     flex: 1;
+    display: flex;
+    flex-direction: column;
     min-width: 0;
+  }
+
+  h1 {
     margin: 0;
     font-family: var(--nh-font-body);
     font-size: 15px;
@@ -118,32 +131,18 @@
     white-space: nowrap;
   }
 
-  .names {
-    flex: 1;
-    min-height: 0;
-    margin: 0;
-    padding: 16px var(--nh-gutter) calc(16px + var(--pwa-inset-bottom));
-    overflow-y: auto;
-    list-style: none;
-  }
-
-  li {
-    padding: 8px 0;
-    color: var(--nh-text);
-    font-family: var(--nh-font-mono);
-    font-size: 14px;
-    overflow-wrap: anywhere;
+  .sub {
+    color: var(--nh-muted);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .back:focus-visible,
   .text-link:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;
-  }
-
-  .names:focus-visible {
-    outline: 2px solid var(--nh-accent);
-    outline-offset: -2px;
   }
 
   .collection > :global(.notice) {
@@ -190,6 +189,11 @@
     .bar {
       gap: 4px;
       padding: 8px;
+    }
+
+    /* As in the canvas: there is no room for it. */
+    time {
+      display: none;
     }
   }
 </style>

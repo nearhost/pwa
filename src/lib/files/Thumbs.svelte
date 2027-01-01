@@ -3,11 +3,9 @@
   // then the number of the rest. It takes the width it is given. A picture loads once it is near
   // the screen, since the files may be large and come over SSH, and one that fails leaves an icon.
   // The files are named elsewhere, so assistive technology skips all of it.
-  import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { whereOf } from '#lib/documents/model.js';
-  import { appState, followStream } from '#lib/state.svelte.js';
   import Icon from '#lib/ui/Icon.svelte';
+  import { whenBack } from './back.svelte.js';
   import { mediaSrc, type Collection } from './model.js';
 
   let { collection }: { collection: Collection } = $props();
@@ -54,26 +52,13 @@
   // The addresses that failed, as all do while the set's server is away: they are tried again once
   // it is back, and once the app is back with the core. A set shown again has new ones.
   const failed = new SvelteSet<string>();
-  const connected = $derived(
-    whereOf(collection.Server, '') === '' ||
-      appState.state?.servers?.[collection.Server]?.status === 'connected',
-  );
-  function retry() {
-    // A video that failed waits for the row as a new one does.
-    if (!near) for (const src of failed) taken.delete(src);
-    failed.clear();
-  }
-  let was = false;
-  $effect(() => {
-    if (connected && !was) untrack(retry);
-    was = connected;
-  });
-  // The stream says so even when the app was only out of view, where the connection says live
-  // throughout.
-  onMount(() =>
-    followStream((why) => {
-      if (why === 'attached' && connected) retry();
-    }),
+  whenBack(
+    () => collection.Server,
+    () => {
+      // A video that failed waits for the row as a new one does.
+      if (!near) for (const src of failed) taken.delete(src);
+      failed.clear();
+    },
   );
 
   const icons = { image: 'frame', video: 'start', audio: 'audio' } as const;
