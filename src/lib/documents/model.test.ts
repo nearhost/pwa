@@ -51,11 +51,11 @@ describe('a document’s address', () => {
 });
 
 describe('the reader’s path', () => {
-  it('is /documents/<tree id>/<path>, escaped, and reads back decoded', () => {
+  it('is /files/d/<tree id>/<path>, escaped, and reads back decoded', () => {
     const href = readerHref('T1', 'my plans/a#b.md');
-    expect(href).toBe('/documents/T1/my%20plans/a%23b.md');
+    expect(href).toBe('/files/d/T1/my%20plans/a%23b.md');
     // SvelteKit hands the rest parameter over decoded.
-    expect(readerTarget(decodeURIComponent(href.slice('/documents/'.length)))).toEqual({
+    expect(readerTarget(decodeURIComponent(href.slice('/files/d/'.length)))).toEqual({
       id: 'T1',
       path: 'my plans/a#b.md',
     });
@@ -103,7 +103,7 @@ describe('the list', () => {
         path: 'docs/plans/checkout.md',
         title: 'checkout.md',
         folder: 'docs/plans',
-        href: '/documents/T1/docs/plans/checkout.md',
+        href: '/files/d/T1/docs/plans/checkout.md',
         opened: '2026-11-27T10:51:00Z',
       },
     ]);

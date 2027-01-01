@@ -196,7 +196,7 @@ for (const size of sizes) {
         });
       }
 
-      test('the sections: waiting for you with its count, documents, this machine', async ({
+      test('the sections: waiting for you with its count, files, this machine', async ({
         page,
       }) => {
         await fakeApi(page, {
@@ -212,10 +212,9 @@ for (const size of sizes) {
         await expect(nav).toBeVisible();
         const waiting = nav.getByRole('link', { name: /Waiting/ });
         await expect(waiting).toContainText('1');
-        await expect(nav.getByRole('link', { name: /Documents/ })).toHaveAttribute(
-          'href',
-          '/documents',
-        );
+        const files = nav.getByRole('link', { name: /Files/ });
+        await expect(files).toHaveAttribute('href', '/files');
+        await expect(files).not.toHaveAttribute('aria-current');
         await expect(nav.getByRole('link', { name: /machine/i })).toHaveAttribute(
           'href',
           '/machine',
@@ -228,6 +227,12 @@ for (const size of sizes) {
         await expect(
           page.locator('main').getByRole('link', { name: /An agent wants to add billing/ }),
         ).toHaveAttribute('href', '/approve/a1');
+        // Files is the current section on its own page and on everything below it.
+        for (const path of ['/files', '/files/no/such/page']) {
+          await page.goto(path);
+          await expect(files).toHaveAttribute('aria-current', 'page');
+          await expect(nav.locator('[aria-current]')).toHaveCount(1);
+        }
       });
 
       test('start is disabled while it is asked, then the card follows the event', async ({

@@ -34,6 +34,8 @@
   const localCount = $derived(groups.find((g) => g.local)?.projects.length ?? 0);
   const path = $derived(page.url.pathname);
   const current = (href: string) => (path === href ? 'page' : undefined);
+  // Files has pages of its own below it, which are Files too.
+  const files = $derived(path === '/files' || path.startsWith('/files/'));
 </script>
 
 <div class="sidebar" class:dimmed data-dimmed={dimmed || undefined}>
@@ -67,10 +69,8 @@
         {/if}
       </a>
     {/if}
-    <a href={resolve('/documents')} aria-current={current('/documents')}>
-      <Icon name="document" stroke={path === '/documents' ? 2 : 1.5} /><span class="grow">
-        Documents
-      </span>
+    <a href={resolve('/files')} aria-current={files ? 'page' : undefined}>
+      <Icon name="document" stroke={files ? 2 : 1.5} /><span class="grow"> Files </span>
       {#if documents > 0}<span class="count">{documents}</span>{/if}
     </a>
     <a href={resolve('/machine')} aria-current={current('/machine')}>

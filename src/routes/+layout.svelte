@@ -138,7 +138,7 @@
   const fill = $derived(
     !signedOut &&
       !offline &&
-      (page.route.id === '/projects/[name]' || page.route.id === '/documents/[...path]'),
+      (page.route.id === '/projects/[name]' || page.route.id === '/files/d/[...path]'),
   );
   // The setup forms are full-screen: no sections beside or below them.
   const bare = $derived(!signedOut && !offline && isSetupRoute(page.route.id));

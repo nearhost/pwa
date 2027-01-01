@@ -19,7 +19,7 @@ const shownTree: Tree = {
   Opened: '2026-11-27T12:00:00Z',
   Hidden: false,
 };
-const readerPath = '/documents/T5/plans/checkout.md';
+const readerPath = '/files/d/T5/plans/checkout.md';
 
 async function withRequest(page: Page, session = { opensLinks: false }): Promise<FakeApi> {
   const api = await fakeApi(page, {
@@ -120,11 +120,11 @@ test('when the document never shows up, the page says where it is', async ({ pag
   await openRequest(page, api);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   const status = page.locator('main').getByRole('status');
-  await expect(status).toContainText('plans/checkout.md is shown in Documents.');
+  await expect(status).toContainText('plans/checkout.md is shown in Files.');
   await page.clock.fastForward(5000);
-  await expect(page.locator('main').getByRole('link', { name: 'Open Documents' })).toHaveAttribute(
+  await expect(page.locator('main').getByRole('link', { name: 'Open Files' })).toHaveAttribute(
     'href',
-    '/documents',
+    '/files',
   );
   await expect(page).toHaveURL('/approve/a3');
 });
@@ -144,7 +144,7 @@ test('a core that opens links itself leaves the request page where it is', async
   await openRequest(page, api);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page.locator('main').getByRole('status')).toContainText(
-    'plans/checkout.md is shown in Documents.',
+    'plans/checkout.md is shown in Files.',
   );
   // Give the state a moment to bring the tree, then check the page didn't move.
   await expect(page.locator('main').getByRole('status')).toBeFocused();

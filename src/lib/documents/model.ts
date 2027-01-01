@@ -32,7 +32,7 @@ export function documentSrc(id: string, path: string, theme: DocumentsTheme, sch
 
 /** The app's path to the reader for a document. */
 export function readerHref(id: string, path: string): string {
-  return `/documents/${encodeURIComponent(id)}/${escapePath(path)}`;
+  return `/files/d/${encodeURIComponent(id)}/${escapePath(path)}`;
 }
 
 /** The tree and the path the reader's rest parameter (decoded) names, if it names both. */

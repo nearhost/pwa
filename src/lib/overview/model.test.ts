@@ -256,7 +256,7 @@ describe('labels and counts', () => {
     expect(waitingCount(undefined)).toBe(0);
   });
 
-  it('counts the documents the Documents list shows, hidden folders’ included', () => {
+  it('counts the documents the Files list shows, hidden folders’ included', () => {
     const s = state(1, {
       documents: [
         { Hidden: false, Docs: [{}, {}] },

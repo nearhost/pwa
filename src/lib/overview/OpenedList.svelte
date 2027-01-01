@@ -93,7 +93,7 @@
       {/each}
     </ul>
     {#if documents.length > limit}
-      <a class="all" href={resolve('/documents')}>All documents</a>
+      <a class="all" href={resolve('/files')}>All files</a>
     {/if}
   </section>
 {/if}

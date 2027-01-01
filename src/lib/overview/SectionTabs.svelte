@@ -9,6 +9,8 @@
 
   const waiting = $derived(waitingCount(appState.state));
   const path = $derived(page.url.pathname);
+  // Files has pages of its own below it, which are Files too.
+  const files = $derived(path === '/files' || path.startsWith('/files/'));
 </script>
 
 <div class="tabs">
@@ -34,8 +36,8 @@
       {/if}
     </a>
   {/if}
-  <a href={resolve('/documents')} aria-current={path === '/documents' ? 'page' : undefined}>
-    <Icon name="document" size={24} stroke={path === '/documents' ? 2 : 1.5} />Documents
+  <a href={resolve('/files')} aria-current={files ? 'page' : undefined}>
+    <Icon name="document" size={24} stroke={files ? 2 : 1.5} />Files
   </a>
   <a href={resolve('/machine')} aria-current={path === '/machine' ? 'page' : undefined}>
     <Icon name="device" size={24} stroke={path === '/machine' ? 2 : 1.5} />Machine

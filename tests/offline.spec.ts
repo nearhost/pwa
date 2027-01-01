@@ -101,6 +101,25 @@ test.describe('the service worker', () => {
     await expect(offlineView(page)).toBeVisible();
   });
 
+  test('an old /documents address opened offline ends at its place under Files', async ({
+    page,
+    context,
+  }) => {
+    await fakeApi(page, { state: canvas });
+    const gate = await unreachable(page);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    await workerReady(page);
+
+    await setOffline(context, gate, true);
+    // A cold start of the app at the old address, from the cached shell.
+    const cold = await context.newPage();
+    (await unreachable(cold)).down = true;
+    await cold.goto('/documents/T1/docs/my%20plan.md?from=push#totals');
+    await expect(offlineView(cold)).toBeVisible();
+    await expect(cold).toHaveURL(/\/files\/d\/T1\/docs\/my%20plan\.md\?from=push#totals$/);
+  });
+
   test('the kept notifications are listed without the core, and a tap still opens a link', async ({
     page,
     context,
