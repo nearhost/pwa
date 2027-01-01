@@ -2495,8 +2495,9 @@ test.describe('as the core is linked or unlinked while the app is open', () => {
     await page.waitForTimeout(300);
     await expect(button).toBeFocused();
     expect(await button.evaluate((now, was) => now === was, first)).toBe(true);
-    // A tap tries at once, and leaves it there too.
-    await button.click();
+    // Pressing it tries at once, and leaves it there too. By the keyboard: Safari focuses no button
+    // that is clicked.
+    await button.press('Enter');
     await expect.poll(() => api.push.sent.length).toBe(tries + 3);
     await expect(page.getByText('The disk is full')).toBeVisible();
     await expect(button).toBeFocused();
