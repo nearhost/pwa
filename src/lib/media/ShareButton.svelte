@@ -4,7 +4,7 @@
   import { onDestroy } from 'svelte';
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
-  import { failureOf, failureText } from './problems.js';
+  import { failureOf, failureText, type Fault } from './problems.js';
   import { mostToShare, readUpTo, refused, sharesFile, tooLarge, typeOf } from './share.js';
 
   let {
@@ -38,7 +38,7 @@
   async function get(): Promise<File | undefined> {
     asking = new AbortController();
     let status: number | undefined;
-    let broke = false;
+    let fault: Fault | undefined;
     try {
       const answer = await fetch(src, { signal: asking.signal });
       status = answer.status;
@@ -51,9 +51,9 @@
         return new File([body], file.Name, { type: typeOf(file.Name) || body.type });
       }
     } catch {
-      broke = true;
+      fault = 'broke';
     }
-    if (!gone) onsay(failureText(failureOf(status, connected, broke), file.Kind, server).title);
+    if (!gone) onsay(failureText(failureOf(status, connected, fault), file.Kind, server).title);
     return undefined;
   }
 

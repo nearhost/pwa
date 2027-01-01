@@ -208,20 +208,49 @@ describe('a file that breaks after it seemed to be here', () => {
   });
 
   it.each([
-    ['was good, and has no code', true, undefined, true],
-    ['was good, and isn’t supported', true, 4, true],
-    ['was good, and can’t be decoded', true, 3, false],
-    ['never was good, and broke off', false, 2, true],
-    ['never was good, and isn’t supported', false, 4, false],
-    ['never was good, and can’t be decoded', false, 3, false],
-  ])('one that %s: broke is %s with code %s', async (_, good, code, broke) => {
+    ['was good, and has no code', true, undefined, 'broke'],
+    ['was good, and isn’t supported', true, 4, 'broke'],
+    ['was good, and can’t be decoded', true, 3, 'undecodable'],
+    ['never was good, and broke off', false, 2, 'broke'],
+    ['never was good, and has no code', false, undefined, undefined],
+    ['never was good, and isn’t supported', false, 4, undefined],
+    ['never was good, and can’t be decoded', false, 3, 'undecodable'],
+  ])('one that %s: its fault is known as far as it can be', async (_, good, code, fault) => {
     const loads = new Loads();
     loads.want([src]);
     for (let i = 0; i < 2 && loads.get(src).phase === 'loading'; i++) {
       if (good) loads.ready(src);
       await loads.fail(src, code);
     }
-    expect(loads.get(src)).toMatchObject({ phase: 'failed', status: 200, broke });
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', status: 200 });
+    expect(loads.get(src).fault).toBe(fault);
+    loads.stop();
+  });
+
+  it('has two fresh goes when it is asked for, though it never was good', async () => {
+    const loads = new Loads();
+    loads.want([src]);
+    await loads.fail(src, 4);
+    await loads.fail(src, 4);
+    expect(loads.get(src).phase).toBe('failed');
+    loads.retry(src);
+    expect(loads.get(src)).toMatchObject({ phase: 'loading', attempt: 2, second: false });
+    await loads.fail(src, 4);
+    expect(loads.get(src)).toMatchObject({ phase: 'loading', attempt: 3, second: true });
+    await loads.fail(src, 4);
+    expect(loads.get(src).phase).toBe('failed');
+    // What it is found to be now is what counts.
+    loads.retry(src);
+    await loads.fail(src, 3);
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', fault: 'undecodable' });
+    loads.stop();
+  });
+
+  it('that was read and has nothing to show can’t be decoded', () => {
+    const loads = new Loads();
+    loads.want([src]);
+    loads.undecodable(src);
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', status: 200, fault: 'undecodable' });
     loads.stop();
   });
 
@@ -233,14 +262,14 @@ describe('a file that breaks after it seemed to be here', () => {
     loads.retry(src);
     await loads.fail(src, 4);
     await loads.fail(src, 4);
-    expect(loads.get(src)).toMatchObject({ phase: 'failed', broke: true });
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', fault: 'broke' });
     // The same address in another set is another file.
     loads.keep([]);
     loads.want([]);
     loads.want([src]);
     await loads.fail(src, 4);
     await loads.fail(src, 4);
-    expect(loads.get(src)).toMatchObject({ phase: 'failed', broke: false });
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', fault: undefined });
     loads.stop();
   });
 

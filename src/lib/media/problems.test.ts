@@ -5,8 +5,8 @@ describe('failureOf', () => {
   it.each([
     [404, true, 'gone'],
     [404, false, 'gone'],
-    [200, true, 'unplayable'],
-    [206, true, 'unplayable'],
+    [200, true, 'unshown'],
+    [206, true, 'unshown'],
     [503, false, 'disconnected'],
     // Also a file that is still being written.
     [503, true, 'unreadable'],
@@ -15,7 +15,7 @@ describe('failureOf', () => {
     [undefined, true, 'unreadable'],
     [undefined, false, 'unreadable'],
   ] as const)('%s, connected: %s, is %s', (status, connected, failure) => {
-    expect(failureOf(status, connected, false)).toBe(failure);
+    expect(failureOf(status, connected, undefined)).toBe(failure);
   });
 
   it.each([
@@ -24,7 +24,16 @@ describe('failureOf', () => {
     [404, true, 'gone'],
     [503, false, 'disconnected'],
   ] as const)('%s, connected: %s, of one whose transfer broke, is %s', (status, connected, is) => {
-    expect(failureOf(status, connected, true)).toBe(is);
+    expect(failureOf(status, connected, 'broke')).toBe(is);
+  });
+
+  it.each([
+    [200, true, 'unplayable'],
+    [206, false, 'unplayable'],
+    [404, true, 'gone'],
+    [503, false, 'disconnected'],
+  ] as const)('%s, connected: %s, of one that can’t be decoded, is %s', (status, connected, is) => {
+    expect(failureOf(status, connected, 'undecodable')).toBe(is);
   });
 });
 
@@ -43,6 +52,8 @@ describe('failureText', () => {
     ['image', 'This device can’t show this image', 'Ask the agent for a PNG instead.'],
   ] as const)('says what to ask for instead of %s it can’t decode', (kind, title, hint) => {
     expect(failureText('unplayable', kind, 'leto')).toEqual({ title, hint, retry: false });
+    // It may be the link's fault, which another go would show.
+    expect(failureText('unshown', kind, 'leto')).toEqual({ title, hint, retry: true });
   });
 
   it('says which server isn’t connected', () => {

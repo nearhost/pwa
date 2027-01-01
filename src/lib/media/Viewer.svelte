@@ -104,9 +104,9 @@
   });
 
   const problem = $derived.by(() => {
-    const { phase, status, broke = false } = loads.get(item.src);
+    const { phase, status, fault } = loads.get(item.src);
     if (phase !== 'failed') return undefined;
-    const failure = failureOf(status, isConnected(collection.Server), broke);
+    const failure = failureOf(status, isConnected(collection.Server), fault);
     return failureText(failure, item.kind, whereOf(collection.Server, machine));
   });
 

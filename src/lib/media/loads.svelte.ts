@@ -2,7 +2,7 @@
 // rules), and what became of each. The page says which it wants and what its elements tell it.
 import { SvelteMap } from 'svelte/reactivity';
 import { allowance, nextLoads, nextLook, type Queue } from './layout.js';
-import { brokeOff, loadsAgain } from './problems.js';
+import { faultOf, loadsAgain, type Fault } from './problems.js';
 
 // How long the core may take to say what is wrong with a file.
 const answerWait = 15_000;
@@ -20,8 +20,8 @@ export interface Load {
   second: boolean;
   /** Failed: the status the core gave, undefined without an answer. */
   status?: number;
-  /** Failed: its transfer broke, and nothing says that this browser can't show it. */
-  broke?: boolean;
+  /** Failed: why, where that is known. */
+  fault?: Fault;
 }
 
 const idle: Load = { phase: 'idle', attempt: 0, second: false };
@@ -128,7 +128,7 @@ export class Loads {
     const { attempt, second } = this.get(src);
     if (!loadsAgain(status, code, second)) {
       this.#finish(src);
-      this.#set(src, { phase: 'failed', status, broke: brokeOff(code, this.#wereGood.has(src)) });
+      this.#set(src, { phase: 'failed', status, fault: faultOf(code, this.#wereGood.has(src)) });
     } else if (this.#visible) {
       const again = performance.now();
       this.#running.set(src, { started: again, moved: again });
@@ -144,7 +144,7 @@ export class Loads {
   /** It was read, but has nothing this browser can show. */
   undecodable(src: string) {
     this.#finish(src);
-    this.#set(src, { phase: 'failed', status: 200, broke: false });
+    this.#set(src, { phase: 'failed', status: 200, fault: 'undecodable' });
     this.#choose();
   }
 

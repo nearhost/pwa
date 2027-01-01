@@ -95,4 +95,21 @@
       padding: 6px 12px;
     }
   }
+
+  /* Too low for the words, what to ask for and the button: the button goes beside the other two. */
+  @container (max-height: 120px) {
+    .says:has(p + p + button) {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-content: safe center;
+      gap: 0 12px;
+      line-height: 1.35;
+      text-align: start;
+    }
+
+    .says:has(p + p + button) button {
+      grid-area: 1 / 2 / span 2;
+      align-self: center;
+    }
+  }
 </style>

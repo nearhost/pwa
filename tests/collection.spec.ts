@@ -498,7 +498,10 @@ test('each problem takes its tile’s place, and the others still load', async (
   for (const [name, title, hint] of says) {
     await expect(place(tile(page, name)).getByText(title)).toBeVisible();
     await expect(place(tile(page, name)).getByText(hint)).toBeVisible();
-    await expect(tile(page, name).getByRole('button')).toHaveCount(0);
+    // One that is there may have failed by its link, so it can be tried again.
+    await expect(tile(page, name).getByRole('button', { name: 'Try again' })).toHaveCount(
+      name === stack.Name ? 0 : 1,
+    );
     await expect(tile(page, name).getByRole('link')).toHaveCount(0);
   }
   await expect(tiles(page).locator('bdi').first()).toHaveText(linen.Caption);
@@ -559,6 +562,8 @@ test('a video that has only sound here can’t be played', async ({ page }) => {
   answers.set(demo.Name, (route) => route.fulfill({ contentType: 'audio/mpeg', body }));
   await page.goto('/files/m/C1');
   await expect(list(page).getByText('This device can’t play this video')).toBeVisible();
+  // It was read, so another go would end the same.
+  await expect(list(page).getByRole('button')).toHaveCount(0);
 });
 
 test('files on a server that isn’t connected say so, and load once it is back', async ({
@@ -645,6 +650,32 @@ test('at 320 px each problem reads in its place', async ({ page }) => {
     .locator('[data-place] *')
     .evaluateAll((all) => all.filter((e) => e.scrollHeight > e.clientHeight + 1 && e.clientHeight));
   expect(hidden).toHaveLength(0);
+});
+
+test('what to ask for instead and Try again are both in a problem’s place, at every width', async ({
+  page,
+}) => {
+  const { answers } = await open(page, collection([linen, sound, demo]));
+  for (const { Name } of [linen, sound, demo])
+    answers.set(Name, (route) => (isGet(route) ? route.abort() : route.fallback()));
+  for (const width of [1280, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/files/m/C1');
+    await expect(list(page).getByText('Ask the agent for')).toHaveCount(3);
+    await expect(list(page).getByRole('button', { name: 'Try again' })).toHaveCount(3);
+    await fits(page);
+    const cut = await list(page)
+      .locator('[data-problem] :is(p, button)')
+      .evaluateAll((all) =>
+        all
+          .filter((e) => {
+            const [own, at] = [e, e.closest('[data-place]')!].map((x) => x.getBoundingClientRect());
+            return own.top < at.top || own.bottom > at.bottom || own.right > at.right;
+          })
+          .map((e) => e.textContent),
+      );
+    expect(cut, `${width} px`).toEqual([]);
+  }
 });
 
 test('what an agent wrote shows what it hides, in what is read out too', async ({ page }) => {
@@ -1017,6 +1048,34 @@ for (const early of [false, true])
       const questions = askedFor(name, 'HEAD').filter((q) => q.v === v);
       expect(questions).toHaveLength(2);
     }
+  });
+
+const isGet = (route: Route) => route.request().method() === 'GET';
+
+for (const [kind, of] of Object.entries({ picture: linen, video: demo, sound }))
+  test(`a ${kind} that never got going has two more goes after Try again`, async ({ page }) => {
+    const { api, answers, askedFor } = await open(page, collection([of]));
+    let [broken, breaks] = [0, 2];
+    answers.set(of.Name, (route) =>
+      isGet(route) && broken < breaks ? (broken++, route.abort()) : route.fallback(),
+    );
+    // The stream opening loads afresh what failed before it.
+    await page.goto('/files/m/C1');
+    await attached(api);
+    const again = list(page).getByRole('button', { name: 'Try again' });
+    await expect(again).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(again).toBeVisible();
+    await expect(list(page).getByText('Ask the agent for')).toBeVisible();
+    // It breaks once more, and the go after that is made by itself.
+    breaks = broken + 1;
+    const heads = askedFor(of.Name, 'HEAD').length;
+    await again.click();
+    await expect(list(page).locator('[data-problem]')).toHaveCount(0);
+    if (kind === 'picture') await pictures(page, 1);
+    else await expect(list(page).getByText('0:03')).toBeVisible();
+    expect(broken).toBe(breaks);
+    expect(askedFor(of.Name, 'HEAD')).toHaveLength(heads + 1);
   });
 
 /** Its element loads well and then breaks, as over a poor link, whatever this browser asks for. */
