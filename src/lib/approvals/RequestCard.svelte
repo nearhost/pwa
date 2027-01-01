@@ -303,9 +303,12 @@
     padding: 0 16px;
     border-radius: var(--nh-radius-m);
     border: 1px solid var(--nh-line);
+    background: none;
     color: var(--nh-text);
+    font: inherit;
     font-weight: 600;
     text-decoration: none;
+    cursor: pointer;
   }
 
   .card :global(.back:focus-visible) {

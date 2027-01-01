@@ -571,23 +571,27 @@ for (const Origin of ['local', longServer]) {
   });
 }
 
-test('a press as the answers move does nothing, and one after does', async ({ page }) => {
+test('a press as the answers move does nothing and says so, and one after does', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const api = await openFifty(page, true, 'local');
   api.on(`POST ${answerPath}`, () => ({ body: { collection: '' } }));
   await expect(main(page).locator('.decide.stick')).toHaveCount(1);
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  // The moment they have moved, a tap where Decline was, and one on each answer.
+  await settled(page);
+  // The moment they have moved, a click as a finger's on each answer: the first counted would send.
   await page.evaluate(() => {
     const decide = document.querySelector('.decide')!;
     const buttons = [...decide.querySelectorAll<HTMLButtonElement>('[data-answers] button')];
-    const was = buttons[1].getBoundingClientRect();
     const w = window as { __pressed?: number };
     new MutationObserver((_, seen) => {
       seen.disconnect();
-      const under = document.elementFromPoint(was.left + was.width / 2, was.top + was.height / 2);
-      if (under instanceof HTMLElement && decide.contains(under)) under.click();
-      for (const b of buttons) b.click();
+      for (const b of buttons) {
+        const init = { bubbles: true, cancelable: true, detail: 1 };
+        b.dispatchEvent(new PointerEvent('pointerdown', init));
+        b.dispatchEvent(new MouseEvent('click', init));
+      }
       w.__pressed = buttons.filter((b) => !b.disabled).length;
     }).observe(decide, { attributes: true, attributeFilter: ['class'] });
   });
@@ -595,7 +599,7 @@ test('a press as the answers move does nothing, and one after does', async ({ pa
   await page.waitForFunction(() => (window as { __pressed?: number }).__pressed !== undefined);
   // They look and act as answers still: none is off.
   expect(await page.evaluate(() => (window as { __pressed?: number }).__pressed)).toBe(3);
-  await page.waitForTimeout(450);
+  await expect(page.getByRole('alert')).toContainText('The answers had just moved');
   expect(answers(api)).toEqual([]);
   await settled(page);
   await button(page, 'Decline').click();

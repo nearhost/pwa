@@ -1,3 +1,9 @@
+<script module lang="ts">
+  // The change each project's page showed when it lost the core: the offline view takes its place,
+  // and another is made once the core is back, whose person read this one.
+  const readBefore: Record<string, string | undefined> = {};
+</script>
+
 <script lang="ts">
   // A project's change request: what its .nearhostrc asks for that needs approval, why each item
   // does, and what is served now against what the change serves, with Approve and Decline sent
@@ -8,11 +14,14 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import { answered } from './answered.svelte.js';
+  import Dropped from './Dropped.svelte';
   import RequestCard from './RequestCard.svelte';
-  import { changeView } from './model.js';
-  import { movedText, steady } from './steady.js';
+  import { changeView, q } from './model.js';
+  import { Steady } from './steady.svelte.js';
 
   let { name }: { name: string } = $props();
+  const called = $derived(q(name).text);
 
   const machine = $derived(appState.session?.machine || 'this machine');
   const live = $derived(appState.connection === 'live');
@@ -22,33 +31,67 @@
     pending ? changeView(name, pending, appState.state?.sites?.[name]?.routes ?? []) : undefined,
   );
 
-  // The first change seen here, so one the file replaces while the page is open is told apart.
-  let firstSha: string | undefined = $state();
-  let seen = $state(false);
+  // The last change seen here, and how often the file was replaced while the page was open.
+  const before = untrack(() => readBefore[name]);
+  let lastSha: string | undefined = $state(before);
+  let replaced = $state(0);
   $effect.pre(() => {
     const sha = pending?.SHA256;
     if (!sha) return;
     untrack(() => {
-      firstSha ??= sha;
-      seen = true;
+      if (lastSha && sha !== lastSha) replaced++;
+      lastSha = sha;
     });
+  });
+  const seen = $derived(!!lastSha);
+  $effect(() => {
+    const project = name;
+    delete readBefore[project];
+    return () =>
+      untrack(() => {
+        if (appState.connection !== 'live' && !answering.done) readBefore[project] = lastSha;
+      });
   });
 
   const answering = new Answering(() => ({ connection: appState.connection, machine }));
+  $effect(() => {
+    answered.here = !!answering.done;
+    return () => (answered.here = false);
+  });
   const busy = $derived(!!answering.busy);
   const off = $derived(!live || busy);
   const describedBy = $derived(live ? undefined : 'connection-reason');
 
   let result: HTMLElement | undefined = $state();
-  // A press was dropped, as the answers had just moved.
-  let moved = $state(false);
-  const still = steady(() => (moved = true));
+  // The file can be replaced at any moment: only what was read is answered.
+  const steady = new Steady(
+    {
+      changed:
+        'The .nearhostrc file changed since you last looked, so nothing was sent. Check what it asks for now, then press again.',
+      came: 'This had only just come up, so nothing was sent. Read it, then press again.',
+    },
+    before,
+  );
+  $effect(() => steady.shows(pending?.SHA256));
 
-  // Sends the answer, then takes the focus to what came of it.
+  // The change that was answered. Another may have taken its place on the way: the core says yes to
+  // a Decline of the old one and keeps the new one waiting.
+  let answeredSha: string | undefined = $state();
+  const another = $derived(!!answering.done && !!pending && pending.SHA256 !== answeredSha);
+  let heading: HTMLElement | undefined = $state();
+  async function showAnother() {
+    answering.done = undefined;
+    await tick();
+    heading?.focus();
+  }
+
+  // Sends the answer, for the change on the screen and no later one, then takes the focus to what
+  // came of it.
   async function send(which: 'accept' | 'decline') {
-    const sha = pending?.SHA256;
+    const sha = steady.key;
     if (!sha) return;
-    moved = false;
+    steady.clear();
+    answeredSha = sha;
     await answering.send(which, () =>
       which === 'accept'
         ? apiClient().send('POST', '/v1/projects/{name}/change/accept', { sha }, { name })
@@ -60,7 +103,7 @@
 </script>
 
 <div class="change">
-  <h1>Change to <bdi>{name}</bdi></h1>
+  <h1 tabindex="-1" bind:this={heading}>Change to <bdi>{called}</bdi></h1>
   {#if answering.done}
     <RequestCard
       icon="check"
@@ -71,8 +114,18 @@
       <p class="done" role="status" tabindex="-1" bind:this={result}>
         {answering.done === 'accept'
           ? 'Approved what .nearhostrc asks for.'
-          : `Declined. ${name} keeps serving what was approved before.`}
+          : `Declined. ${called} keeps serving what was approved before.`}
       </p>
+      <div role="status" class:visually-hidden={!another}>
+        {#if another}
+          <p class="note">
+            The file changed since, and what it asks for now waits for your answer.
+          </p>
+        {/if}
+      </div>
+      {#if another}
+        <button type="button" class="back" onclick={showAnother}>See what it asks for now</button>
+      {/if}
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>
   {:else if !appState.state}
@@ -84,8 +137,8 @@
         {seen
           ? 'It ended while this page was open: it was approved or declined elsewhere, or the file changed back.'
           : status
-            ? `${name}'s .nearhostrc asks for nothing that needs approval now.`
-            : `There is no project called ${name} on ${machine}.`}
+            ? `${called}'s .nearhostrc asks for nothing that needs approval now.`
+            : `There is no project called ${called} on ${machine}.`}
       </p>
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>
@@ -97,11 +150,18 @@
       intro={[view.intro]}
     >
       <ConnectionNotice waits="answering" />
-      {#if firstSha && pending.SHA256 !== firstSha}
-        <p class="note" role="status" data-replaced>
-          The .nearhostrc changed again while this page was open. This is what it asks for now.
-        </p>
-      {/if}
+      <!-- There before what it says, and new each time, so that each is read out. -->
+      <div role="status" class:visually-hidden={!replaced}>
+        {#key replaced}
+          {#if replaced}
+            <p class="note" data-replaced>
+              The .nearhostrc changed again while this page was open ({replaced === 1
+                ? 'once'
+                : `${replaced} times`}). This is what it asks for now.
+            </p>
+          {/if}
+        {/key}
+      </div>
       {#if view.items.length > 0}
         <div class="block">
           <h3>Needs your approval</h3>
@@ -141,7 +201,7 @@
           {answering.failure.text}
         </p>
       {/if}
-      <div class="answers" data-answers {@attach still}>
+      <div class="answers" data-answers {@attach steady.attach}>
         <div class="row">
           <button
             type="button"
@@ -164,9 +224,10 @@
           </button>
         </div>
         {#if answering.busy}<p class="sending">Sending…</p>
-        {:else if moved}<p class="sending" role="alert">{movedText}</p>{/if}
+        {/if}
       </div>
     </RequestCard>
+    <Dropped {steady} />
   {/if}
 </div>
 

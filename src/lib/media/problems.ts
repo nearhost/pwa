@@ -5,12 +5,13 @@ export type Failure = 'gone' | 'unplayable' | 'disconnected' | 'unreadable';
 
 /**
  * What went wrong with a file the browser couldn't show, from the status the core gives for it now
- * (undefined without an answer) and whether the collection's server is connected.
+ * (undefined without an answer), whether the collection's server is connected, and whether it broke
+ * off, which says nothing against the browser.
  */
-export function failureOf(status: number | undefined, connected: boolean): Failure {
+export function failureOf(status: number | undefined, connected: boolean, broke: boolean): Failure {
   if (status === 404) return 'gone';
-  // It is there and can be read, so it's the browser that can't.
-  if (status === 200 || status === 206) return 'unplayable';
+  // It is there and can be read, so it's the browser that can't, unless only its transfer broke.
+  if (status === 200 || status === 206) return broke ? 'unreadable' : 'unplayable';
   if (status === 503 && !connected) return 'disconnected';
   // With its server connected, a 503 is also a file that is still being written.
   return 'unreadable';
@@ -28,6 +29,14 @@ export function loadsAgain(
   second: boolean,
 ): boolean {
   return (status === 200 || status === 206) && code !== 3 && !second;
+}
+
+/**
+ * Whether a file that failed, with a MediaError's code where there is one, only broke off: it was
+ * good before, or the network is to blame (2), and it isn't that it can't be decoded (3).
+ */
+export function brokeOff(code: number | undefined, wasGood: boolean): boolean {
+  return code !== 3 && (wasGood || code === 2);
 }
 
 /** What is said, once, of how many files can't be shown. */

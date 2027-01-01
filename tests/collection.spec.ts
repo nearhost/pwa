@@ -967,40 +967,91 @@ test('a video has its turn until the browser has gone to its still', async ({ pa
   await expect.poll(() => names(asked).length).toBe(5);
 });
 
-test('a file that breaks each time at a later place isn’t loaded again and again', async ({
-  page,
-  browserName,
-}) => {
-  const Files = [demo, file(sound, 'ding.mp3', 'Ding')];
-  const { api, answers, asked } = await open(page, collection(Files));
-  await page.goto('/files/m/C1');
-  await attached(api);
-  const seek = tile(page, 'Ding').getByRole('slider');
-  await expect(seek).toBeEnabled();
-  const broken: string[] = [];
-  for (const { Name } of Files)
-    answers.set(Name, async (route) => {
-      if (!/^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')) return route.fallback();
-      broken.push(Name);
-      await route.abort();
-    });
-  const v = await showAgain(api, collection(Files));
-  await expect(tile(page, demo.Name).locator('video, [data-problem]')).toHaveCount(1);
-  await expect(seek).toBeEnabled();
-  await seek.press('End');
-  await page.waitForTimeout(2000);
-  // A browser that has the whole of a small file at once asks for no later place.
-  const questions = asked.filter((r) => r.v === v && r.method === 'HEAD').map((r) => r.path);
-  for (const path of questions)
-    expect(questions.filter((p) => p === path).length).toBeLessThanOrEqual(2);
-  // WebKit does so on Linux, which CI runs, though not on a Mac. The tile ends with its message.
-  if (browserName !== 'webkit') return;
-  if (process.platform === 'linux') expect(broken).toContain(demo.Name);
-  if (broken.includes(demo.Name))
-    await expect(
-      tile(page, demo.Name).getByText('This device can’t play this video'),
-    ).toBeVisible();
-});
+/**
+ * The browser says that a video is at its place before it has asked for what is there, as WebKit
+ * does on a slow machine: what breaks then had seemed to be loaded.
+ */
+async function settlesEarly(page: Page) {
+  await page.addInitScript(() =>
+    Object.defineProperty(HTMLMediaElement.prototype, 'seeking', { get: () => false }),
+  );
+}
+
+for (const early of [false, true])
+  test(`a file that breaks each time at a later place${early ? ', after it seemed to be there,' : ''} isn’t loaded again and again`, async ({
+    page,
+    browserName,
+  }) => {
+    if (early) await settlesEarly(page);
+    const Files = [demo, file(sound, 'ding.mp3', 'Ding')];
+    const { api, answers, asked, askedFor } = await open(page, collection(Files));
+    await page.goto('/files/m/C1');
+    await attached(api);
+    const seek = tile(page, 'Ding').getByRole('slider');
+    await expect(seek).toBeEnabled();
+    const broken: string[] = [];
+    for (const { Name } of Files)
+      answers.set(Name, async (route) => {
+        if (!/^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')) return route.fallback();
+        broken.push(Name);
+        if (early) await new Promise((done) => setTimeout(done, 300));
+        await route.abort();
+      });
+    const v = await showAgain(api, collection(Files));
+    await expect(tile(page, demo.Name).locator('video, [data-problem]')).toHaveCount(1);
+    await expect(seek).toBeEnabled();
+    await seek.press('End');
+    // WebKit asks for a later place on Linux, which CI runs, though not on a Mac: a browser that has
+    // the whole of a small file at once doesn't. Each then ends with its message.
+    if (browserName === 'webkit' && process.platform === 'linux')
+      await expect.poll(() => new Set(broken).size).toBe(Files.length);
+    for (const name of new Set(broken))
+      await expect(tile(page, name === demo.Name ? name : 'Ding')).toContainText(
+        'Nearhost couldn’t read this file',
+      );
+    // That is the end of it.
+    const before = asked.length;
+    await page.waitForTimeout(3000);
+    expect(asked.slice(before)).toEqual([]);
+    for (const name of new Set(broken)) {
+      const questions = askedFor(name, 'HEAD').filter((q) => q.v === v);
+      expect(questions).toHaveLength(2);
+    }
+  });
+
+/** Its element loads well and then breaks, as over a poor link, whatever this browser asks for. */
+async function breakOff(media: Locator, attempt: number) {
+  if (attempt > 0) await expect(media).toHaveAttribute('src', new RegExp(`attempt=${attempt}`));
+  await expect
+    .poll(() => media.evaluate((m: HTMLMediaElement) => m.readyState > 1 && !m.seeking))
+    .toBe(true);
+  await media.evaluate((m) => {
+    m.dispatchEvent(new Event('seeked'));
+    m.dispatchEvent(new Event('error'));
+  });
+}
+
+for (const [kind, { Name, Caption }] of Object.entries({
+  video: demo,
+  audio: file(sound, 'ding.mp3', 'Ding'),
+}))
+  test(`${kind} that loaded and broke off twice can be tried again`, async ({ page }) => {
+    const { api } = await open(page, collection([demo, file(sound, 'ding.mp3', 'Ding')]));
+    await page.goto('/files/m/C1');
+    await attached(api);
+    const it = tile(page, kind === 'audio' ? Caption! : Name);
+    const media = it.locator(kind);
+    await breakOff(media, 0);
+    await breakOff(media, 1);
+    await expect(it).toContainText('Nearhost couldn’t read this file');
+    await expect(it).not.toContainText('Ask the agent');
+    await it.getByRole('button', { name: 'Try again' }).click();
+    await expect(media).toHaveAttribute('src', /attempt=2/);
+    await expect
+      .poll(() => media.evaluate((m: HTMLMediaElement) => m.readyState))
+      .toBeGreaterThan(1);
+    await expect(it.locator('[data-problem]')).toHaveCount(0);
+  });
 
 test('a question about a file ends with the page, and with the file’s address', async ({
   page,

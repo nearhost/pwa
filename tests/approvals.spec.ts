@@ -118,9 +118,11 @@ async function answer(page: Page, api: FakeApi, kind: Kind) {
   for (const b of await buttons.all()) await expect(b).toBeDisabled();
   await expect(main.getByText('Sending…')).toBeVisible();
   await release();
-  await expect(main.getByRole('status')).toContainText(kind.done);
+  // Another may be there, for what hasn't happened.
+  const said = main.getByRole('status').filter({ hasText: /\S/ });
+  await expect(said).toContainText(kind.done);
   // The focus moves to what came of it.
-  await expect(main.getByRole('status')).toBeFocused();
+  await expect(said).toBeFocused();
   await expect(main.getByText('Sending…')).toHaveCount(0);
   // The core's proposal accept only tells the agent it was saved: the app never sends it.
   expect(api.requests.filter((r) => /\/proposals\/[^/]+\/accept$/.test(r.path))).toEqual([]);
@@ -158,7 +160,9 @@ for (const size of sizes) {
             api.state.approvals = [];
             await api.send(envelope(5, { kind: 'ended', id: kind.path.split('/').at(-1) }));
           }
-          await expect(page.locator('main').getByRole('status')).toContainText(kind.done);
+          await expect(
+            page.locator('main').getByRole('status').filter({ hasText: /\S/ }),
+          ).toContainText(kind.done);
           await page.locator('main').getByRole('link', { name: 'Back to the overview' }).click();
           await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
         });
@@ -733,11 +737,447 @@ test.describe('a press and what moves', () => {
       await stopClock(page);
       await notice(page, 0);
       await page.mouse.click(x, y);
-      await expect(page.getByRole('alert')).toHaveText(movedText);
       await page.clock.resume();
+      await expect(page.getByRole('alert')).toHaveText(movedText);
     }
     expect(
       api.requests.filter((r) => r.method === 'POST' && /proposals|change/.test(r.path)),
     ).toEqual([]);
+  });
+});
+
+// A project's .nearhostrc can be replaced at a moment an agent chooses, by one that asks for as
+// much: nothing moves then. Only what was read may be approved, so the first press after it only
+// says that the file changed, however late it comes.
+test.describe('a change the file replaces', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const changedText =
+    'The .nearhostrc file changed since you last looked, so nothing was sent. Check what it asks for now, then press again.';
+  const asks = (SHA256: string, Port: number) => ({
+    ...requests.change,
+    SHA256,
+    Project: {
+      ...requests.change.Project,
+      Routes: [{ Port, Role: 'loopback' as const, Label: 'db', Hosts: null }],
+    },
+    Items: [{ Port, Host: '', Why: 'binds localhost on this machine', Option: 'loopback' }],
+  });
+  const how = (page: Page, button: ReturnType<Page['locator']>) => ({
+    mouse: async () => page.mouse.click(...(await middleOf(button))),
+    touch: async () => page.touchscreen.tap(...(await middleOf(button))),
+    Enter: () => page.keyboard.press('Enter'),
+    Space: () => page.keyboard.press('Space'),
+  });
+
+  /** The page of change a, with time standing still. */
+  async function open(page: Page) {
+    await page.clock.install();
+    const api = await fakeApi(page, {
+      state: {
+        ...canvas,
+        projects: {
+          ...canvas.projects,
+          storefront: project('running', { Pending: asks('a', 1111) }),
+        },
+      },
+    });
+    for (const which of ['accept', 'decline'])
+      api.on(`POST /api/v1/projects/storefront/change/${which}`, () => ({ status: 204 }));
+    await page.goto('/change/storefront');
+    const main = page.locator('main');
+    await expect(main).toContainText('localhost:1111');
+    await expect.poll(() => api.streams()).toBeGreaterThan(0);
+    await expect(page.locator('[data-connection-notice]')).toHaveCount(0);
+    // Clear of the tabs.
+    const bring = () =>
+      main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
+    await bring();
+    await settled(page);
+    await stopClock(page);
+    let seq = 1;
+    const replace = async (sha: string, port: number) => {
+      api.state.projects!.storefront.Pending = asks(sha, port);
+      await api.send(envelope(++seq, { kind: 'config' }));
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(20);
+          return main.textContent();
+        })
+        .toContain(`localhost:${port}`);
+      await bring();
+    };
+    const sent = () =>
+      api.requests
+        .filter((r) => /\/change\//.test(r.path))
+        .map((r) => [r.path.split('/').at(-1), r.body]);
+    /** That the last press was refused, and said so. */
+    const refused = async () => {
+      await page.clock.runFor(200);
+      await expect(page.getByRole('alert')).toHaveText(changedText);
+      expect(sent()).toEqual([]);
+    };
+    return { api, main, replace, sent, refused };
+  }
+
+  for (const [name, which] of [
+    ['Approve the change', 'accept'],
+    ['Decline', 'decline'],
+  ] as const) {
+    for (const [width, height, wait, by] of [
+      [390, 844, 0, 'mouse'],
+      [390, 844, 0, 'touch'],
+      [390, 844, 0, 'Enter'],
+      [390, 844, 0, 'Space'],
+      [390, 844, 5000, 'mouse'],
+      [390, 844, 5000, 'touch'],
+      [390, 844, 5000, 'Enter'],
+      [844, 390, 5000, 'mouse'],
+      [844, 390, 5000, 'touch'],
+      [844, 390, 5000, 'Enter'],
+    ] as const) {
+      test(`${name}, ${wait} ms after, by ${by} at ${width}×${height}, is refused once`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        const { main, replace, sent, refused } = await open(page);
+        // The second moves nothing.
+        await replace('b', 2222);
+        await page.clock.runFor(1000);
+        const button = main.getByRole('button', { name });
+        await button.focus();
+        await replace('c', 3333);
+        await page.clock.runFor(wait);
+        await how(page, button)[by]();
+        await refused();
+        await page.clock.runFor(500);
+        await how(page, button)[by]();
+        await expect.poll(sent).toEqual([[which, { sha: 'c' }]]);
+      });
+    }
+
+    for (const by of ['mouse', 'Space'] as const) {
+      test(`${name} held by ${by} as it is replaced sends nothing`, async ({ page }) => {
+        const { main, replace, sent, refused } = await open(page);
+        const button = main.getByRole('button', { name });
+        await button.focus();
+        await page.mouse.move(...(await middleOf(button)));
+        if (by === 'mouse') await page.mouse.down();
+        else await page.keyboard.down(by);
+        await replace('c', 3333);
+        await page.clock.runFor(1000);
+        if (by === 'mouse') await page.mouse.move(...(await middleOf(button)));
+        if (by === 'mouse') await page.mouse.up();
+        else await page.keyboard.up(by);
+        await refused();
+        await page.clock.runFor(500);
+        await button.press('Enter');
+        await expect.poll(sent).toEqual([[which, { sha: 'c' }]]);
+      });
+    }
+
+    test(`${name} takes the first press where nothing was replaced`, async ({ page }) => {
+      const { main, sent } = await open(page);
+      await page.clock.runFor(1000);
+      await how(page, main.getByRole('button', { name })).mouse();
+      await expect.poll(sent).toEqual([[which, { sha: 'a' }]]);
+    });
+
+    test(`a double tap on ${name} sends nothing, and tells of itself`, async ({ page }) => {
+      const { main, replace, sent, refused } = await open(page);
+      const press = how(page, main.getByRole('button', { name }));
+      await replace('b', 2222);
+      await page.clock.runFor(5000);
+      await press.touch();
+      await page.clock.runFor(150);
+      await press.touch();
+      await refused();
+      await page.clock.runFor(100);
+      await press.touch();
+      await refused();
+      await page.clock.runFor(500);
+      await press.touch();
+      await expect.poll(sent).toEqual([[which, { sha: 'b' }]]);
+    });
+  }
+
+  test('another replacement starts it again, and each is told anew', async ({ page }) => {
+    const { main, replace, sent, refused } = await open(page);
+    const press = how(page, main.getByRole('button', { name: 'Approve the change' }));
+    const note = main.locator('[data-replaced]');
+    await replace('b', 2222);
+    const first = (await note.textContent())!;
+    // The live region was there before what it says.
+    const region = await note.evaluateHandle((n) => n.closest('[role=status]'));
+    await page.clock.runFor(5000);
+    await press.mouse();
+    await refused();
+    await page.clock.runFor(1000);
+    await replace('c', 3333);
+    await expect(note).not.toHaveText(first);
+    expect(await note.evaluate((n, r) => n.closest('[role=status]') === r, region)).toBe(true);
+    // What was said was of the one before.
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.clock.runFor(5000);
+    await press.mouse();
+    await refused();
+    await page.clock.runFor(500);
+    await press.mouse();
+    await expect.poll(sent).toEqual([['accept', { sha: 'c' }]]);
+  });
+
+  test('a key that never came up refuses nothing later, and never in silence', async ({ page }) => {
+    const { main, replace, sent, refused } = await open(page);
+    const button = main.getByRole('button', { name: 'Approve the change' });
+    await replace('b', 2222);
+    // As the keyboard's click, without the key going up.
+    await button.evaluate((b) => {
+      b.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      (b as HTMLElement).click();
+    });
+    await refused();
+    await page.clock.runFor(11_000);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await button.evaluate((b) => (b as HTMLElement).click());
+    await refused();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await page.clock.runFor(1000);
+    await button.evaluate((b) => (b as HTMLElement).click());
+    await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
+  });
+
+  test('the time the app was out of sight doesn’t count', async ({ page }) => {
+    const { main, replace, sent, refused } = await open(page);
+    const press = how(page, main.getByRole('button', { name: 'Approve the change' }));
+    const turn = (to: 'hidden' | 'visible') =>
+      page.evaluate((to) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => to });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, to);
+    await replace('b', 2222);
+    await page.clock.runFor(5000);
+    await press.mouse();
+    await refused();
+    await turn('hidden');
+    await page.clock.runFor(60_000);
+    await turn('visible');
+    await press.mouse();
+    await refused();
+    await page.clock.runFor(500);
+    await press.mouse();
+    await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
+  });
+
+  test('one that came while the app was offline is refused once too', async ({ page }) => {
+    const { api, main, sent, refused } = await open(page);
+    let down = true;
+    await page.route('**/api/**', (route) => (down ? route.abort() : route.fallback()));
+    await api.drop();
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(3000);
+        return main.getByRole('button', { name: 'Approve the change' }).count();
+      })
+      .toBe(0);
+    api.state.projects!.storefront.Pending = asks('b', 2222);
+    down = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    const button = main.getByRole('button', { name: 'Approve the change' });
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(100);
+        return (await button.count()) > 0 && (await button.isEnabled());
+      })
+      .toBe(true);
+    await main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
+    await page.clock.runFor(5000);
+    await how(page, button).mouse();
+    await refused();
+    await page.clock.runFor(500);
+    await how(page, button).mouse();
+    await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
+  });
+
+  for (const [name, which, said] of [
+    ['Decline', 'decline', 'Declined.'],
+    ['Approve the change', 'accept', 'Approved'],
+  ] as const) {
+    test(`${name} as the file is replaced says that the new one waits`, async ({ page }) => {
+      const { api, main, sent } = await open(page);
+      const route = `POST /api/v1/projects/storefront/change/${which}`;
+      api.on(route, async () => {
+        api.state.projects!.storefront.Pending = asks('b', 2222);
+        await api.send(envelope(2, { kind: 'config' }));
+        return { status: 204 };
+      });
+      await how(page, main.getByRole('button', { name })).mouse();
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(20);
+          return main.textContent();
+        })
+        .toContain(said);
+      await expect(main).toContainText('The file changed since, and what it asks for now waits');
+      api.on(route, () => ({ status: 204 }));
+      await main.getByRole('button', { name: 'See what it asks for now' }).click();
+      await expect(main).toContainText('localhost:2222');
+      await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+      await main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
+      await page.clock.runFor(1000);
+      const button = main.getByRole('button', { name });
+      await how(page, button).mouse();
+      await page.clock.runFor(200);
+      await expect(page.getByRole('alert')).toHaveText(changedText);
+      await page.clock.runFor(500);
+      await how(page, button).mouse();
+      await expect.poll(sent).toEqual([
+        [which, { sha: 'a' }],
+        [which, { sha: 'b' }],
+      ]);
+    });
+  }
+
+  test('one that only just came up takes no press either', async ({ page }) => {
+    await page.clock.install();
+    const api = await fakeApi(page, {
+      state: {
+        ...canvas,
+        projects: {
+          ...canvas.projects,
+          storefront: project('running', { Pending: asks('a', 1111) }),
+        },
+      },
+    });
+    api.on('POST /api/v1/projects/storefront/change/accept', () => ({ status: 204 }));
+    await page.goto('/');
+    await expect.poll(() => api.streams()).toBeGreaterThan(0);
+    await stopClock(page);
+    await page.evaluate(() =>
+      document.querySelector<HTMLElement>('a[href="/change/storefront"]')!.click(),
+    );
+    const button = page.getByRole('button', { name: 'Approve the change' });
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(20);
+        return button.count();
+      })
+      .toBe(1);
+    await page.mouse.click(...(await middleOf(button)));
+    await page.clock.runFor(200);
+    await expect(page.getByRole('alert')).toContainText('had only just come up');
+    expect(api.requests.filter((r) => /\/change\//.test(r.path))).toEqual([]);
+  });
+});
+
+test.describe('a press that is dropped', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  const [ask, port] = asked;
+
+  test('one that turned into a scroll says nothing of a later click', async ({ page }) => {
+    for (const end of ['pointercancel', 'pointerup']) {
+      const { show, sent } = await openAsked(page, ask);
+      await show.evaluate((b, end) => {
+        const init = { bubbles: true, pointerId: 7, pointerType: 'touch' };
+        b.dispatchEvent(new PointerEvent('pointerdown', init));
+        // It ends off the answers.
+        (end === 'pointerup' ? document.body : b).dispatchEvent(new PointerEvent(end, init));
+      }, end);
+      await notice(page, 10);
+      await page.waitForTimeout(600);
+      // As some assistive technology presses: with no pointer of its own.
+      await show.evaluate((b) =>
+        b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })),
+      );
+      await expect.poll(sent).toEqual([{ answer: 'yes' }]);
+    }
+  });
+
+  test('says so each time', async ({ page }) => {
+    const { show, sent } = await openAsked(page, ask);
+    await page.evaluate(() => {
+      const w = window as { __said?: number };
+      w.__said = 0;
+      new MutationObserver((records) => {
+        for (const r of records)
+          for (const n of r.addedNodes)
+            if (
+              n instanceof Element &&
+              (n.matches('[role=alert]') || n.querySelector('[role=alert]'))
+            )
+              w.__said!++;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    for (const [i, height] of [10, 0].entries()) {
+      await notice(page, height);
+      await page.mouse.click(...(await middleOf(show)));
+      await expect(page.getByRole('alert')).toHaveText(movedText);
+      await expect
+        .poll(() => page.evaluate(() => (window as { __said?: number }).__said))
+        .toBe(i + 1);
+      await page.waitForTimeout(600);
+    }
+    expect(sent()).toEqual([]);
+  });
+
+  for (const [width, height] of [
+    [390, 620],
+    [844, 390],
+    [1194, 500],
+  ] as const) {
+    test(`says so in view at ${width}×${height}, and moves no answer`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const { show, sent } = await openAsked(page, ask);
+      // As in Safari, which doesn't scroll to keep what is on the screen in place.
+      await page.addStyleTag({ content: 'html { overflow-anchor: none }' });
+      await show.evaluate(
+        (b, wide) => b.scrollIntoView({ block: wide ? 'end' : 'center' }),
+        width > 1023,
+      );
+      await page.waitForTimeout(600);
+      const boxes = () =>
+        answerButtons(page).evaluateAll((all) =>
+          all.map((b) => [b.getBoundingClientRect().left, b.getBoundingClientRect().top]),
+        );
+      const [, was] = await middleOf(show);
+      await notice(page, 20);
+      const before = await boxes();
+      const [x, y] = await middleOf(show);
+      expect(y).toBeGreaterThan(was + 10);
+      await page.mouse.click(x, y);
+      const alert = page.getByRole('alert');
+      await expect(alert).toHaveText(movedText);
+      const inView = await alert.evaluate((a) => {
+        const box = a.getBoundingClientRect();
+        const header = document.querySelector('[data-shell] > header')!.getBoundingClientRect();
+        const tabs = document.querySelector('nav[aria-label="Sections"]')?.getBoundingClientRect();
+        return box.top >= header.bottom && box.bottom <= (tabs?.height ? tabs.top : innerHeight);
+      });
+      expect(inView).toBe(true);
+      expect(await boxes()).toEqual(before);
+      expect(sent()).toEqual([]);
+    });
+  }
+
+  test('a port that was approved can be opened from the bar there', async ({ page }) => {
+    const { api, show } = await openAsked(page, port);
+    await show.click();
+    await expect(page.getByRole('status').filter({ hasText: 'is open on' })).toBeVisible();
+    api.state.approvals = [];
+    api.state.passthroughs = [
+      {
+        ID: 'P1',
+        Server: 'build-box',
+        Requester: 'claude-code',
+        Session: '',
+        Label: 'vite',
+        Remote: 5173,
+        Local: 5173,
+        Opened: new Date().toISOString(),
+        NetworkURL: 'https://vite.lab.example.dev',
+      },
+    ];
+    await api.send(envelope(2, { kind: 'ended', id: 'a1' }));
+    await expect(
+      page.locator('[data-opened-banner]').getByRole('link', { name: /in browser$/ }),
+    ).toBeVisible();
   });
 });

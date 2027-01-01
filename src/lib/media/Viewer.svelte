@@ -103,15 +103,12 @@
     untrack(() => loads.want([...new Set(srcs)]));
   });
 
-  const problem = $derived(
-    phase === 'failed'
-      ? failureText(
-          failureOf(loads.get(item.src).status, isConnected(collection.Server)),
-          item.kind,
-          whereOf(collection.Server, machine),
-        )
-      : undefined,
-  );
+  const problem = $derived.by(() => {
+    const { phase, status, broke = false } = loads.get(item.src);
+    if (phase !== 'failed') return undefined;
+    const failure = failureOf(status, isConnected(collection.Server), broke);
+    return failureText(failure, item.kind, whereOf(collection.Server, machine));
+  });
 
   let stage = $state<HTMLElement>();
   let place = $state<HTMLElement>();
