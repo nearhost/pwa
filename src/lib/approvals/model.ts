@@ -1,8 +1,9 @@
 // What waits for the user's answer, as the screens show it: agents' requests (a proposal to add a
-// project or a server, a passthrough, a document) and projects' .nearhostrc changes. Sentences are
+// project or a server, a passthrough, a document, a set of media) and projects' .nearhostrc changes. Sentences are
 // made of segments, so a screen can show what an agent wrote as text in its own bidi isolate and
 // tell it from the app's words: a string is the app's, an object is the agent's (or the config's).
 import type { State } from '#lib/api/types.js';
+import { agentText, filesCount } from '#lib/files/model.js';
 import { displayPath } from '#lib/paths.js';
 import type { SiteRoute } from '#lib/overview/model.js';
 
@@ -11,6 +12,7 @@ export type Approval = Schemas['Approval'];
 export type Proposal = Schemas['Proposal'];
 export type PassRequest = Schemas['PassRequest'];
 export type DocRequest = Schemas['DocRequest'];
+export type MediaRequest = Schemas['MediaRequest'];
 export type Change = Schemas['Change'];
 export type ChangeItem = Schemas['Item'];
 export type ConfigRoute = Schemas['Route'];
@@ -248,6 +250,73 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
   };
 }
 
+/** The folder path is in, in the slash form the core stores paths in. */
+function parentOf(path: string): string {
+  return path.slice(0, path.lastIndexOf('/')) || '/';
+}
+
+/** The folder every file is in, safe to show; undefined when they are in several. */
+function oneFolder(files: MediaRequest['Files']): string | undefined {
+  const [first, ...others] = new Set(files.map((f) => parentOf(f.Path)));
+  return first === undefined || others.length > 0 ? undefined : agentText(displayPath(first));
+}
+
+/** What the agent calls the files: its title, or their only file's name; undefined for several. */
+function mediaName(r: MediaRequest): Quoted | undefined {
+  const title = agentText(r.Title);
+  if (title) return q(title);
+  return r.Files.length === 1 ? mono(agentText(r.Files[0].Name)) : undefined;
+}
+
+/**
+ * An agent's request to show media, serving the files it lists alone. files are what to list, safe
+ * to show: the names of files that share folder, or whole paths when they are in several.
+ */
+export function mediaView(
+  r: MediaRequest,
+  ctx: Context,
+): RequestView & { files: string[]; folder?: string } {
+  const who = q(agentText(requesterName(r.Requester)));
+  const where = q(originName(r.Origin, ctx));
+  const n = r.Files.length;
+  const folder = oneFolder(r.Files);
+  const name = mediaName(r);
+  const notes: Segment[][] = [
+    [
+      `Nearhost will serve ${n === 1 ? 'this file' : `these ${n} files`} and nothing else in ${folder === undefined ? 'their folders' : 'the folder'}.`,
+    ],
+  ];
+  if (r.CanAlways) {
+    notes.push([
+      'Always allow lets ',
+      who,
+      ' on ',
+      where,
+      ' show any image, video or audio file it can read there, without asking.',
+    ]);
+  }
+  return {
+    title: n === 1 ? 'Show a file?' : `Show ${n} files?`,
+    intro: name
+      ? [who, ' on ', where, ' wants to show ', name, '.']
+      : [who, ' on ', where, ` wants to show ${filesCount(n)}.`],
+    fields: [],
+    notes,
+    canAlways: r.CanAlways,
+    waits: waitsText(r.Expires, ctx.now),
+    files: r.Files.map((f) => agentText(folder === undefined ? displayPath(f.Path) : f.Name)),
+    folder,
+  };
+}
+
+/** That the files of r are shown, once they are: "Logos is shown in Files." */
+export function mediaShown(r: MediaRequest): Segment[] {
+  const name = mediaName(r);
+  return name
+    ? [name, ' is shown in Files.']
+    : [`${filesCount(r.Files.length)} are shown in Files.`];
+}
+
 export interface DiffLine {
   sign: '+' | '-' | ' ';
   text: string;
@@ -331,7 +400,7 @@ export function changeView(name: string, change: Change, current: SiteRoute[]): 
 export interface WaitingView {
   key: string;
   href: string;
-  kind: 'proposal' | 'pass' | 'doc' | 'change';
+  kind: 'proposal' | 'pass' | 'doc' | 'media' | 'change';
   headline: Segment[];
   detail: Segment[];
 }
@@ -394,6 +463,29 @@ export function waitingView(a: Approval, ctx: Context): WaitingView {
         mono(baseName(r.Doc) || r.Doc),
       ],
       detail: ['From ', mono(displayPath(r.Root)), `. ${waitsText(r.Expires, ctx.now)}`],
+    };
+  }
+  if (a.media) {
+    const r = a.media;
+    const count = filesCount(r.Files.length);
+    const name = mediaName(r);
+    const folder = oneFolder(r.Files);
+    return {
+      key: a.id,
+      href,
+      kind: 'media',
+      headline: [
+        q(requesterName(r.Requester)),
+        ' on ',
+        q(originName(r.Origin, ctx)),
+        ...(name ? [' wants to show ', name] : [` wants to show ${count}`]),
+      ],
+      detail: [
+        // The headline says how many when nothing names them.
+        name ? `${count} from ` : 'From ',
+        folder === undefined ? 'several folders' : mono(folder),
+        `. ${waitsText(r.Expires, ctx.now)}`,
+      ],
     };
   }
   return {

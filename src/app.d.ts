@@ -13,6 +13,8 @@ declare global {
       warnings?: import('#lib/api/types.js').Message[];
       /** The project was just saved: until the state has it, it is starting, not missing. */
       saved?: boolean;
+      /** The files were just allowed: until the state has them, they are opening, not gone. */
+      opening?: boolean;
     }
     // interface Platform {}
   }

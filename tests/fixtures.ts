@@ -126,6 +126,21 @@ export const requests = {
       ...extra,
     },
   }),
+  /** Claude Code on this machine asking to show its six files (heroes, once they are served). */
+  media: (id: string, extra: Partial<NonNullable<Approval['media']>> = {}): Approval => ({
+    id,
+    media: {
+      ID: id,
+      Origin: heroes.Server,
+      Requester: heroes.Requester,
+      Session: '',
+      Title: heroes.Title,
+      Files: heroes.Files,
+      CanAlways: true,
+      Expires: expires,
+      ...extra,
+    },
+  }),
   /** storefront's .nearhostrc asking to serve shop.com and to bind localhost:3306. */
   change: {
     SHA256: 'abc123',

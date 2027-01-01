@@ -12,7 +12,7 @@ export type Failure =
   /** The request had ended: answered elsewhere, expired or given up on. */
   | { kind: 'ended'; text: string }
   /** It was answered, but Always allow could not be saved. */
-  | { kind: 'not-saved'; text: string }
+  | { kind: 'not-saved'; text: string; /** The media served all the same. */ collection?: string }
   | { kind: 'failed'; text: string };
 
 export const alreadyAnswered =
@@ -32,6 +32,7 @@ export function failureOf(error: unknown, connection: Connection, machine: strin
       return {
         kind: 'not-saved',
         text: `Answered, but Always allow wasn't saved: ${p.title}. You'll be asked again next time.`,
+        ...(p.collection ? { collection: p.collection } : {}),
       };
     }
     // The core marks an answer to an ended request with `ended` and control.request-ended (409),
