@@ -74,12 +74,24 @@
   );
   $effect(() => steady.shows(pending?.SHA256));
 
+  // The change that was answered. Another may have taken its place on the way: the core says yes to
+  // a Decline of the old one and keeps the new one waiting.
+  let answeredSha: string | undefined = $state();
+  const another = $derived(!!answering.done && !!pending && pending.SHA256 !== answeredSha);
+  let heading: HTMLElement | undefined = $state();
+  async function showAnother() {
+    answering.done = undefined;
+    await tick();
+    heading?.focus();
+  }
+
   // Sends the answer, for the change on the screen and no later one, then takes the focus to what
   // came of it.
   async function send(which: 'accept' | 'decline') {
     const sha = steady.key;
     if (!sha) return;
     steady.clear();
+    answeredSha = sha;
     await answering.send(which, () =>
       which === 'accept'
         ? apiClient().send('POST', '/v1/projects/{name}/change/accept', { sha }, { name })
@@ -91,7 +103,7 @@
 </script>
 
 <div class="change">
-  <h1>Change to <bdi>{called}</bdi></h1>
+  <h1 tabindex="-1" bind:this={heading}>Change to <bdi>{called}</bdi></h1>
   {#if answering.done}
     <RequestCard
       icon="check"
@@ -104,6 +116,16 @@
           ? 'Approved what .nearhostrc asks for.'
           : `Declined. ${called} keeps serving what was approved before.`}
       </p>
+      <div role="status" class:visually-hidden={!another}>
+        {#if another}
+          <p class="note">
+            The file changed since, and what it asks for now waits for your answer.
+          </p>
+        {/if}
+      </div>
+      {#if another}
+        <button type="button" class="back" onclick={showAnother}>See what it asks for now</button>
+      {/if}
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>
   {:else if !appState.state}

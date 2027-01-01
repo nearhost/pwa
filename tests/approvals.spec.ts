@@ -118,9 +118,11 @@ async function answer(page: Page, api: FakeApi, kind: Kind) {
   for (const b of await buttons.all()) await expect(b).toBeDisabled();
   await expect(main.getByText('Sending…')).toBeVisible();
   await release();
-  await expect(main.getByRole('status')).toContainText(kind.done);
+  // Another may be there, for what hasn't happened.
+  const said = main.getByRole('status').filter({ hasText: /\S/ });
+  await expect(said).toContainText(kind.done);
   // The focus moves to what came of it.
-  await expect(main.getByRole('status')).toBeFocused();
+  await expect(said).toBeFocused();
   await expect(main.getByText('Sending…')).toHaveCount(0);
   // The core's proposal accept only tells the agent it was saved: the app never sends it.
   expect(api.requests.filter((r) => /\/proposals\/[^/]+\/accept$/.test(r.path))).toEqual([]);
@@ -158,7 +160,9 @@ for (const size of sizes) {
             api.state.approvals = [];
             await api.send(envelope(5, { kind: 'ended', id: kind.path.split('/').at(-1) }));
           }
-          await expect(page.locator('main').getByRole('status')).toContainText(kind.done);
+          await expect(
+            page.locator('main').getByRole('status').filter({ hasText: /\S/ }),
+          ).toContainText(kind.done);
           await page.locator('main').getByRole('link', { name: 'Back to the overview' }).click();
           await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
         });
@@ -992,6 +996,45 @@ test.describe('a change the file replaces', () => {
     await how(page, button).mouse();
     await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
   });
+
+  for (const [name, which, said] of [
+    ['Decline', 'decline', 'Declined.'],
+    ['Approve the change', 'accept', 'Approved'],
+  ] as const) {
+    test(`${name} as the file is replaced says that the new one waits`, async ({ page }) => {
+      const { api, main, sent } = await open(page);
+      const route = `POST /api/v1/projects/storefront/change/${which}`;
+      api.on(route, async () => {
+        api.state.projects!.storefront.Pending = asks('b', 2222);
+        await api.send(envelope(2, { kind: 'config' }));
+        return { status: 204 };
+      });
+      await how(page, main.getByRole('button', { name })).mouse();
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(20);
+          return main.textContent();
+        })
+        .toContain(said);
+      await expect(main).toContainText('The file changed since, and what it asks for now waits');
+      api.on(route, () => ({ status: 204 }));
+      await main.getByRole('button', { name: 'See what it asks for now' }).click();
+      await expect(main).toContainText('localhost:2222');
+      await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+      await main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
+      await page.clock.runFor(1000);
+      const button = main.getByRole('button', { name });
+      await how(page, button).mouse();
+      await page.clock.runFor(200);
+      await expect(page.getByRole('alert')).toHaveText(changedText);
+      await page.clock.runFor(500);
+      await how(page, button).mouse();
+      await expect.poll(sent).toEqual([
+        [which, { sha: 'a' }],
+        [which, { sha: 'b' }],
+      ]);
+    });
+  }
 
   test('one that only just came up takes no press either', async ({ page }) => {
     await page.clock.install();
