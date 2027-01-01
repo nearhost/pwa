@@ -8,6 +8,7 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import Dropped from './Dropped.svelte';
   import RequestCard from './RequestCard.svelte';
   import { changeView } from './model.js';
   import { Steady } from './steady.svelte.js';
@@ -168,9 +169,10 @@
           </button>
         </div>
         {#if answering.busy}<p class="sending">Sending…</p>
-        {:else if steady.text}<p class="sending" role="alert">{steady.text}</p>{/if}
+        {/if}
       </div>
     </RequestCard>
+    <Dropped {steady} />
   {/if}
 </div>
 

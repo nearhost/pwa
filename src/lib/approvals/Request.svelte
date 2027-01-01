@@ -12,6 +12,7 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import Dropped from './Dropped.svelte';
   import { followFit, type Fit } from './fit.js';
   import MediaFiles from './MediaFiles.svelte';
   import RequestCard from './RequestCard.svelte';
@@ -70,19 +71,7 @@
   // Media's notes and answers, and how they fit in the window.
   let decide: HTMLElement | undefined = $state();
   let fit: Fit = $state.raw({ stick: false, clear: '' });
-  // When the notes last went between the two layouts, which moves the answers. A press just after
-  // does nothing, by keyboard too; steady.svelte.ts has the rule for a pointer and any other move.
-  let movedAt = -Infinity;
-  const settling = 400;
-  $effect(() => {
-    if (!decide) return;
-    let first = true;
-    return followFit(decide, (f) => {
-      if (!first && f.stick !== fit.stick) movedAt = performance.now();
-      first = false;
-      fit = f;
-    });
-  });
+  $effect(() => (decide ? followFit(decide, (f) => (fit = f)) : undefined));
 
   const shown = $derived(current ?? kept);
   // The core makes a new request rather than change one, so this is only in case it ever does.
@@ -194,7 +183,6 @@
   };
 
   function answer(kind: Kind, a: 'yes' | 'no' | 'always') {
-    if (performance.now() - movedAt < settling) return;
     void send(a, async () => {
       const [body, params] = [{ answer: a }, { id }];
       if (kind === 'pass') {
@@ -257,7 +245,7 @@
 
 {#snippet sending()}
   {#if answering.busy}<p class="sending">Sending…</p>
-  {:else if steady.text}<p class="sending" role="alert">{steady.text}</p>{/if}
+  {/if}
 {/snippet}
 
 {#snippet finished(a: Approval)}
@@ -465,6 +453,7 @@
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>
   {/if}
+  {#if mode === 'open'}<Dropped {steady} />{/if}
 </div>
 
 <style>

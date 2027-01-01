@@ -733,8 +733,8 @@ test.describe('a press and what moves', () => {
       await stopClock(page);
       await notice(page, 0);
       await page.mouse.click(x, y);
-      await expect(page.getByRole('alert')).toHaveText(movedText);
       await page.clock.resume();
+      await expect(page.getByRole('alert')).toHaveText(movedText);
     }
     expect(
       api.requests.filter((r) => r.method === 'POST' && /proposals|change/.test(r.path)),
@@ -880,4 +880,94 @@ test.describe('a change the file replaces', () => {
     await expect(page.getByRole('alert')).toContainText('had only just come up');
     expect(api.requests.filter((r) => /\/change\//.test(r.path))).toEqual([]);
   });
+});
+
+test.describe('a press that is dropped', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  const [ask] = asked;
+
+  test('one that turned into a scroll says nothing of a later click', async ({ page }) => {
+    for (const end of ['pointercancel', 'pointerup']) {
+      const { show, sent } = await openAsked(page, ask);
+      await show.evaluate((b, end) => {
+        const init = { bubbles: true, pointerId: 7, pointerType: 'touch' };
+        b.dispatchEvent(new PointerEvent('pointerdown', init));
+        // It ends off the answers.
+        (end === 'pointerup' ? document.body : b).dispatchEvent(new PointerEvent(end, init));
+      }, end);
+      await notice(page, 10);
+      await page.waitForTimeout(600);
+      // As some assistive technology presses: with no pointer of its own.
+      await show.evaluate((b) =>
+        b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })),
+      );
+      await expect.poll(sent).toEqual([{ answer: 'yes' }]);
+    }
+  });
+
+  test('says so each time', async ({ page }) => {
+    const { show, sent } = await openAsked(page, ask);
+    await page.evaluate(() => {
+      const w = window as { __said?: number };
+      w.__said = 0;
+      new MutationObserver((records) => {
+        for (const r of records)
+          for (const n of r.addedNodes)
+            if (
+              n instanceof Element &&
+              (n.matches('[role=alert]') || n.querySelector('[role=alert]'))
+            )
+              w.__said!++;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    for (const [i, height] of [10, 0].entries()) {
+      await notice(page, height);
+      await page.mouse.click(...(await middleOf(show)));
+      await expect(page.getByRole('alert')).toHaveText(movedText);
+      await expect
+        .poll(() => page.evaluate(() => (window as { __said?: number }).__said))
+        .toBe(i + 1);
+      await page.waitForTimeout(600);
+    }
+    expect(sent()).toEqual([]);
+  });
+
+  for (const [width, height] of [
+    [390, 620],
+    [844, 390],
+    [1194, 500],
+  ] as const) {
+    test(`says so in view at ${width}×${height}, and moves no answer`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const { show, sent } = await openAsked(page, ask);
+      // As in Safari, which doesn't scroll to keep what is on the screen in place.
+      await page.addStyleTag({ content: 'html { overflow-anchor: none }' });
+      await show.evaluate(
+        (b, wide) => b.scrollIntoView({ block: wide ? 'end' : 'center' }),
+        width > 1023,
+      );
+      await page.waitForTimeout(600);
+      const boxes = () =>
+        answerButtons(page).evaluateAll((all) =>
+          all.map((b) => [b.getBoundingClientRect().left, b.getBoundingClientRect().top]),
+        );
+      const [, was] = await middleOf(show);
+      await notice(page, 20);
+      const before = await boxes();
+      const [x, y] = await middleOf(show);
+      expect(y).toBeGreaterThan(was + 10);
+      await page.mouse.click(x, y);
+      const alert = page.getByRole('alert');
+      await expect(alert).toHaveText(movedText);
+      const inView = await alert.evaluate((a) => {
+        const box = a.getBoundingClientRect();
+        const header = document.querySelector('[data-shell] > header')!.getBoundingClientRect();
+        const tabs = document.querySelector('nav[aria-label="Sections"]')?.getBoundingClientRect();
+        return box.top >= header.bottom && box.bottom <= (tabs?.height ? tabs.top : innerHeight);
+      });
+      expect(inView).toBe(true);
+      expect(await boxes()).toEqual(before);
+      expect(sent()).toEqual([]);
+    });
+  }
 });
