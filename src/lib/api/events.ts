@@ -41,7 +41,9 @@ export interface EventsOptions {
    * envelopes that arrive meanwhile wait, and so a burst of them costs one read. Those the new
    * state already includes still come here, after it, with inState set: the state needs nothing
    * from them, but whoever follows logs or actions does. Returning true for one of those does
-   * nothing. came is when it arrived, by Date.now(), before any wait here.
+   * nothing. Of those that arrive only after such a state, a `config` alone comes here, in the same
+   * way: it is about more than the state holds. came is when it arrived, by Date.now(), before any
+   * wait here.
    */
   onEnvelope(envelope: Envelope, info: { inState: boolean; came: number }): boolean | void;
   /** A reset arrived; the state is being read again. */
@@ -77,6 +79,8 @@ export function openEvents(opts: EventsOptions): Events {
   const { client, signal } = opts;
   const Source = opts.EventSource ?? globalThis.EventSource;
   let seq = 0;
+  // The seq of the last envelope given to onEnvelope, or that the stream began after.
+  let given = 0;
   let source: EventSourceLike | undefined;
   // Whether source has opened.
   let opened = false;
@@ -88,8 +92,10 @@ export function openEvents(opts: EventsOptions): Events {
   let held: Envelope[] | undefined;
   // When each envelope came.
   const cameAt = new WeakMap<Envelope, number>();
-  const give = (envelope: Envelope, inState: boolean) =>
-    opts.onEnvelope(envelope, { inState, came: cameAt.get(envelope) ?? Date.now() });
+  const give = (envelope: Envelope, inState: boolean) => {
+    given = envelope.seq;
+    return opts.onEnvelope(envelope, { inState, came: cameAt.get(envelope) ?? Date.now() });
+  };
   // Each connection's number. A read or a stream from an older one is ignored when it ends.
   let generation = 0;
   let stopped = false;
@@ -134,6 +140,7 @@ export function openEvents(opts: EventsOptions): Events {
       if (current(g)) fail(error);
       return;
     }
+    given = seq;
     const es = new Source(client.url(`/v1/events?after=${seq}`));
     source = es;
     opened = false;
@@ -184,10 +191,15 @@ export function openEvents(opts: EventsOptions): Events {
     if (envelope.kind === 'reset') {
       opts.onReset?.();
       // After a reset the numbers start again: anything the new state includes is news.
+      given = -1;
       void resync([], -1);
       return;
     }
-    if (envelope.seq <= seq) return;
+    if (envelope.seq <= seq) {
+      // A state read while it was on its way has it, but not what else it may be about.
+      if (envelope.kind === 'config' && envelope.seq > given) give(envelope, true);
+      return;
+    }
     if (envelope.seq > seq + 1) {
       void resync([envelope]);
       return;
