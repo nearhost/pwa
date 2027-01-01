@@ -3,8 +3,9 @@
   // mark, the wordmark and a slot for the machine name, the page, and the app's sections: a
   // sidebar on a wide screen (1024px and up), a bar at the bottom on a narrower one. The brand is a
   // link, not a heading: each route renders its own <h1>. With fill, the page takes exactly the
-  // space below the header (a preview's frame) and has no sections beside it. A notice, such as a
-  // new version being ready, sits between the header and the page.
+  // space below the header (a preview's frame) and has no sections beside it. With yields, the
+  // header gives its place to the page on a screen as low as a phone's on its side. A notice, such
+  // as a new version being ready, sits between the header and the page.
   import type { Snippet } from 'svelte';
   import { resolve } from '$app/paths';
   import { appName } from '#lib';
@@ -16,6 +17,7 @@
     sidebar,
     tabs,
     fill = false,
+    yields = false,
     children,
   }: {
     header: Snippet;
@@ -23,11 +25,12 @@
     sidebar?: Snippet;
     tabs?: Snippet;
     fill?: boolean;
+    yields?: boolean;
     children: Snippet;
   } = $props();
 </script>
 
-<div class="shell" class:fill class:with-tabs={!!tabs} data-shell>
+<div class="shell" class:fill class:yields class:with-tabs={!!tabs} data-shell>
   <!-- The status bar's area. The header's background runs up under it; nothing tappable goes here. -->
   <div class="band" data-shell-band aria-hidden="true"></div>
 
@@ -189,6 +192,17 @@
     height: 100dvh;
     min-height: 0;
     padding-bottom: 0;
+  }
+
+  /* A phone has no status bar there, so there is no floor to the band. */
+  @media (max-height: 499px) {
+    .yields {
+      --pwa-band: env(safe-area-inset-top, 0px);
+    }
+
+    .yields header {
+      display: none;
+    }
   }
 
   .fill main {

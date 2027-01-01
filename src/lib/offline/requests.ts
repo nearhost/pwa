@@ -1,8 +1,8 @@
 // Which requests the service worker may answer, and how. It keeps the app's shell and nothing
 // else: the build's files and the static ones, precached, and index.html, the shell every route of
-// the app loads from. It never answers for the core: the API, documents, pairing, sign-in and the
-// core's own paths go to the network as if there were no worker, and so does anything on another
-// origin (a project's site in the preview's frame) and anything but a GET.
+// the app loads from. It never answers for the core: the API, the files agents show, pairing,
+// sign-in and the core's own paths go to the network as if there were no worker, and so does
+// anything on another origin (a project's site in the preview's frame) and anything but a GET.
 
 /** The shell: the core answers every route of the app with it, and so does the worker offline. */
 export const shellPath = '/index.html';

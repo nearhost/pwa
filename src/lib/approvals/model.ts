@@ -1,7 +1,8 @@
 // What waits for the user's answer, as the screens show it: agents' requests (a proposal to add a
-// project or a server, a passthrough, a document, a set of media) and projects' .nearhostrc changes. Sentences are
-// made of segments, so a screen can show what an agent wrote as text in its own bidi isolate and
-// tell it from the app's words: a string is the app's, an object is the agent's (or the config's).
+// project or a server, a passthrough, a document, a set of media) and projects' .nearhostrc
+// changes. Sentences are made of segments, so a screen can show what an agent wrote as text in its
+// own bidi isolate and tell it from the app's words: a string is the app's, an object is the
+// agent's (or the config's), which q and mono make safe to show.
 import type { State } from '#lib/api/types.js';
 import { agentText, filesCount } from '#lib/files/model.js';
 import { displayPath } from '#lib/paths.js';
@@ -30,8 +31,10 @@ export function plain(segments: Segment[]): string {
   return segments.map((s) => (typeof s === 'string' ? s : s.text)).join('');
 }
 
-const q = (text: string): Quoted => ({ text });
-const mono = (text: string): Quoted => ({ text, mono: true });
+/** What an agent wrote, with what doesn't show in it made visible. */
+export const q = (text: string): Quoted => ({ text: agentText(text) });
+/** The same for a path, a port or a host. */
+export const mono = (text: string): Quoted => ({ text: agentText(text), mono: true });
 
 /** What the screens need to know besides the request. */
 export interface Context {
@@ -255,17 +258,17 @@ function parentOf(path: string): string {
   return path.slice(0, path.lastIndexOf('/')) || '/';
 }
 
-/** The folder every file is in, safe to show; undefined when they are in several. */
+/** The folder every file is in, as it is written; undefined when they are in several. */
 function oneFolder(files: MediaRequest['Files']): string | undefined {
   const [first, ...others] = new Set(files.map((f) => parentOf(f.Path)));
-  return first === undefined || others.length > 0 ? undefined : agentText(displayPath(first));
+  return first === undefined || others.length > 0 ? undefined : displayPath(first);
 }
 
 /** What the agent calls the files: its title, or their only file's name; undefined for several. */
 function mediaName(r: MediaRequest): Quoted | undefined {
-  const title = agentText(r.Title);
-  if (title) return q(title);
-  return r.Files.length === 1 ? mono(agentText(r.Files[0].Name)) : undefined;
+  const title = q(r.Title);
+  if (title.text) return title;
+  return r.Files.length === 1 ? mono(r.Files[0].Name) : undefined;
 }
 
 /**
@@ -276,7 +279,7 @@ export function mediaView(
   r: MediaRequest,
   ctx: Context,
 ): RequestView & { files: string[]; folder?: string } {
-  const who = q(agentText(requesterName(r.Requester)));
+  const who = q(requesterName(r.Requester));
   const where = q(originName(r.Origin, ctx));
   const n = r.Files.length;
   const folder = oneFolder(r.Files);
@@ -305,7 +308,7 @@ export function mediaView(
     canAlways: r.CanAlways,
     waits: waitsText(r.Expires, ctx.now),
     files: r.Files.map((f) => agentText(folder === undefined ? displayPath(f.Path) : f.Name)),
-    folder,
+    folder: folder === undefined ? undefined : agentText(folder),
   };
 }
 

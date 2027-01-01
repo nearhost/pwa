@@ -969,6 +969,7 @@ test('a video has its turn until the browser has gone to its still', async ({ pa
 
 test('a file that breaks each time at a later place isn’t loaded again and again', async ({
   page,
+  browserName,
 }) => {
   const Files = [demo, file(sound, 'ding.mp3', 'Ding')];
   const { api, answers, asked } = await open(page, collection(Files));
@@ -976,12 +977,13 @@ test('a file that breaks each time at a later place isn’t loaded again and aga
   await attached(api);
   const seek = tile(page, 'Ding').getByRole('slider');
   await expect(seek).toBeEnabled();
+  const broken: string[] = [];
   for (const { Name } of Files)
-    answers.set(Name, (route) =>
-      /^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')
-        ? route.abort()
-        : route.fallback(),
-    );
+    answers.set(Name, async (route) => {
+      if (!/^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')) return route.fallback();
+      broken.push(Name);
+      await route.abort();
+    });
   const v = await showAgain(api, collection(Files));
   await expect(tile(page, demo.Name).locator('video, [data-problem]')).toHaveCount(1);
   await expect(seek).toBeEnabled();
@@ -991,6 +993,13 @@ test('a file that breaks each time at a later place isn’t loaded again and aga
   const questions = asked.filter((r) => r.v === v && r.method === 'HEAD').map((r) => r.path);
   for (const path of questions)
     expect(questions.filter((p) => p === path).length).toBeLessThanOrEqual(2);
+  // WebKit does so on Linux, which CI runs, though not on a Mac. The tile ends with its message.
+  if (browserName !== 'webkit') return;
+  if (process.platform === 'linux') expect(broken).toContain(demo.Name);
+  if (broken.includes(demo.Name))
+    await expect(
+      tile(page, demo.Name).getByText('This device can’t play this video'),
+    ).toBeVisible();
 });
 
 test('a question about a file ends with the page, and with the file’s address', async ({
@@ -1281,6 +1290,32 @@ test('the button of a sound that plays on by itself pauses it from the start', a
   // Safari may refuse one that no press started.
   const name = (await paused()) ? 'Play Ding' : 'Pause Ding';
   await expect(ding.getByRole('button', { name })).toBeVisible({ timeout: 1000 });
+});
+
+test('two presses of Play in the same moment leave the sound paused', async ({ page }) => {
+  await open(page);
+  await page.goto('/files/m/C1');
+  const ding = tile(page, sound.Name);
+  const button = ding.getByRole('button');
+  const audio = ding.locator('audio');
+  await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.readyState)).toBeGreaterThan(0);
+  const press = (times: number) =>
+    button.evaluate((b: HTMLElement, times) => {
+      for (let i = 0; i < times; i++) b.click();
+    }, times);
+  const paused = () => audio.evaluate((a: HTMLAudioElement) => a.paused);
+  await press(2);
+  await page.waitForTimeout(200);
+  expect(await paused()).toBe(true);
+  await expect(button).toHaveAccessibleName(/^Play/);
+  await press(3);
+  await page.waitForTimeout(200);
+  expect(await paused()).toBe(false);
+  await expect(button).toHaveAccessibleName(/^Pause/);
+  await press(2);
+  await page.waitForTimeout(200);
+  expect(await paused()).toBe(false);
+  await expect(button).toHaveAccessibleName(/^Pause/);
 });
 
 for (const slow of ['HEAD', 'GET'] as const) {

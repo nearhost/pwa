@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './test.js';
+import { settled } from './answers.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { canvas, heroes, requests } from './fixtures.js';
 import type { State } from '../src/lib/api/types.js';
@@ -128,6 +129,7 @@ for (const [name, answer] of [
     const api = await withRequest(page);
     servesOnAnswer(api);
     await openRequest(page, api);
+    await settled(page);
     await button(page, name).click();
     await expect(page).toHaveURL(collectionPage);
     await expect(main(page).getByRole('listitem')).toHaveCount(6);
@@ -142,6 +144,7 @@ test('a core that opens links itself leaves the request page where it is', async
   const api = await withRequest(page, {}, { opensLinks: true });
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Show the files').click();
   await expect(main(page).getByRole('status')).toHaveText(
     'Homepage hero options is shown in Files.',
@@ -171,6 +174,7 @@ test('files the state has two seconds after the answer are opening until then', 
   servesOnAnswer(api, { late: true });
   await openRequest(page, api);
   const saw = await watchFor(page, notServed);
+  await settled(page);
   await button(page, 'Show the files').click();
   await expect(page).toHaveURL(collectionPage);
   await expect(main(page).getByText('Opening…')).toBeVisible();
@@ -191,6 +195,7 @@ test('files that never come aren’t served, after five seconds', async ({ page 
   const api = await withRequest(page);
   servesOnAnswer(api, { late: true });
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Show the files').click();
   await expect(main(page).getByText('Opening…')).toBeVisible();
   await page.clock.runFor(4000);
@@ -207,6 +212,7 @@ test('an answer that fails stays on the request with why', async ({ page }) => {
     body: { error: 'x', title: 'the files can’t be read', status: 500 },
   }));
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Show the files').click();
   await expect(main(page).getByRole('alert')).toHaveText('the files can’t be read');
   await expect(main(page).getByRole('alert')).toBeFocused();
@@ -230,6 +236,7 @@ test('an Always allow that wasn’t saved says so, and leads to the files', asyn
     };
   });
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Always allow Claude Code to show media on leto').click();
   await expect(main(page).getByRole('alert')).toHaveText(
     "Answered, but Always allow wasn't saved: the disk is full. You'll be asked again next time.",
@@ -262,6 +269,7 @@ for (const answer of ['Decline', 'Show the files']) {
     await main(page)
       .getByRole('link', { name: /Homepage hero options/ })
       .click();
+    await settled(page);
     await button(page, answer).click();
     await expect.poll(() => release !== undefined).toBe(true);
     await page.goBack();
@@ -589,6 +597,7 @@ test('a press as the answers move does nothing, and one after does', async ({ pa
   expect(await page.evaluate(() => (window as { __pressed?: number }).__pressed)).toBe(3);
   await page.waitForTimeout(450);
   expect(answers(api)).toEqual([]);
+  await settled(page);
   await button(page, 'Decline').click();
   await expect(main(page).getByRole('status')).toHaveText('Declined. Claude Code was told no.');
   expect(answers(api)).toEqual([{ answer: 'no' }]);
@@ -675,6 +684,7 @@ test('Always allow on a core that opens links itself says what it may do now', a
   const api = await withRequest(page, {}, { opensLinks: true });
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Always allow Claude Code to show media on leto').click();
   await expect(main(page).getByRole('status')).toHaveText(
     'Homepage hero options is shown in Files. Claude Code on leto can show images, video and audio without asking.',
@@ -686,6 +696,7 @@ test('a double tap on an answer sends one', async ({ page }) => {
   const api = await withRequest(page);
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Show the files').dblclick();
   await expect(page).toHaveURL(collectionPage);
   expect(answers(api)).toEqual([{ answer: 'yes' }]);
@@ -695,6 +706,7 @@ test('files that aren’t served aren’t opening after a reload', async ({ page
   const api = await withRequest(page);
   servesOnAnswer(api, { late: true });
   await openRequest(page, api);
+  await settled(page);
   await button(page, 'Show the files').click();
   await expect(main(page).getByText('Opening…')).toBeVisible();
   await page.reload();
@@ -714,6 +726,7 @@ test('a request that ends before its answer is answered stays until it is', asyn
   });
   await openRequest(page, api);
   const saw = await watchFor(page, 'no longer waiting');
+  await settled(page);
   await button(page, 'Decline').click();
   await expect.poll(() => release !== undefined).toBe(true);
   await api.send(envelope(5, { kind: 'ended', id: 'm1' }));

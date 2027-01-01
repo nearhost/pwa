@@ -3,7 +3,8 @@ import { time } from '#lib/documents/model.js';
 import type { OpenedEntry } from './opened.js';
 
 export class Arrivals {
-  // The newest time opened seen for each tree, collection and passthrough. Plain bookkeeping, nothing renders it.
+  // The newest time opened seen for each tree, collection and passthrough. Plain bookkeeping,
+  // nothing renders it.
   private seen = new Map<string, number>();
   private started = false;
 

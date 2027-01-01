@@ -1,6 +1,7 @@
 import { expect, test, type Page } from './test.js';
+import { settled } from './answers.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
-import { canvas, project, requests } from './fixtures.js';
+import { canvas, project, requests, trees } from './fixtures.js';
 import { schemes, sizes } from './sizes.js';
 import type { State } from '../src/lib/api/types.js';
 
@@ -111,6 +112,7 @@ async function answer(page: Page, api: FakeApi, kind: Kind) {
   for (const text of kind.shows) await expect(main).toContainText(text);
   const release = hold(api, kind.route);
   const buttons = main.locator('[data-answers] button');
+  await settled(page);
   await main.getByRole('button', { name: kind.button }).click();
   // Every answer is off while one is on its way, and the page says it is sending.
   for (const b of await buttons.all()) await expect(b).toBeDisabled();
@@ -181,6 +183,7 @@ for (const size of sizes) {
         expect((await review.boundingBox())!.height).toBeGreaterThanOrEqual(44);
         await expect(main.getByRole('textbox', { name: 'Project name' })).toHaveCount(0);
         await main.getByRole('textbox', { name: /Reason/ }).fill('not now');
+        await settled(page);
         await main.getByRole('button', { name: 'Decline' }).click();
         await expect(main.getByRole('status')).toContainText('Declined');
 
@@ -254,6 +257,7 @@ for (const size of sizes) {
         }));
         await page.goto('/approve/a2');
         const main = page.locator('main');
+        await settled(page);
         await main.getByRole('button', { name: 'Open port 5173' }).click();
         await expect(main.getByRole('alert')).toHaveText('the grant store is locked');
         await expect(main.getByRole('alert')).toBeFocused();
@@ -274,6 +278,7 @@ for (const size of sizes) {
         }));
         await page.goto('/approve/a3');
         const main = page.locator('main');
+        await settled(page);
         await main.getByRole('button', { name: 'Show the document' }).click();
         await expect(main.getByRole('heading', { level: 1 })).toHaveText(
           'This request is no longer waiting',
@@ -297,6 +302,7 @@ for (const size of sizes) {
         }));
         await page.goto('/approve/a2');
         const main = page.locator('main');
+        await settled(page);
         await main.getByRole('button', { name: 'Open port 5173' }).click();
         await expect(main.getByRole('heading', { level: 1 })).toHaveText(
           'This request is no longer waiting',
@@ -439,8 +445,299 @@ for (const { kind, approval, route, name, done } of [
     }));
     await page.goto('/approve/a1');
     const main = page.locator('main');
+    await settled(page);
     await main.getByRole('button', { name }).click();
     await expect(main.getByRole('alert')).toContainText("Always allow wasn't saved");
     await expect(main.getByRole('status')).toHaveText(done);
   });
 }
+
+test('what hides in the names of a request is shown, in its answers and after them too', async ({
+  page,
+}) => {
+  const names = { Doc: 'a\u202eb.md', Root: '/srv/a\u202eb', Requester: 'a\u202eb' };
+  const api = await fakeApi(page, {
+    state: { ...canvas, approvals: [requests.doc('a1', names)] },
+  });
+  api.on('POST /api/v1/documents/requests/a1/answer', () => ({ status: 204 }));
+  await page.goto('/approve/a1');
+  const main = page.locator('main');
+  await expect(main.getByRole('button', { name: /^Always allow a<U\+202E>b to/ })).toBeVisible();
+  await expect(main).toContainText('/srv/a<U+202E>b');
+  await expect(main).not.toContainText('\u202e');
+  await settled(page);
+  await main.getByRole('button', { name: /^Always allow/ }).click();
+  await expect(main.getByRole('status')).toContainText('a<U+202E>b.md is shown in Files.');
+  await expect(main).not.toContainText('\u202e');
+});
+
+// An agent can open something, and so raise or end a notice, at a moment it chooses. What is above
+// the answers must never put another one under a finger that is on its way.
+const asked = [
+  {
+    kind: 'document',
+    approval: requests.doc('a1'),
+    route: 'POST /api/v1/documents/requests/a1/answer',
+    yes: 'Show the document',
+    said: { status: 204 },
+  },
+  {
+    kind: 'passthrough',
+    approval: requests.pass('a1'),
+    route: 'POST /api/v1/passthroughs/requests/a1/answer',
+    yes: 'Open port 5173',
+    said: { status: 204 },
+  },
+  {
+    kind: 'media',
+    approval: requests.media('a1'),
+    route: 'POST /api/v1/media/requests/a1/answer',
+    yes: 'Show the files',
+    said: { body: { collection: '' } },
+  },
+] as const;
+type Asked = (typeof asked)[number];
+
+const answerButtons = (page: Page) => page.locator('main [data-answers] button');
+const movedText = 'The answers had just moved, so nothing was sent. Press again.';
+
+async function openAsked(page: Page, { approval, route, yes, said }: Asked) {
+  const api = await fakeApi(page, {
+    state: { ...canvas, documents: [trees[1]!], approvals: [approval] },
+    session: { opensLinks: false },
+  });
+  api.on(route, () => said);
+  await page.goto('/approve/a1');
+  const show = page.getByRole('button', { name: yes, exact: true });
+  await expect(show).toBeEnabled();
+  await expect.poll(() => api.streams()).toBeGreaterThan(0);
+  await expect(page.locator('[data-connection-notice]')).toHaveCount(0);
+  await settled(page);
+  const sent = () =>
+    api.requests.filter((r) => `${r.method} ${r.path}` === route).map((r) => r.body);
+  return { api, show, sent };
+}
+
+/** A notice below the header, as high as given, or none. */
+const notice = (page: Page, height: number) =>
+  page.evaluate((height) => {
+    document.querySelector('#a-notice')?.remove();
+    if (height === 0) return;
+    const bar = document.createElement('div');
+    bar.id = 'a-notice';
+    bar.style.cssText = `flex: none; height: ${height}px`;
+    document.querySelector('[data-shell] > header')!.after(bar);
+  }, height);
+
+const middleOf = async (button: ReturnType<Page['locator']>) => {
+  const { x, y, width, height } = (await button.boundingBox())!;
+  return [x + width / 2, y + height / 2] as const;
+};
+
+/** Stops the page's clock, and its frames with it: what is done next is all done at once. */
+async function stopClock(page: Page) {
+  await page.clock.pauseAt(new Date(Date.now() + 2000));
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [844, 390],
+  [1194, 834],
+] as const) {
+  for (const ask of asked) {
+    test.describe(`the answers to a ${ask.kind} request at ${width}×${height}`, () => {
+      test.use({ viewport: { width, height }, hasTouch: true });
+
+      test('stay where they are as something is opened, which is told on leaving', async ({
+        page,
+      }) => {
+        const { api } = await openAsked(page, ask);
+        const boxes = () =>
+          answerButtons(page).evaluateAll((all) =>
+            all.map((b) => {
+              const { x, y, width, height } = b.getBoundingClientRect();
+              return [x, y, width, height];
+            }),
+          );
+        const before = await boxes();
+        expect(before).toHaveLength(3);
+        const reads = () => api.requests.filter((r) => r.path.endsWith('/state')).length;
+        const shown = { origin: 'build-box', requester: 'codex', doc: 'docs/rate-limits.html' };
+        for (const [i, documents] of [[...trees], [trees[1]!], [...trees]].entries()) {
+          const was = reads();
+          api.state.documents = documents;
+          await api.send(envelope(i + 2, { kind: 'shown', shown }));
+          await expect.poll(reads).toBeGreaterThan(was);
+          await page.waitForTimeout(100);
+          expect(await boxes()).toEqual(before);
+        }
+        await expect(page.locator('[data-opened-banner]')).toHaveCount(0);
+        await page.locator('header').getByRole('link').click();
+        await expect(page.locator('[data-opened-banner]')).toContainText('Codex opened');
+      });
+
+      for (const how of ['mouse', 'touch'] as const) {
+        test(`take no press just after another notice comes or goes, by ${how}`, async ({
+          page,
+        }) => {
+          await page.clock.install();
+          const { show, sent } = await openAsked(page, ask);
+          const press = (x: number, y: number) =>
+            how === 'mouse' ? page.mouse.click(x, y) : page.touchscreen.tap(x, y);
+          await stopClock(page);
+          // As in Safari, which doesn't scroll to keep what is on the screen in place.
+          await page.addStyleTag({ content: 'html { overflow-anchor: none }' });
+          const bring = () =>
+            show.evaluate(
+              (b, block) => b.scrollIntoView({ block }),
+              height > 400 ? ('nearest' as const) : ('center' as const),
+            );
+          const moves = async (from: number, to: number) => {
+            await notice(page, from);
+            await bring();
+            await page.clock.runFor(1000);
+            const [x, y] = await middleOf(show);
+            await notice(page, to);
+            const [, now] = await middleOf(show);
+            if (Math.abs(now - y) < 1) return false;
+            await press(x, y);
+            await page.waitForTimeout(50);
+            expect(sent()).toEqual([]);
+            return true;
+          };
+          const moved = [
+            await moves(57, 0),
+            await moves(0, 57),
+            await moves(103, 0),
+            await moves(0, 103),
+          ];
+          // Media's answers can keep to the window's edge, and a short window at the page's end
+          // keeps them where they are as the page gets shorter.
+          const away = height > 400;
+          if (ask.kind !== 'media') expect(moved).toEqual([away, true, away, true]);
+          expect(sent()).toEqual([]);
+          await bring();
+          await page.clock.runFor(500);
+          const [x, y] = await middleOf(show);
+          await press(x, y);
+          await expect.poll(sent).toEqual([{ answer: 'yes' }]);
+        });
+      }
+    });
+  }
+}
+
+test.describe('a press and what moves', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  const [ask] = asked;
+
+  test('one that began before the answers moved doesn’t answer, however late it ends', async ({
+    page,
+  }) => {
+    const { show, sent } = await openAsked(page, ask);
+    await notice(page, 10);
+    await page.waitForTimeout(600);
+    const [x, y] = await middleOf(show);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    // The same button is still under it.
+    await notice(page, 0);
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    await expect(page.getByRole('alert')).toHaveText(movedText);
+    expect(sent()).toEqual([]);
+    await show.click();
+    await expect.poll(sent).toEqual([{ answer: 'yes' }]);
+  });
+
+  test('the first press answers at once, as the card still comes', async ({ page }) => {
+    const api = await fakeApi(page, { state: { ...canvas, approvals: [ask.approval] } });
+    api.on(ask.route, () => ask.said);
+    await page.goto('/');
+    await expect.poll(() => api.streams()).toBeGreaterThan(0);
+    await page.locator('a[href="/approve/a1"]').first().click();
+    const show = page.getByRole('button', { name: ask.yes, exact: true });
+    await expect(show).toBeEnabled();
+    const [x, y] = await middleOf(show);
+    await page.mouse.click(x, y);
+    await expect
+      .poll(() => api.requests.filter((r) => `${r.method} ${r.path}` === ask.route).length)
+      .toBe(1);
+  });
+
+  test('scrolling by hand isn’t a move, and neither is the press itself', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 400 });
+    await page.clock.install();
+    const { show, sent } = await openAsked(page, ask);
+    await show.scrollIntoViewIfNeeded();
+    await stopClock(page);
+    await page.clock.runFor(1000);
+    await page.evaluate(() => window.scrollBy(0, -20));
+    await page.clock.runFor(50);
+    const [x, y] = await middleOf(show);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.clock.runFor(300);
+    await page.mouse.up();
+    await expect.poll(sent).toEqual([{ answer: 'yes' }]);
+  });
+
+  test('answers that keep moving say why a press did nothing, and the keyboard answers', async ({
+    page,
+  }) => {
+    const { show, sent } = await openAsked(page, ask);
+    await page.evaluate(() => {
+      const bar = document.createElement('div');
+      bar.style.flex = 'none';
+      document.querySelector('[data-shell] > header')!.after(bar);
+      let on = false;
+      setInterval(() => {
+        on = !on;
+        bar.style.height = on ? '10px' : '0';
+      }, 50);
+    });
+    await page.waitForTimeout(200);
+    const [x, y] = await middleOf(show);
+    await page.mouse.click(x, y);
+    await expect(page.getByRole('alert')).toHaveText(movedText);
+    expect(sent()).toEqual([]);
+    await show.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(sent).toEqual([{ answer: 'yes' }]);
+  });
+
+  test('a proposal and a project’s change take no press just after they move', async ({ page }) => {
+    await page.clock.install();
+    const api = await fakeApi(page, {
+      state: {
+        approvals: [requests.proposal('a1')],
+        projects: {
+          ...canvas.projects,
+          storefront: project('running', { Pending: requests.change }),
+        },
+      },
+    });
+    for (const [path, name] of [
+      ['/approve/a1', 'Decline'],
+      ['/change/storefront', 'Approve the change'],
+    ]) {
+      await page.goto(path);
+      const button = page.getByRole('button', { name });
+      await expect(button).toBeEnabled();
+      await expect(page.locator('[data-connection-notice]')).toHaveCount(0);
+      await notice(page, 10);
+      await page.waitForTimeout(600);
+      await button.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      const [x, y] = await middleOf(button);
+      await stopClock(page);
+      await notice(page, 0);
+      await page.mouse.click(x, y);
+      await expect(page.getByRole('alert')).toHaveText(movedText);
+      await page.clock.resume();
+    }
+    expect(
+      api.requests.filter((r) => r.method === 'POST' && /proposals|change/.test(r.path)),
+    ).toEqual([]);
+  });
+});

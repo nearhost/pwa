@@ -24,6 +24,30 @@ export function tileRatio(width: number, height: number): number {
   return Math.min(3, Math.max(0.5, width / height));
 }
 
+/** The width over the height of a file's small picture in the viewer's strip, before its limits. */
+export function thumbRatio(
+  kind: 'image' | 'video' | 'audio',
+  size: { width: number; height: number } | undefined,
+): number {
+  return kind === 'audio' ? 1 : size ? tileRatio(size.width, size.height) : usualRatio;
+}
+
+/**
+ * The box of a picture or video in the room there is for it, all of it there: one that doesn't grow
+ * is never larger than it is itself. While its size isn't known it is taken to be 16:9.
+ */
+export function fitted(
+  size: { width: number; height: number } | undefined,
+  room: { width: number; height: number },
+  grows: boolean,
+): { width: number; height: number } {
+  const known = size && size.width > 0 && size.height > 0 ? size : undefined;
+  const { width, height } = known ?? { width: 16, height: 9 };
+  const most = grows || !known ? Infinity : 1;
+  const scale = Math.max(0, Math.min(room.width / width, room.height / height, most));
+  return { width: width * scale, height: height * scale };
+}
+
 /**
  * How many tiles from the start may be shown: every one of them has a ratio, failed, or waited
  * settleAfter. Never fewer than up to the last that has its place already, whatever is before it.
@@ -110,8 +134,8 @@ const mayRun = (r: Running, waiting: string[]) => r.allowed * (waiting.length ==
  * the same as one that never answers, so a load gives up its request only when mostRequests run,
  * nothing has come of any for quietFor, and it has had its own allowance: a stalled one first, then
  * the one that has run longest. When no file waits, one may still have died without a word, so after
- * twice its allowance it gives up too, and starts afresh itself. While the page is hidden nothing starts and none gives up. For a
- * sound that plays, the last load started stops.
+ * twice its allowance it gives up too, and starts afresh itself. While the page is hidden nothing
+ * starts and none gives up. For a sound that plays, the last load started stops.
  */
 export function nextLoads(
   { running, waiting, quietSince, visible, sounds = 0 }: Queue,

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './test.js';
+import { settled } from './answers.js';
 import { envelope, fakeApi, type FakeApi } from './fake-api.js';
 import { canvas, checkoutPlan, requests } from './fixtures.js';
 import type { State } from '../src/lib/api/types.js';
@@ -61,6 +62,7 @@ test('Show the document opens it in the reader, and Back skips the request', asy
   const api = await withRequest(page);
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page).toHaveURL(readerPath);
   await expect(page.locator('iframe[data-document]')).toBeVisible();
@@ -72,6 +74,7 @@ test('Always allow opens it in the reader too', async ({ page }) => {
   const api = await withRequest(page);
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await page
     .locator('main')
     .getByRole('button', { name: 'Always allow Codex to show documents on leto' })
@@ -86,6 +89,7 @@ test('a document shown before opens in the reader', async ({ page }) => {
   api.state.documents = [shownTree];
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page).toHaveURL(readerPath);
 });
@@ -94,6 +98,7 @@ test('Decline stays on the request', async ({ page }) => {
   const api = await withRequest(page);
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Decline' }).click();
   await expect(page.locator('main').getByRole('status')).toContainText(
     'Declined. Codex was told no.',
@@ -108,6 +113,7 @@ test('a Show that fails stays on the request', async ({ page }) => {
     body: { error: 'x', title: 'the grant store is locked', status: 500 },
   }));
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page.locator('main').getByRole('alert')).toHaveText('the grant store is locked');
   await expect(page).toHaveURL('/approve/a3');
@@ -118,6 +124,7 @@ test('when the document never shows up, the page says where it is', async ({ pag
   const api = await withRequest(page);
   servesOnAnswer(api, null);
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   const status = page.locator('main').getByRole('status');
   await expect(status).toContainText('plans/checkout.md is shown in Files.');
@@ -133,6 +140,7 @@ test('no opened banner over the document Show opened', async ({ page }) => {
   const api = await withRequest(page, { opensLinks: false });
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page).toHaveURL(readerPath);
   await expect(page.locator('[data-opened-banner]')).toHaveCount(0);
@@ -142,6 +150,7 @@ test('a core that opens links itself leaves the request page where it is', async
   const api = await withRequest(page, { opensLinks: true });
   servesOnAnswer(api);
   await openRequest(page, api);
+  await settled(page);
   await page.locator('main').getByRole('button', { name: 'Show the document' }).click();
   await expect(page.locator('main').getByRole('status')).toContainText(
     'plans/checkout.md is shown in Files.',

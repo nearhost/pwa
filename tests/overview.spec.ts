@@ -156,7 +156,10 @@ for (const size of sizes) {
         const api = await fakeApi(page, { state: { servers: { athena } } });
         await page.goto('/');
         const group = page.locator('main').getByRole('region', { name: 'athena' });
-        await group.getByRole('button', { name: 'Reconnect' }).focus();
+        const button = group.getByRole('button', { name: 'Reconnect' });
+        // Disabled until the app is live, when it can't take the focus.
+        await expect(button).toBeEnabled();
+        await button.focus();
         api.state.servers!.athena = { ...athena, status: 'connecting', message: '' };
         await api.send(envelope(api.state.seq + 1, { kind: 'config' }));
         await expect(group.getByRole('button')).toHaveCount(0);

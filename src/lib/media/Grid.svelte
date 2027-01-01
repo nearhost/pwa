@@ -5,8 +5,10 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { whereOf } from '#lib/documents/model.js';
-  import { isConnected, whenBack } from '#lib/files/back.svelte.js';
-  import { agentText, collectionHref, mediaSrc, type Collection } from '#lib/files/model.js';
+  import { isConnected } from '#lib/files/back.svelte.js';
+  import type { Collection } from '#lib/files/model.js';
+  import { itemsOf, type Item } from './items.js';
+  import { keptOf, type Looking } from './kept.js';
   import {
     ahead,
     gridOf,
@@ -16,9 +18,9 @@
     tileRatio,
     usualRatio,
   } from './layout.js';
-  import { Loads } from './loads.svelte.js';
   import { allShown, failedCount, failureOf, failureText } from './problems.js';
   import type { Place } from './Player.svelte';
+  import { startLoads } from './start.svelte.js';
   import Tile, { type Details } from './Tile.svelte';
 
   let { collection, machine }: { collection: Collection; machine: string } = $props();
@@ -28,49 +30,37 @@
   // The words below a tile and the space to the next, about.
   const below = 65;
 
-  const tiles = $derived.by(() => {
-    // A file keeps its place by its path when the set is shown again, in another order or not. The
-    // core lists a path once; were it twice, each would still be a tile.
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- used here only
-    const times = new Map<string, number>();
-    return collection.Files.map((file, i) => {
-      const time = (times.get(file.Path) ?? 0) + 1;
-      times.set(file.Path, time);
-      return {
-        key: `${time}:${file.Path}`,
-        n: i + 1,
-        kind: file.Kind,
-        caption: agentText(file.Caption),
-        name: agentText(file.Name),
-        // Another address each time the set is shown, so all that is known by it starts afresh.
-        src: mediaSrc(collection, i + 1),
-        href: collectionHref(collection.ID, i + 1),
-      };
-    });
-  });
-  type Item = (typeof tiles)[number];
+  const tiles = $derived(itemsOf(collection));
 
   // The ratios of the tiles that have a place, by key: once there, it's theirs for good.
   const places = new SvelteMap<string, number>();
+
+  // Back from the viewer the page is as it was, and has the file looked at last, which may come
+  // after all that had a place: those before it take theirs without more waiting.
+  const kept = untrack(() => keptOf(collection.ID));
+  let last = kept.last;
+  kept.last = undefined;
+  const back = last !== undefined;
+  if (back) {
+    for (const [key, ratio] of kept.places) places.set(key, ratio);
+    const to = untrack(() => tiles.findIndex((t) => t.key === last));
+    for (const { key, kind } of untrack(() => tiles.slice(0, to + 1))) {
+      if (places.has(key)) continue;
+      const size = kind === 'audio' ? undefined : kept.sizes.get(key);
+      places.set(key, size ? tileRatio(size.width, size.height) : usualRatio);
+    }
+  }
   // Those within a screen of what is in view, by key.
   const near = new SvelteSet<string>();
   // By address: how its loading goes, what is known of it, and whether it has had its time.
-  const loads = new Loads();
+  const loads = startLoads(
+    () => collection.Server,
+    () => tiles.map((t) => t.src),
+  );
   const details = new SvelteMap<string, Details>();
   const waited = new SvelteSet<string>();
   // Where a sound was as it failed, by address.
   const left = new SvelteMap<string, Place>();
-  $effect(() => {
-    const srcs = tiles.map((t) => t.src);
-    untrack(() => loads.keep(srcs));
-  });
-  // Before any is wanted, as the page may open out of view.
-  $effect(() => {
-    const seen = () => loads.show(document.visibilityState === 'visible');
-    untrack(seen);
-    document.addEventListener('visibilitychange', seen);
-    return () => document.removeEventListener('visibilitychange', seen);
-  });
 
   let list = $state<HTMLUListElement>();
   let outerWidth = $state(0);
@@ -140,10 +130,7 @@
   // change places, as the screen turns or the set comes in another order, the first of them that
   // is still there goes back to where it was. At the very top the reader stays at the top, and sees
   // a file that comes first now.
-  let view: {
-    atTop: boolean;
-    tiles: { key: string; top: number; height: number }[];
-  };
+  let view: Looking | undefined = back ? kept.looking : undefined;
   function mark() {
     // Not once the size has changed: the tiles have moved already.
     if (!list || list.clientWidth !== outerWidth || list.clientHeight !== outerHeight) return;
@@ -172,6 +159,18 @@
     const by = at - keptTop(first.top, first.height, box.height);
     if (Math.abs(by) >= 1) list.scrollTop = Math.round(list.scrollTop + by);
   }
+  // Shows the file looked at last, as far as it isn't, and gives it the keyboard.
+  function goToLast() {
+    const item = list?.children[tiles.findIndex((t) => t.key === last)];
+    if (!list || !item || outerHeight === 0) return;
+    last = undefined;
+    const [view, box] = [list.getBoundingClientRect(), item.getBoundingClientRect()];
+    const [over, under] = [box.top - view.top, box.bottom - view.top - outerHeight];
+    const edge = 8;
+    if (over < 0) list.scrollTop += over - edge;
+    else if (under > 0) list.scrollTop += Math.min(under + edge, over - edge);
+    item.querySelector<HTMLElement>('a, button, [data-problem]')?.focus({ preventScroll: true });
+  }
   // By this the tiles go where they go.
   const arranged = $derived(`${collection.Opened} ${outerWidth} ${outerHeight}`);
   let lookedAt = '';
@@ -181,6 +180,7 @@
     void tick().then(() => {
       if (arranged !== lookedAt) goBack();
       lookedAt = arranged;
+      if (last) goToLast();
       look();
     });
   });
@@ -222,9 +222,10 @@
         );
   });
   onDestroy(() => {
+    kept.places = new Map(places);
+    kept.looking = view;
     clearTimeout(due);
     clearTimeout(saying);
-    loads.stop();
     for (const timer of timers.values()) clearTimeout(timer);
   });
 
@@ -237,11 +238,6 @@
     const srcs = [...placed, ...held].map((t) => t.src);
     untrack(() => loads.want(srcs));
   });
-
-  whenBack(
-    () => collection.Server,
-    (lost) => loads.restart(lost),
-  );
 
   const connected = $derived(isConnected(collection.Server));
   function problemOf(t: Item) {
@@ -264,9 +260,9 @@
       else if (phase === 'loaded') missing.delete(t.key);
     }
   });
-  const back = $derived(!tiles.some((t) => missing.has(t.key)));
+  const allBack = $derived(!tiles.some((t) => missing.has(t.key)));
   $effect(() => {
-    const [count, all] = [failures, back];
+    const [count, all] = [failures, allBack];
     clearTimeout(saying);
     saying = setTimeout(() => {
       if (count === 0 && !told) return;
@@ -308,7 +304,10 @@
       length={details.get(t.src)?.length}
       from={left.get(t.src)}
       problem={problemOf(t)}
-      ondetails={(d) => details.set(t.src, d)}
+      ondetails={(d) => {
+        details.set(t.src, d);
+        if (d.ratio) kept.sizes.set(t.key, d.ratio);
+      }}
       onprogress={() => loads.moved(t.src)}
       onready={() => loads.ready(t.src)}
       onfail={(code) => void loads.fail(t.src, code)}

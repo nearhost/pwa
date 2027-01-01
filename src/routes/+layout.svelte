@@ -140,8 +140,10 @@
       !offline &&
       (page.route.id === '/projects/[name]' ||
         page.route.id === '/files/d/[...path]' ||
-        page.route.id === '/files/m/[id]'),
+        page.route.id === '/files/m/[id]' ||
+        page.route.id === '/files/m/[id]/[n]'),
   );
+  const viewing = $derived(!signedOut && !offline && page.route.id === '/files/m/[id]/[n]');
   // The setup forms are full-screen: no sections beside or below them.
   const bare = $derived(!signedOut && !offline && isSetupRoute(page.route.id));
   const machine = $derived(appState.session?.machine || known || 'this machine');
@@ -158,7 +160,12 @@
 <!-- A preview, a document or a collection fills the space below the header; every other page has the sections. -->
 {#snippet sidebar()}<Sidebar {known} dimmed={offline} />{/snippet}
 {#snippet tabs()}<SectionTabs />{/snippet}
-<Shell {fill} sidebar={fill || bare ? undefined : sidebar} tabs={fill || bare ? undefined : tabs}>
+<Shell
+  {fill}
+  yields={viewing}
+  sidebar={fill || bare ? undefined : sidebar}
+  tabs={fill || bare ? undefined : tabs}
+>
   {#snippet header()}
     <span class="machine-name" data-machine>{machine}</span>
     <span class="connection" data-connection={appState.connection} role="status">{line}</span>

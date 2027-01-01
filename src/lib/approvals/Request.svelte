@@ -16,14 +16,17 @@
   import MediaFiles from './MediaFiles.svelte';
   import RequestCard from './RequestCard.svelte';
   import Said from './Said.svelte';
+  import { movedText, steady } from './steady.js';
   import {
     contextOf,
     docView,
     mediaShown,
     mediaView,
+    mono,
     originName,
     passView,
     proposalView,
+    q,
     requesterName,
     shownDocTarget,
     type Approval,
@@ -67,8 +70,8 @@
   // Media's notes and answers, and how they fit in the window.
   let decide: HTMLElement | undefined = $state();
   let fit: Fit = $state.raw({ stick: false, clear: '' });
-  // When the answers last moved because the layout changed. A press just after was meant for what was
-  // there before, so it does nothing; the first layout is no change.
+  // When the notes last went between the two layouts, which moves the answers. A press just after
+  // does nothing, by keyboard too; steady.ts has the rule for a pointer and any other move.
   let movedAt = -Infinity;
   const settling = 400;
   $effect(() => {
@@ -80,6 +83,10 @@
       fit = f;
     });
   });
+
+  // A press was dropped, as the answers had just moved.
+  let moved = $state(false);
+  const still = steady(() => (moved = true));
 
   const shown = $derived(current ?? kept);
   const mode = $derived(
@@ -108,6 +115,7 @@
 
   // Sends an answer, then takes the focus to what came of it, so it is read out and seen.
   async function send(a: string, ask: () => Promise<unknown>) {
+    moved = false;
     await answering.send(a, ask);
     await tick();
     result?.focus();
@@ -204,8 +212,6 @@
   const reviewHref = (proposal: string) =>
     `${resolve('/add/project')}?proposal=${encodeURIComponent(proposal)}`;
 
-  const q = (text: string) => ({ text });
-
   /** What came of the answer, in the request's words. */
   function doneText(a: Approval, said: string): Segment[] {
     if (a.proposal) return ['Declined. The agent was told no.'];
@@ -229,7 +235,7 @@
         : files;
     }
     const doc = a.doc!;
-    const shownDoc: Segment[] = [{ text: doc.Doc, mono: true }, ' is shown in Files.'];
+    const shownDoc: Segment[] = [mono(doc.Doc), ' is shown in Files.'];
     return always
       ? [...shownDoc, ' ', who, ' can show documents from this folder without asking.']
       : shownDoc;
@@ -249,7 +255,8 @@
 {/snippet}
 
 {#snippet sending()}
-  {#if answering.busy}<p class="sending">Sending…</p>{/if}
+  {#if answering.busy}<p class="sending">Sending…</p>
+  {:else if moved}<p class="sending" role="alert">{movedText}</p>{/if}
 {/snippet}
 
 {#snippet finished(a: Approval)}
@@ -285,7 +292,7 @@
   {@const last = v.notes.length - 1}
   {@const ids = v.notes.map((_, i) => `note-${i}`)}
   {@const once = [...offReason, ...(v.canAlways ? ids.slice(0, last) : ids)].join(' ') || undefined}
-  <div class="answers" data-answers>
+  <div class="answers" data-answers {@attach still}>
     <div class="row">
       <button
         type="button"
@@ -319,8 +326,8 @@
       >
         <!-- One element, or each part would be a flex item of the button's own. -->
         <span>
-          Always allow <bdi>{requesterName(r.Requester)}</bdi> to {always[kind]} on
-          <bdi>{originName(r.Origin, ctx)}</bdi>
+          Always allow <bdi>{q(requesterName(r.Requester)).text}</bdi> to {always[kind]} on
+          <bdi>{q(originName(r.Origin, ctx)).text}</bdi>
         </span>
       </button>
     {/if}
@@ -364,7 +371,7 @@
           <input type="text" bind:value={reason} placeholder="Optional" autocomplete="off" />
         </label>
         {@render problem()}
-        <div class="answers" data-answers>
+        <div class="answers" data-answers {@attach still}>
           <div class="row">
             {#if v.canAdd}
               <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a query -->

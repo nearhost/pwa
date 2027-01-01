@@ -1,8 +1,8 @@
 // The app's service worker: it keeps the shell, so the app opens without a network and says it
 // can't reach the machine, never a browser's error page. It precaches the build's files, the
-// static ones and index.html, and nothing else; it never answers for the core (the API, documents,
-// pairing, sign-in), keeps none of the core's answers and leaves other origins alone. See
-// #lib/offline/requests.ts for which request is whose.
+// static ones and index.html, and nothing else; it never answers for the core (the API, the files
+// agents show, pairing, sign-in), keeps none of the core's answers and leaves other origins alone.
+// See #lib/offline/requests.ts for which request is whose.
 //
 // Pushed notifications are the one thing from the core it does keep: each push is shown and then
 // kept on the device (#lib/notifications/stored.ts), so it can be read while the core can't be
