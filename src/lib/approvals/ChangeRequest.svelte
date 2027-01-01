@@ -10,10 +10,11 @@
   import { Answering } from './answer.svelte.js';
   import Dropped from './Dropped.svelte';
   import RequestCard from './RequestCard.svelte';
-  import { changeView } from './model.js';
+  import { changeView, q } from './model.js';
   import { Steady } from './steady.svelte.js';
 
   let { name }: { name: string } = $props();
+  const called = $derived(q(name).text);
 
   const machine = $derived(appState.session?.machine || 'this machine');
   const live = $derived(appState.connection === 'live');
@@ -65,7 +66,7 @@
 </script>
 
 <div class="change">
-  <h1>Change to <bdi>{name}</bdi></h1>
+  <h1>Change to <bdi>{called}</bdi></h1>
   {#if answering.done}
     <RequestCard
       icon="check"
@@ -76,7 +77,7 @@
       <p class="done" role="status" tabindex="-1" bind:this={result}>
         {answering.done === 'accept'
           ? 'Approved what .nearhostrc asks for.'
-          : `Declined. ${name} keeps serving what was approved before.`}
+          : `Declined. ${called} keeps serving what was approved before.`}
       </p>
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>
@@ -89,8 +90,8 @@
         {seen
           ? 'It ended while this page was open: it was approved or declined elsewhere, or the file changed back.'
           : status
-            ? `${name}'s .nearhostrc asks for nothing that needs approval now.`
-            : `There is no project called ${name} on ${machine}.`}
+            ? `${called}'s .nearhostrc asks for nothing that needs approval now.`
+            : `There is no project called ${called} on ${machine}.`}
       </p>
       <a class="back" href={resolve('/')}>Back to the overview</a>
     </RequestCard>

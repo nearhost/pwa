@@ -364,6 +364,37 @@ describe("a project's change", () => {
   });
 });
 
+describe('what hides in a change', () => {
+  it('is shown, wherever the file or the project says it', () => {
+    const bad = 'a\u202eb';
+    const v = changeView(
+      bad,
+      {
+        SHA256: 'abc',
+        Project: {
+          Name: bad,
+          Server: '',
+          Path: '/p',
+          Alias: `${bad}.test`,
+          Enabled: true,
+          Routes: [
+            { Port: 80, Role: 'web', Label: '', Hosts: [`${bad}.com`] },
+            { Port: 3306, Role: 'loopback', Label: bad, Hosts: null },
+          ],
+        },
+        Items: [{ Port: 80, Host: `${bad}.com`, Why: `a real domain, ${bad}`, Option: '' }],
+      },
+      [{ host: `old.${bad}`, port: 1, url: '' }],
+    );
+    const texts = [v.intro, ...v.items.flatMap((i) => [plain(i.what), i.why])];
+    for (const text of [...texts, ...v.diff.map((d) => d.text)]) {
+      expect(text).toContain('a<U+202E>b');
+      expect(text).not.toContain('\u202e');
+    }
+    expect(v.diff).toHaveLength(4);
+  });
+});
+
 describe('what waits', () => {
   const p = (extra: object = {}) =>
     ({

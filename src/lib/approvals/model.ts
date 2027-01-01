@@ -374,26 +374,26 @@ export function changeView(name: string, change: Change, current: SiteRoute[]): 
   const diff: DiffLine[] = [];
   for (const r of current) {
     if (!after.some((a) => a.host === r.host && a.port === r.port)) {
-      diff.push({ sign: '-', text: `${r.host} → port ${r.port}` });
+      diff.push({ sign: '-', text: agentText(`${r.host} → port ${r.port}`) });
     }
   }
   for (const a of after) {
     const isNew =
       !ports.has(a.port) || asked.some((it) => it.Host === a.host && it.Port === a.port);
-    diff.push({ sign: isNew ? '+' : ' ', text: `${a.host} → port ${a.port}` });
+    diff.push({ sign: isNew ? '+' : ' ', text: agentText(`${a.host} → port ${a.port}`) });
   }
   for (const r of next) {
     if (r.Role !== 'loopback') continue;
     const isNew = asked.some((it) => it.Option === 'loopback' && it.Port === r.Port);
     diff.push({
       sign: isNew ? '+' : ' ',
-      text: `localhost:${r.Port} (loopback${r.Label ? `, ${r.Label}` : ''})`,
+      text: agentText(`localhost:${r.Port} (loopback${r.Label ? `, ${r.Label}` : ''})`),
     });
   }
-  const items = (change.Items ?? []).map((it) => ({ what: itemWhat(it), why: it.Why }));
+  const items = (change.Items ?? []).map((it) => ({ what: itemWhat(it), why: agentText(it.Why) }));
   return {
     sha: change.SHA256,
-    intro: `Its .nearhostrc changed. Until you approve it, ${name} keeps serving what was approved before.`,
+    intro: `Its .nearhostrc changed. Until you approve it, ${agentText(name)} keeps serving what was approved before.`,
     items,
     diff,
   };
