@@ -5,7 +5,7 @@
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
   import { isPlain } from './items.js';
-  import { clock } from './layout.js';
+  import { clock, usualRatio } from './layout.js';
   import Media from './Media.svelte';
   import Player, { type Place } from './Player.svelte';
   import Problem from './Problem.svelte';
@@ -96,6 +96,12 @@
     void goto(href, { state: { fromCollection: true }, persistState: true });
   }
 
+  // The place's size for a problem: in the column its width is that of the 16:9 height it is given.
+  const placeWidth = $derived(width ?? height * usualRatio);
+  const placeHeight = $derived(
+    width !== undefined ? height : kind === 'audio' ? 96 : placeWidth / ratio,
+  );
+
   // A problem that comes or goes takes what had the keyboard with it, and so does another go at a
   // sound, which has a new player: what is there now has it.
   let item: HTMLLIElement;
@@ -133,8 +139,8 @@
   bind:this={item}
 >
   {#if problem}
-    <div class="place" class:sound={kind === 'audio'} data-place>
-      <Problem says={problem} {onretry} />
+    <div class="place wrong" class:sound={kind === 'audio'} data-place>
+      <Problem says={problem} width={placeWidth} height={placeHeight} {onretry} />
     </div>
     {@render words()}
   {:else if kind === 'audio'}
@@ -235,6 +241,21 @@
   .column .sound {
     height: 96px;
     aspect-ratio: auto;
+  }
+
+  /* What went wrong is there in full, whatever the size of the text. */
+  .wrong {
+    height: auto;
+    min-height: var(--height);
+  }
+
+  .column .wrong {
+    min-height: auto;
+  }
+
+  .column .sound.wrong {
+    height: auto;
+    min-height: 96px;
   }
 
   .card {

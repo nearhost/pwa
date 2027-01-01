@@ -678,6 +678,71 @@ test('what to ask for instead and Try again are both in a problem’s place, at 
   }
 });
 
+/** Every text by times larger, as a browser that enlarges text alone does it. */
+async function enlarge(page: Page, times: number) {
+  await page.evaluate((times) => {
+    const visit = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if (rule instanceof CSSStyleRule && rule.style.fontSize.endsWith('px'))
+          rule.style.fontSize = `${parseFloat(rule.style.fontSize) * times}px`;
+        if ('cssRules' in rule) visit(rule.cssRules as CSSRuleList);
+      }
+    };
+    for (const sheet of document.styleSheets) visit(sheet.cssRules);
+  }, times);
+}
+
+for (const times of [1, 1.3, 2])
+  for (const width of [320, 390])
+    test(`a problem is whole at ${width} px with text ${times} times the size`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const unread = file(sound, 'unread.mp3');
+      const { api, answers } = await open(page, collection([sound, unread, linen, demo, stack]));
+      for (const { Name } of [linen, sound, demo])
+        answers.set(Name, (route) => (isGet(route) ? route.abort() : route.fallback()));
+      api.mediaStatus['/d/C1/2/unread.mp3'] = 500;
+      api.mediaStatus['/d/C1/5/hero-stack.jpg'] = 404;
+      await page.goto('/files/m/C1');
+      await attached(api);
+      await expect(list(page).locator('[data-problem]')).toHaveCount(5);
+      const before = (await boxes(page)).map((b) => b.height);
+      await enlarge(page, times);
+      expect(
+        await page
+          .locator('[data-problem] p')
+          .first()
+          .evaluate((e) => parseFloat(getComputedStyle(e).fontSize)),
+      ).toBeCloseTo(14 * times);
+      await expect(list(page).getByRole('button', { name: 'Try again' })).toHaveCount(4);
+      await fits(page);
+      const found = await list(page)
+        .locator('[data-place]')
+        .evaluateAll((all) => {
+          const parts = all.flatMap((place) => {
+            const at = place.getBoundingClientRect();
+            return [...place.querySelectorAll('p, button')].map((e) => {
+              const own = e.getBoundingClientRect();
+              const em = parseFloat(getComputedStyle(e).fontSize);
+              return {
+                text: e.textContent,
+                cut: own.top < at.top || own.bottom > at.bottom || own.right > at.right,
+                // Words one to a line are as hard to read as cut ones.
+                squeezed: e.matches('p') && own.height > 4.6 * em,
+              };
+            });
+          });
+          const scrolls = all
+            .flatMap((place) => [...place.querySelectorAll('*')])
+            .filter((e) => e.clientHeight && e.scrollHeight > e.clientHeight + 1).length;
+          return { scrolls, wrong: parts.filter((p) => p.cut || p.squeezed) };
+        });
+      expect(found).toEqual({ scrolls: 0, wrong: [] });
+      // It grows only for the words: a sound's place is as high as its player's otherwise.
+      if (times === 1) expect(before[0]).toBe(96);
+    });
+
 test('what an agent wrote shows what it hides, in what is read out too', async ({ page }) => {
   const Files = [
     { ...linen, Name: 'a\u202eb.jpg', Caption: 'c\u200bd' },
