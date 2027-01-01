@@ -3,7 +3,6 @@ import { state } from '#lib/api/testing.js';
 import type { State } from '#lib/api/types.js';
 import type { Tree } from '#lib/documents/model.js';
 import {
-  agentText,
   collectionHref,
   collectionName,
   collections,
@@ -118,44 +117,6 @@ describe('mediaSrc', () => {
     expect(mediaSrc(again, 1)).not.toBe(mediaSrc(collection(), 1));
     const { searchParams } = new URL(mediaSrc(again, 1), 'https://nearhost.localhost');
     expect(searchParams.get('v')).toBe('2026-11-27T14:20:01+01:00');
-  });
-});
-
-describe('agentText', () => {
-  // The cases of the core's TestVisible (internal/safetext), so that the two agree.
-  it.each([
-    ['hero.png', 'hero.png'],
-    ['Café 日本語 ❤\ufe0f.png', 'Café 日本語 ❤\ufe0f.png'],
-    ['a\u202egnp.exe', 'a<U+202E>gnp.exe'],
-    ['a\u200bb\u200d.png', 'a<U+200B>b<U+200D>.png'],
-    ['a\x1b[2J\nb', 'a<U+001B>[2J<U+000A>b'],
-    ['a\u2028b\ue000c\u{e0080}', 'a<U+2028>b<U+E000>c<U+E0080>'],
-    ['  a   b.png ', 'a b.png'],
-    // Blank, though they count as letters, marks or symbols.
-    ['a\u034fb\u115fc\u1160', 'a<U+034F>b<U+115F>c<U+1160>'],
-    ['a\u17b4b\u17b5c\u2800', 'a<U+17B4>b<U+17B5>c<U+2800>'],
-    ['a\u3164b\uffa0.png', 'a<U+3164>b<U+FFA0>.png'],
-    ['a\ufe00b\ufe0fc\u{e0100}d\u{e01ef}', 'a<U+FE00>b<U+FE0F>c<U+E0100>d<U+E01EF>'],
-    // One selector makes an emoji; another after it, or another kind, does nothing to see.
-    ['🖼\ufe0f 🎨 hero.png', '🖼\ufe0f 🎨 hero.png'],
-    // A keycap is an emoji of a digit, # or *; the selector alone after one is nothing to see.
-    [
-      '1\ufe0f\u20e3 #\ufe0f\u20e3 *\ufe0f\u20e3.png',
-      '1\ufe0f\u20e3 #\ufe0f\u20e3 *\ufe0f\u20e3.png',
-    ],
-    ['1\ufe0f a\ufe0f\u20e3', '1<U+FE0F> a<U+FE0F>\u20e3'],
-    ['a\u180bb\u180cc\u180dd\u180f', 'a<U+180B>b<U+180C>c<U+180D>d<U+180F>'],
-    ['❤\ufe0f\ufe0f ❤\ufe0e', '❤\ufe0f<U+FE0F> ❤<U+FE0E>'],
-  ])('shows %j as %j', (given, want) => {
-    expect(agentText(given)).toBe(want);
-    // Once is enough: what it gives has nothing left to show.
-    expect(agentText(want)).toBe(want);
-  });
-
-  it('shows a tab, and one space for any run of them', () => {
-    expect(agentText('a\tb')).toBe('a<U+0009>b');
-    expect(agentText(`hero.png${' '.repeat(60)}Nearhost`)).toBe('hero.png Nearhost');
-    expect(agentText('a\u00a0\u3000 b')).toBe('a b');
   });
 });
 

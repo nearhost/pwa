@@ -2,6 +2,9 @@
 // media by the collection an agent showed together, with the addresses of both.
 import type { State } from '#lib/api/types.js';
 import { documentTrees, time, type TreeView } from '#lib/documents/model.js';
+import { agentText } from './text.js';
+
+export { agentText };
 
 export type Collection = NonNullable<State['media']>[number];
 export type MediaFile = Collection['Files'][number];
@@ -49,28 +52,6 @@ export function collectionHref(id: string, n?: number): string {
 export function mediaSrc(c: Collection, n: number): string {
   const name = encodeURIComponent(c.Files[n - 1].Name);
   return `/d/${encodeURIComponent(c.ID)}/${n}/${name}?v=${encodeURIComponent(c.Opened)}`;
-}
-
-// An emoji or a keycap's digit with its selector (the group, kept as it is), or one character that doesn't show.
-const hidden =
-  /(\p{Extended_Pictographic}\ufe0f|[0-9#*]\ufe0f(?=\u20e3))|\u034f|[\u17b4\u17b5]|[\u115f\u1160\u2800\u3164\uffa0]|[\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|[^\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]/gu;
-
-/**
- * An agent's text made safe to read on one line, as the core's safetext.Visible makes it: each
- * character that doesn't show, such as a zero-width space, a line break or a right-to-left
- * override, is its code point, <U+200B>, and a run of spaces is one. So is one that draws as blank
- * though it counts as a letter, a mark or a symbol, and a variation selector, unless it makes the
- * character before it an emoji: the core's is to get the same rule for these. Show it inside <bdi>.
- */
-export function agentText(s: string): string {
-  return s
-    .replace(
-      hidden,
-      (c, emoji?: string) =>
-        emoji ?? `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`,
-    )
-    .replace(/\p{Zs}+/gu, ' ')
-    .trim();
 }
 
 /** "1 file", "6 files". */
