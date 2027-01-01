@@ -14,6 +14,7 @@ import {
 } from '#lib/settings.js';
 import { apiClient, appState } from '#lib/state.svelte.js';
 import { closeDelivered } from './delivered.js';
+import { owing } from './owed.js';
 import { pushWorker } from './push-worker.js';
 import { flags, forget, setFlags, type Flags } from './stored.js';
 import { within } from './within.js';
@@ -156,45 +157,22 @@ let old = false;
 /** Whether what the core said of this device's pushes is from before the last time it was asked. */
 export const isPushOld = (): boolean => old;
 
-// What the core has still to be told: of a subscription it should push to, or that they are off.
-// That is tried again after these seconds, the last ones over and over, and sooner if the core says
-// that its config changed, as the stream attaches, or from a tap.
-const waits = [1, 2, 5, 10, 30, 60, 300];
-let owed = false;
-let tries = 0;
-let retry: ReturnType<typeof setTimeout> | undefined;
-
-/** The core knows all that it should. */
-function settled() {
-  owed = false;
-  tries = 0;
-  clearTimeout(retry);
-}
-
-/** The core couldn't be told, because of error: it is again later, if that may have passed then. */
-function owe(error: unknown) {
-  owed = true;
-  clearTimeout(retry);
-  if (error instanceof NoWorker) return;
-  const { status, retryAfter = 0 } = error instanceof ApiError ? error : { status: 0 };
-  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return;
-  retryIn(Math.max(waits[Math.min(tries++, waits.length - 1)], Math.min(retryAfter, 300)));
-}
-
-function retryIn(seconds: number) {
-  retry = setTimeout(() => {
-    // Else it is confirmed as the stream attaches.
-    if (appState.connection !== 'live') return;
-    void checkPush().then((answered) => answered || retryIn(seconds));
-  }, seconds * 1000);
-}
+// What the core has still to be told. Sooner than by itself it is as the core says that its config
+// changed, as the stream attaches, or from a tap.
+const debt = owing(() => {
+  // Else it is confirmed as the stream attaches.
+  if (appState.connection === 'live') void check(true);
+});
 
 /**
  * Asks the core whether what it says of this device's pushes is still so, and confirms them only if
  * not: it is asked at any change of the config, and mostly nothing here has changed. Gives whether
  * the core answered; if it didn't, the person isn't told, and whoever called asks again.
  */
-export async function checkPush(): Promise<boolean> {
+export const checkPush = (): Promise<boolean> => check(false);
+
+/** checkPush's own; for what is owed the core, which is then owed still if the core gives no answer. */
+async function check(forDebt: boolean): Promise<boolean> {
   const since = signedIn;
   const current = () => since === signedIn;
   let answer = true;
@@ -207,6 +185,7 @@ export async function checkPush(): Promise<boolean> {
       read = await readPush();
     } catch (error) {
       answer = !current() || refused(error);
+      if (!answer && forDebt) debt.owe(error);
       return;
     }
     if (!current() || !isNews(read)) return;
@@ -218,7 +197,7 @@ export async function checkPush(): Promise<boolean> {
 
 /** Whether read, just answered, is other than what the state goes by. */
 function isNews(read: PushInfo): boolean {
-  if (!info || old || owed) return true;
+  if (!info || old || debt.owed) return true;
   // The refusal of a subscription said so, and the core no longer does.
   if (push.state === 'through' && !read.through) return true;
   return (
@@ -252,11 +231,11 @@ async function confirm(current: () => boolean, early?: Early): Promise<string | 
   try {
     const missed = await confirmBy(early, current);
     if (!current()) return;
-    if (!missed) return settled();
-    owe(missed.error);
+    if (!missed) return debt.settled();
+    debt.owe(missed.error);
     return because(failedOff, missed.error);
   } catch (error) {
-    if (current()) owe(error);
+    if (current()) debt.owe(error, !(error instanceof NoWorker));
     throw error;
   }
 }
@@ -299,8 +278,10 @@ async function confirmBy(
   } catch (error) {
     // Anything else failed only for now: the state stays, and the next confirmation tries again.
     if (!(error instanceof SubscribeRefused)) {
-      // At launch there is no state to stay, nor once unlinked, and why must be seen.
-      if (current() && ['loading', 'through'].includes(push.state)) become('off');
+      // At launch there is no state to stay, nor once unlinked, and why must be seen. Nor are they
+      // on with nothing on the core to push to.
+      const isLost = push.state === 'on' && !read.endpoint;
+      if (current() && (isLost || ['loading', 'through'].includes(push.state))) become('off');
       throw error;
     }
     if (current()) become('stopped');
@@ -385,8 +366,17 @@ async function want(current: () => boolean): Promise<void> {
 
 const failedOff = "Couldn't turn off notifications";
 
+/**
+ * Keeps the choice in the tap itself: the turn for the rest may be long in coming, and the app closed
+ * before. It is kept again in that turn, where a failure is told.
+ */
+function keepOff() {
+  setFlags({ wanted: false }).catch(() => {});
+}
+
 /** Turns them off, or gives them up where they don't work. The core keeps the device's settings. */
 export function turnOff(): Promise<void> {
+  keepOff();
   return inTurn(failedOff, turnOff, off);
 }
 
@@ -395,9 +385,11 @@ export function turnOff(): Promise<void> {
  * next confirmation would finish it.
  */
 export function declinePush(): Promise<void> {
+  const before = wanted;
+  if (before) keepOff();
   return inTurn(failedOff, turnOff, async (current) => {
     const kept = await storage(flags());
-    if (kept.wanted && current()) await off(current);
+    if ((before || kept.wanted) && current()) await off(current);
   });
 }
 
@@ -421,13 +413,13 @@ async function off(current: () => boolean): Promise<void> {
   // They may have been on here too: the core has forgotten that, and they come through the other.
   // Waited for a while, so that whoever turned them off has the state that it leads to.
   if (!missed) {
-    settled();
+    debt.settled();
     return within(askThrough(), throughLimit, undefined);
   }
   if (!unsubscribed && wasOn) {
     await storage(setFlags({ wanted: true }));
     if (current()) wanted = true;
-  } else owe(missed.error);
+  } else debt.owe(missed.error);
   throw missed.error;
 }
 
@@ -601,7 +593,7 @@ export async function forgetPush(): Promise<void> {
   changes = [];
   unsure = false;
   old = false;
-  settled();
+  debt.settled();
   unsent = '';
   wanted = false;
   become('loading');
@@ -670,7 +662,7 @@ function haveEndpoint(endpoint: string) {
 
 /** They are on, so the overview's offer of them has been taken, whichever run got this far. */
 function turnedOn() {
-  settled();
+  debt.settled();
   become('on');
   if (!notificationsOffered()) setNotificationsOffered();
 }

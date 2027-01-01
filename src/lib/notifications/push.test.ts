@@ -555,6 +555,30 @@ describe('declinePush', () => {
   );
 });
 
+describe('what the person chose', () => {
+  it.each([
+    ['turned off', turnOff],
+    ['Not now', declinePush],
+  ])('is kept in the tap, before what is under way: %s', async (_, choose) => {
+    core.on('PUT /api/v1/push/subscription', () => problem(500, 'x'));
+    await confirmPush();
+    await turnOn();
+    expect((await flags()).wanted).toBe(true);
+    let answer!: (r: Response) => void;
+    core.on('GET /api/v1/push', () => new Promise((r) => (answer = r)));
+    const confirming = confirmPush();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    const choosing = choose();
+    await vi.waitFor(async () => expect((await flags()).wanted).toBe(false));
+    core.on('GET /api/v1/push', () => json(info()));
+    answer(json(info()));
+    await Promise.all([confirming, choosing]);
+    expect(writes().at(-1)).toBe('DELETE /api/v1/push/subscription');
+    expect(browser.subscription).toBeUndefined();
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+});
+
 describe('turnOff', () => {
   beforeEach(async () => {
     await confirmPush();
@@ -627,7 +651,8 @@ describe('a step that never settles', () => {
   it('storage, writing in turnOff', async () => {
     await confirmPush();
     await turnOn();
-    vi.mocked(store.setFlags).mockImplementationOnce(never);
+    // In the tap, and in its turn.
+    vi.mocked(store.setFlags).mockImplementationOnce(never).mockImplementationOnce(never);
     await hangs(turnOff, () => {});
     expect(push.state).toBe('on');
   });
@@ -655,7 +680,9 @@ describe('a step that never settles', () => {
 
 describe('what only failed for now', () => {
   it.each(['getSubscription', 'ready'])('is an error, not stopped: %s', async (step) => {
-    await wasOn(new Subscription('https://push.example.com/had'));
+    const had = 'https://push.example.com/had';
+    await wasOn(new Subscription(had));
+    core.on('GET /api/v1/push', () => json(info({ endpoint: had })));
     await confirmPush();
     const failing = () => Promise.reject(new DOMException('Busy', 'AbortError'));
     const ready = navigator.serviceWorker.ready;
@@ -674,6 +701,18 @@ describe('what only failed for now', () => {
     device({ serviceWorker: { ready } });
     await confirmPush();
     expect(push).toEqual({ state: 'on', error: '' });
+  });
+});
+
+describe('a subscription that the core has lost', () => {
+  it('is not on while the browser can’t make another: nothing is delivered', async () => {
+    await wasOn();
+    await confirmPush();
+    expect(push.state).toBe('on');
+    browser.subscribe.mockRejectedValueOnce(new DOMException('Busy', 'AbortError'));
+    await confirmPush();
+    expect(push.state).toBe('off');
+    expect(push.error).toContain('Busy');
   });
 });
 
@@ -1041,6 +1080,52 @@ describe('a confirmation that fails, after an unlink or as the stream attaches',
     again.ask();
     await pass(1000);
     expect(browser.subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('is tried ever less often too when the core can’t even be asked', async () => {
+    const { again } = await unlinked(broken);
+    again.ask();
+    await pass(500);
+    const at: number[] = [];
+    const answers = [
+      broken,
+      broken,
+      () => new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }),
+    ];
+    const reads = () => core.count('GET /api/v1/push');
+    const before = reads();
+    core.on('GET /api/v1/push', () => {
+      at.push(Date.now());
+      return answers.shift()?.() ?? json(info());
+    });
+    await pass(75_000);
+    expect(reads() - before).toBe(4);
+    expect(at.slice(1).map((t, i) => Math.round((t - at[i]) / 1000))).toEqual([2, 5, 60]);
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('has one next try, also when two fail together', async () => {
+    const { again } = await unlinked(broken);
+    again.ask();
+    await pass(500);
+    expect(puts()).toBe(1);
+    // The next is asked for by a config, and under way as the one that was due begins to wait.
+    let fail!: (r: Response) => void;
+    core.on('PUT /api/v1/push/subscription', () => new Promise((r) => (fail = r)));
+    again.ask(0);
+    await pass(2000);
+    expect(puts()).toBe(2);
+    core.on('GET /api/v1/push', () => {
+      core.on('GET /api/v1/push', () => json(info(sent)));
+      return broken();
+    });
+    core.on('PUT /api/v1/push/subscription', done);
+    fail(broken());
+    await pass(250);
+    const before = core.count('GET /api/v1/push');
+    await pass(60_000);
+    expect(push.state).toBe('on');
+    expect(core.count('GET /api/v1/push')).toBe(before + 1);
   });
 
   it('is tried again at once at a config, without waiting for its turn', async () => {
