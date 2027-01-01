@@ -452,6 +452,25 @@ for (const { kind, approval, route, name, done } of [
   });
 }
 
+test('what hides in the names of a request is shown, in its answers and after them too', async ({
+  page,
+}) => {
+  const names = { Doc: 'a\u202eb.md', Root: '/srv/a\u202eb', Requester: 'a\u202eb' };
+  const api = await fakeApi(page, {
+    state: { ...canvas, approvals: [requests.doc('a1', names)] },
+  });
+  api.on('POST /api/v1/documents/requests/a1/answer', () => ({ status: 204 }));
+  await page.goto('/approve/a1');
+  const main = page.locator('main');
+  await expect(main.getByRole('button', { name: /^Always allow a<U\+202E>b to/ })).toBeVisible();
+  await expect(main).toContainText('/srv/a<U+202E>b');
+  await expect(main).not.toContainText('\u202e');
+  await settled(page);
+  await main.getByRole('button', { name: /^Always allow/ }).click();
+  await expect(main.getByRole('status')).toContainText('a<U+202E>b.md is shown in Files.');
+  await expect(main).not.toContainText('\u202e');
+});
+
 // An agent can open something, and so raise or end a notice, at a moment it chooses. What is above
 // the answers must never put another one under a finger that is on its way.
 const asked = [

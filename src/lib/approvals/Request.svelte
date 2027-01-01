@@ -22,9 +22,11 @@
     docView,
     mediaShown,
     mediaView,
+    mono,
     originName,
     passView,
     proposalView,
+    q,
     requesterName,
     shownDocTarget,
     type Approval,
@@ -210,8 +212,6 @@
   const reviewHref = (proposal: string) =>
     `${resolve('/add/project')}?proposal=${encodeURIComponent(proposal)}`;
 
-  const q = (text: string) => ({ text });
-
   /** What came of the answer, in the request's words. */
   function doneText(a: Approval, said: string): Segment[] {
     if (a.proposal) return ['Declined. The agent was told no.'];
@@ -235,7 +235,7 @@
         : files;
     }
     const doc = a.doc!;
-    const shownDoc: Segment[] = [{ text: doc.Doc, mono: true }, ' is shown in Files.'];
+    const shownDoc: Segment[] = [mono(doc.Doc), ' is shown in Files.'];
     return always
       ? [...shownDoc, ' ', who, ' can show documents from this folder without asking.']
       : shownDoc;
@@ -326,8 +326,8 @@
       >
         <!-- One element, or each part would be a flex item of the button's own. -->
         <span>
-          Always allow <bdi>{requesterName(r.Requester)}</bdi> to {always[kind]} on
-          <bdi>{originName(r.Origin, ctx)}</bdi>
+          Always allow <bdi>{q(requesterName(r.Requester)).text}</bdi> to {always[kind]} on
+          <bdi>{q(originName(r.Origin, ctx)).text}</bdi>
         </span>
       </button>
     {/if}

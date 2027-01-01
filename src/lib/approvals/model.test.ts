@@ -17,9 +17,11 @@ import {
   waitsText,
   type Change,
   type DocRequest,
+  type Field,
   type MediaRequest,
   type PassRequest,
   type Proposal,
+  type Segment,
 } from './model.js';
 
 const now = Date.parse('2026-11-27T12:00:00Z');
@@ -517,5 +519,46 @@ describe('shownDocTarget', () => {
       id: 't1',
       path: 'plans/checkout.md',
     });
+  });
+});
+
+describe('what an agent wrote in a request', () => {
+  const bad = 'a\u202eb';
+  const good = 'a<U+202E>b';
+  const shownBy = (view: {
+    title: string | Segment[];
+    intro: Segment[];
+    fields: Field[];
+    notes: Segment[][];
+  }) => plain([view.title, view.intro, ...view.fields.map((f) => f.value), ...view.notes].flat());
+
+  it.each([
+    ['a document', docView(doc({ Doc: `${bad}.md`, Root: `/srv/${bad}`, Label: bad }), ctx), 5],
+    ['a passthrough', passView(pass({ Label: bad, Session: bad, Requester: bad }), ctx), 5],
+    ['a proposal', proposalView(proposal({ Name: bad, Path: `/srv/${bad}` }), ctx), 3],
+  ])('shows what it hides, in %s', (_, view, times) => {
+    const text = shownBy(view);
+    expect(text).not.toContain('\u202e');
+    expect(text.split(good).length - 1).toBe(times);
+  });
+
+  it('shows it in the list of what waits too', () => {
+    const list = waitingList(
+      state(1, {
+        approvals: [
+          { id: '1', doc: doc({ Doc: `x/${bad}.md`, Root: `/${bad}` }) },
+          { id: '2', pass: pass({ Label: bad }) },
+          { id: '3', proposal: proposal({ Name: bad, Path: `/${bad}` }) },
+          { id: '4', media: media({ Title: '', Files: files(`/${bad}/${bad}.png`) }) },
+        ],
+      }),
+      ctx,
+    );
+    expect(list).toHaveLength(4);
+    for (const { headline, detail } of list) {
+      const text = plain([...headline, ...detail]);
+      expect(text).toContain(good);
+      expect(text).not.toContain('\u202e');
+    }
   });
 });
