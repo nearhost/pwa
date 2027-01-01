@@ -1,0 +1,1 @@
+import{$ as e,G as t,K as n,N as r,W as i,j as a,mt as o,pt as s,u as c}from"./CGrHmIFg.js";import{t as l}from"./QUIVnY-1.js";import"./_wCy8YuQ.js";var u=r(`<h1>Page not found</h1> <p>Nothing in Nearhost lives at this address.</p> <p><a>Go to the overview</a></p>`,1);function d(r,d){o(d,!0);var f=u(),p=n(i(f),4),m=t(p);e(e=>c(m,`href`,e),[()=>l(`/`)]),a(r,f),s()}export{d as t};
