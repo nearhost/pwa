@@ -7,12 +7,16 @@ import { loadsAgain } from './problems.js';
 // How long the core may take to say what is wrong with a file.
 const answerWait = 15_000;
 
+// How long a file has to have been good before a failure is a new one, in ms. A browser may say
+// that it has what it needs just before the request for the rest of it breaks.
+const goodFor = 10_000;
+
 export interface Load {
   /** asking: it failed, and the core is asked why, in the place of its request. */
   phase: 'idle' | 'loading' | 'asking' | 'loaded' | 'failed';
   /** Goes up each time it is loaded afresh, and its element with it. */
   attempt: number;
-  /** The attempt is one made by itself, after a failure that nothing explained. */
+  /** One was made by itself, after a failure that nothing explained, and hasn't proved good yet. */
   second: boolean;
   /** Failed: the status the core gave, undefined without an answer. */
   status?: number;
@@ -29,6 +33,8 @@ export class Loads {
   // How often each gave up its request, for others or to start afresh, the last to do so last.
   #gaveUp = new Map<string, number>();
   #questions = new Map<string, AbortController>();
+  // Since when each has been good, as it was loaded last.
+  #goodSince = new Map<string, number>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
   #wanted: string[] = [];
   #sounding: string | undefined;
@@ -86,7 +92,9 @@ export class Loads {
   /** What the page needs of it is here, whoever asked for it. */
   ready(src: string) {
     this.#finish(src);
-    this.#set(src, { phase: 'loaded', second: false });
+    // It is told of again at each place that a video goes to.
+    if (!this.#goodSince.has(src)) this.#goodSince.set(src, performance.now());
+    this.#set(src, { phase: 'loaded' });
     this.#choose();
   }
 
@@ -97,7 +105,7 @@ export class Loads {
     if (this.#sounding === src) this.#sounding = undefined;
     const now = performance.now();
     this.#running.set(src, { started: this.#running.get(src)?.started ?? now, moved: now });
-    this.#set(src, { phase: 'asking' });
+    this.#set(src, { phase: 'asking', second: this.#isSecond(src) });
     const question = new AbortController();
     this.#questions.set(src, question);
     const timer = setTimeout(() => question.abort(), answerWait);
@@ -153,7 +161,8 @@ export class Loads {
 
   /** A loaded file whose element isn't kept: it loads again when it is wanted. */
   forget(src: string) {
-    if (this.get(src).phase === 'loaded') this.#set(src, { phase: 'idle' });
+    if (this.get(src).phase !== 'loaded') return;
+    this.#set(src, { phase: 'idle', second: this.#isSecond(src) });
   }
 
   /** A sound started or stopped playing: it holds a stream like any load. */
@@ -176,6 +185,13 @@ export class Loads {
     this.#files.set(src, { ...this.get(src), ...change });
   }
 
+  // Whether another failure would be the second, as the load that was good until now ends.
+  #isSecond(src: string): boolean {
+    const since = this.#goodSince.get(src) ?? Infinity;
+    this.#goodSince.delete(src);
+    return this.get(src).second && performance.now() - since < goodFor;
+  }
+
   #finish(src: string) {
     if (this.#running.delete(src)) this.#quietSince = performance.now();
   }
@@ -190,6 +206,7 @@ export class Loads {
     this.#questions.delete(src);
     this.#running.delete(src);
     this.#gaveUp.delete(src);
+    this.#goodSince.delete(src);
     if (left) this.#files.set(src, left);
     else this.#files.delete(src);
   }

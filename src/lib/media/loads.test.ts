@@ -147,3 +147,63 @@ describe('Loads', () => {
     expect(l.loads.get(first).phase).toBe('idle');
   });
 });
+
+describe('a file that breaks after it seemed to be here', () => {
+  const src = '/1?v=1';
+  let heads = 0;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    heads = 0;
+    vi.stubGlobal('fetch', () => {
+      heads++;
+      return Promise.resolve({ status: 200 });
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  // A browser can tell that it has its place (seeked, suspend) just before the request for the
+  // rest of it breaks.
+  const breaks = async (loads: Loads) => {
+    loads.ready(src);
+    vi.advanceTimersByTime(50);
+    await loads.fail(src, 2);
+  };
+
+  it('is loaded once more by itself, and not again and again', async () => {
+    const loads = new Loads();
+    loads.want([src]);
+    await breaks(loads);
+    expect(loads.get(src)).toMatchObject({ phase: 'loading', attempt: 1 });
+    await breaks(loads);
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', status: 200 });
+    expect(heads).toBe(2);
+    loads.stop();
+  });
+
+  it('has another go when it had been good for a while, told of or not since', async () => {
+    const loads = new Loads();
+    loads.want([src]);
+    await breaks(loads);
+    loads.ready(src);
+    vi.advanceTimersByTime(20_000);
+    // Each place it goes to says so again.
+    await breaks(loads);
+    expect(loads.get(src)).toMatchObject({ phase: 'loading', attempt: 2 });
+    await breaks(loads);
+    expect(loads.get(src).phase).toBe('failed');
+    loads.stop();
+  });
+
+  it('has another go when it is asked for', async () => {
+    const loads = new Loads();
+    loads.want([src]);
+    await breaks(loads);
+    await breaks(loads);
+    loads.retry(src);
+    await breaks(loads);
+    expect(loads.get(src).phase).toBe('loading');
+    loads.stop();
+  });
+});

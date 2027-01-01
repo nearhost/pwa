@@ -1358,21 +1358,48 @@ test('a strip of videos has only those in view and a few beside them', async ({ 
   }
 });
 
-test('a video that breaks each time at a later place isn’t loaded again and again', async ({
-  page,
-}) => {
-  const { answers, askedFor } = await serve(page, collection([demo]));
-  answers.set(demo.Name, (route) =>
-    /^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')
-      ? route.abort()
-      : route.fallback(),
+/**
+ * The browser says that a video is at its place before it has asked for what is there, as WebKit
+ * does on a slow machine: what breaks then had seemed to be loaded.
+ */
+async function settlesEarly(page: Page) {
+  await page.addInitScript(() =>
+    Object.defineProperty(HTMLMediaElement.prototype, 'seeking', { get: () => false }),
   );
-  await page.goto('/files/m/C1/1');
-  await expect(stage(page).locator('video, [data-problem]')).toHaveCount(1);
-  await page.waitForTimeout(2000);
-  // The strip's still of it is a request of its own, with as many.
-  expect(askedFor(demo.Name, 'HEAD').length).toBeLessThanOrEqual(4);
-});
+}
+
+for (const early of [false, true])
+  test(`a video that breaks each time at a later place${early ? ', after it seemed to be there,' : ''} isn’t loaded again and again`, async ({
+    page,
+    browserName,
+  }) => {
+    if (early) await settlesEarly(page);
+    const { asked, answers, askedFor } = await serve(page, collection([demo]));
+    let broken = 0;
+    answers.set(demo.Name, async (route) => {
+      if (!/^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')) return route.fallback();
+      broken++;
+      if (early) await new Promise((done) => setTimeout(done, 300));
+      await route.abort();
+    });
+    await page.goto('/files/m/C1/1');
+    await expect(stage(page).locator('video, [data-problem]')).toHaveCount(1);
+    // WebKit asks for a later place on Linux, which CI runs, though not on a Mac.
+    if (browserName === 'webkit' && process.platform === 'linux')
+      await expect.poll(() => broken).toBeGreaterThan(0);
+    const questions = () => askedFor(demo.Name, 'HEAD').map((q) => q.query);
+    if (broken > 0) {
+      await expect(stage(page)).toContainText('This device can’t play this video');
+      // The strip's still of it is a load of its own, with its own second try.
+      await expect.poll(() => questions().length).toBe(4);
+    }
+    // That is the end of it.
+    await quiet(asked);
+    const before = asked.length;
+    await page.waitForTimeout(3000);
+    expect(asked.slice(before)).toEqual([]);
+    for (const query of questions()) expect(questions().filter((q) => q === query)).toHaveLength(2);
+  });
 
 test('a video has its turn until the browser has gone to its place', async ({ page }) => {
   await page.addInitScript(() => {
