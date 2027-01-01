@@ -282,3 +282,42 @@ it.each([
   g.down(2, 20, 20, 1000);
   expect(g.drag(2, 2000, 20, 1050).view.scale).toBe(5);
 });
+
+it('a finger that is cancelled leaves a picture that is almost whole whole', () => {
+  const g = new Gestures(box);
+  g.down(1, 150, 100, 0);
+  g.down(2, 250, 100, 0);
+  expect(g.drag(2, 254, 100, 50).view.scale).toBeGreaterThan(1);
+  g.cancel(1);
+  expect(g.cancel(2).view).toEqual(whole);
+});
+
+it('a finger that is lost counts no more once it is cleared, and the tap before it does', () => {
+  const g = new Gestures(box);
+  g.down(7, 10, 10, 0);
+  g.clear();
+  expect(g.fingers).toBe(0);
+  expect(swipe(g, [200, 100], [140, 100], { at: 1000 }).move).toBe('next');
+  tap(g, 200, 100, 2000);
+  g.clear();
+  expect(tap(g, 200, 100, 2150).view.scale).toBe(2.5);
+});
+
+describe('by steps', () => {
+  it('zooms about the middle of what is in view, as far as it goes', () => {
+    const g = new Gestures(box);
+    expect(g.step(1).view).toEqual({ scale: 1.5, x: 0, y: 0 });
+    expect(swipe(g, [200, 100], [250, 100]).view).toEqual({ scale: 1.5, x: 50, y: 0 });
+    expect(g.step(1).view).toEqual({ scale: 2.25, x: 75, y: 0 });
+    for (let i = 0; i < 5; i++) g.step(1);
+    expect(g.step(1).view.scale).toBe(5);
+    for (let i = 0; i < 5; i++) g.step(-1);
+    expect(g.step(-1).view).toEqual(whole);
+  });
+
+  it('is whole again at once, and what can’t be zoomed stays so', () => {
+    const g = zoomed(50, 50);
+    expect(g.fit().view).toEqual(whole);
+    expect(new Gestures(box, { zooms: false }).step(1).view).toEqual(whole);
+  });
+});

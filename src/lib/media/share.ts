@@ -7,6 +7,25 @@ export const tooLarge =
   'This file is too large to share from here. Open it in the browser instead.';
 export const refused = 'This file can’t be shared from here. Open it in the browser instead.';
 
+/** The body of an answer; undefined when it is larger than most, and no more of it is read then. */
+export async function readUpTo(answer: Response, most: number): Promise<Blob | undefined> {
+  const type = answer.headers.get('Content-Type') ?? '';
+  const reader = answer.body?.getReader();
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  // The size isn't always told beforehand.
+  let size = Number(answer.headers.get('Content-Length'));
+  if (size <= most) size = 0;
+  while (reader && size <= most) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(parts, { type });
+    parts.push(value);
+    size += value.byteLength;
+  }
+  if (!reader) return new Blob([], { type });
+  void reader.cancel().catch(() => {});
+  return undefined;
+}
+
 // The core's, for the files it takes as media.
 const types: Record<string, string> = {
   png: 'image/png',

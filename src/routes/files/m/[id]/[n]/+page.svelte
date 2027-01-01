@@ -10,7 +10,7 @@
   import { isConnected } from '#lib/files/back.svelte.js';
   import { collectionHref, findCollection, nameOf } from '#lib/files/model.js';
   import Bar from '#lib/media/Bar.svelte';
-  import { itemAt, itemsOf } from '#lib/media/items.js';
+  import { isPlain, itemAt, itemsOf } from '#lib/media/items.js';
   import { keptOf } from '#lib/media/kept.js';
   import Missing from '#lib/media/Missing.svelte';
   import Served from '#lib/media/Served.svelte';
@@ -56,38 +56,42 @@
     (find('[data-stage]') ?? find('[data-back]'))?.focus({ preventScroll: true });
   });
 
-  // Keeps what has the keyboard, such as the button that was pressed.
+  // Keeps what has the keyboard, such as the button that was pressed, and what the entry in the
+  // history says.
   function go(to: number) {
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped
-    return goto(collectionHref(id, to), { replaceState: true, reset: false });
+    return goto(collectionHref(id, to), {
+      replaceState: true,
+      reset: false,
+      state: page.state,
+      persistState: true,
+    });
   }
   // Where it is on its way to: keys may come faster than pages.
   let heading: number | undefined;
-  async function move(by: 1 | -1) {
-    if (!item) return;
-    const to = (heading ?? item.n) + by;
-    if (to < 1 || to > items.length) return;
+  function move(by: 1 | -1) {
+    if (item) void open((heading ?? item.n) + by);
+  }
+  async function open(to: number) {
+    if (closing || to < 1 || to > items.length) return;
     heading = to;
     // Another may overtake it.
     await go(to).catch(() => {});
     if (heading === to) heading = undefined;
   }
 
-  // Whether the entry before this one in the history is the collection's.
-  let fromCollection = false;
-  afterNavigate((navigation) => {
-    const { from } = navigation;
-    if (from?.route.id === '/files/m/[id]/[n]' && from.params?.id === id) return;
-    const forward = navigation.type !== 'popstate' || navigation.delta === 1;
-    fromCollection = forward && from?.route.id === '/files/m/[id]' && from.params?.id === id;
-  });
+  // On its way to the collection: another Escape would go back once more, past it.
+  let closing = false;
+  afterNavigate(() => (closing = false));
   function close() {
-    if (fromCollection) return history.back();
+    if (closing) return;
+    closing = true;
+    if (page.state.fromCollection) return history.back();
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped
-    void goto(collectionHref(id), { replaceState: true });
+    goto(collectionHref(id), { replaceState: true }).catch(() => (closing = false));
   }
   function back(e: MouseEvent) {
-    if (!found || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!found || !isPlain(e)) return;
     e.preventDefault();
     close();
   }
@@ -109,11 +113,16 @@
     // In a player they seek.
     if (!by || (e.target as Element).closest?.('video, input, [data-player]')) return;
     e.preventDefault();
-    void move(by);
+    move(by);
   }
 
-  // Why the file in view wasn't shared.
-  let unshared = $state<{ src: string; why: string }>();
+  // Why the file in view wasn't shared, until another is.
+  let unshared = $state('');
+  const src = $derived(item?.src);
+  $effect(() => {
+    void src;
+    return () => (unshared = '');
+  });
 </script>
 
 <svelte:window
@@ -122,6 +131,18 @@
   onkeydown={pressed}
   onfocusin={(e) => (focused = e.target as Element)}
 />
+
+{#snippet count(n: number)}<span class="count">{n} of {items.length}</span>{/snippet}
+{#snippet mover(by: 1 | -1, ends: boolean)}
+  <button
+    type="button"
+    aria-label={by === 1 ? 'Next file' : 'Previous file'}
+    aria-disabled={ends}
+    onclick={() => move(by)}
+  >
+    <Icon name={by === 1 ? 'forward' : 'back'} size={20} stroke={2} />
+  </button>
+{/snippet}
 
 <Bar
   href={found ? collectionHref(id) : resolve('/files')}
@@ -134,30 +155,45 @@
     {#if item?.caption}<span class="name"><bdi>{item.name}</bdi></span>{/if}
   {/snippet}
   {#if found && item}
-    {@const { src } = item}
-    {#if !phone || short}<span class="count">{item.n} of {items.length}</span>{/if}
-    {#key src}
+    {#if short}
+      <!-- There is no room for the strip, nor for buttons beside the file. -->
+      <div class="moves">
+        {@render mover(-1, item.n === 1)}
+        {@render count(item.n)}
+        {@render mover(1, item.n === items.length)}
+      </div>
+    {:else if !phone}{@render count(item.n)}{/if}
+    {#key item.src}
       <ShareButton
         file={found.Files[item.n - 1]}
-        {src}
+        src={item.src}
         server={whereOf(found.Server, machine)}
         connected={isConnected(found.Server)}
-        onsay={(why) => (unshared = { src, why })}
+        onsay={(why) => (unshared = why)}
       />
     {/key}
     <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the core's address for the file, not an app route -->
-    <a class="open" href={src} target="_blank" rel="noopener" aria-label="Open in browser">
+    <a class="open" href={item.src} target="_blank" rel="noopener" aria-label="Open in browser">
       <Icon name="external" size={20} stroke={2} />
     </a>
   {/if}
 </Bar>
 <div class="unshared" role="status">
-  {#if unshared?.why && unshared.src === item?.src}<p>{unshared.why}</p>{/if}
+  {#if unshared}<p>{unshared}</p>{/if}
 </div>
 <Served {id} {found} {machine} says={short}>
   {#snippet children(collection)}
     {#if item}
-      <Viewer {collection} {items} at={item.n - 1} {machine} {phone} {short} onmove={move} />
+      <Viewer
+        {collection}
+        {items}
+        at={item.n - 1}
+        {machine}
+        {phone}
+        {short}
+        onmove={move}
+        onopen={open}
+      />
     {:else}
       <Missing
         says="This file isn’t in the collection"
@@ -186,6 +222,24 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .moves {
+    flex: none;
+    display: flex;
+    align-items: center;
+  }
+
+  .moves .count {
+    padding: 0 2px;
+  }
+
+  /* So narrow as well as low, the title needs the room more. */
+  @media (max-width: 399px) {
+    .moves .count {
+      display: none;
+    }
+  }
+
+  .moves button,
   .open {
     flex: none;
     display: flex;
@@ -193,6 +247,10 @@
     justify-content: center;
     width: 44px;
     height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
     border-radius: var(--nh-radius-m);
     color: var(--nh-text);
     transition:
@@ -200,14 +258,23 @@
       background-color 150ms ease-out;
   }
 
+  .moves button[aria-disabled='true'] {
+    color: var(--nh-faint);
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .moves button:not([aria-disabled='true']):hover,
   .open:hover {
     background: var(--nh-raised);
   }
 
+  .moves button:not([aria-disabled='true']):active,
   .open:active {
     transform: scale(0.96);
   }
 
+  .moves button:focus-visible,
   .open:focus-visible {
     outline: 2px solid var(--nh-accent);
     outline-offset: 2px;

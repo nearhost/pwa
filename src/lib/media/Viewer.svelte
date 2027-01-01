@@ -27,6 +27,7 @@
     phone,
     short,
     onmove,
+    onopen,
   }: {
     collection: Collection;
     items: Item[];
@@ -38,12 +39,18 @@
     short: boolean;
     /** Asks for the file by that many further on. */
     onmove: (by: 1 | -1) => void;
+    /** Asks for a file by its number, from 1. */
+    onopen: (n: number) => void;
   } = $props();
 
   // The lowest part of a video, in px, where a finger is for its controls.
   const controls = 72;
 
   const item = $derived(items[at]);
+  // The item is another object each time anything comes from the core. What is to last as long as
+  // the file does goes by these, which are the same until it is another.
+  const src = $derived(item.src);
+  const kind = $derived(item.kind);
 
   // A video's small picture is a request of its own, and so has an address of its own.
   const stillOf = (t: Item) => (t.kind === 'video' ? `${t.src}&still=1` : t.src);
@@ -75,15 +82,15 @@
 
   // One that is left has no element any more, and loads again when it is gone back to.
   $effect(() => {
-    const { kind, src } = item;
-    if (kind !== 'image') return () => loads.forget(src);
+    const left = src;
+    if (kind !== 'image') return () => loads.forget(left);
   });
 
   // The strip waits for the file in view, but not for good for one that may never come.
   let late = $state<string>();
   $effect(() => {
-    const { src } = item;
-    const timer = setTimeout(() => (late = src), stallAfter);
+    const waited = src;
+    const timer = setTimeout(() => (late = waited), stallAfter);
     return () => clearTimeout(timer);
   });
   const others = $derived(
@@ -123,7 +130,8 @@
   // The fingers, or the mouse, that are down.
   let down = $state(0);
   const zooms = $derived(item.kind === 'image' && phase === 'loaded');
-  const subject = $derived(`${zooms} ${item.key}`);
+  // Another file, or the same in another element: the fingers on the one before won't be heard of.
+  const subject = $derived(`${zooms} ${!!problem} ${loads.address(src)} ${item.key}`);
   $effect.pre(() => {
     void subject;
     gestures = untrack(() => new Gestures(box, { stage: stageWidth, zooms }));
@@ -140,6 +148,11 @@
     return [e.clientX - (at?.left ?? 0), e.clientY - (at?.top ?? 0)];
   }
   function pressed(e: PointerEvent) {
+    // The first finger there is: any before it is gone, though its end never came.
+    if (e.isPrimary) {
+      gestures.clear();
+      down = 0;
+    }
     const on = e.target as Element;
     if (on.closest('button, input')) return;
     const mouse = e.pointerType === 'mouse';
@@ -161,6 +174,15 @@
     view = gesture.view;
     // A mouse has the buttons for it.
     if (gesture.move && e.pointerType !== 'mouse') onmove(gesture.move === 'next' ? 1 : -1);
+  }
+
+  function keyed(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !zooms) return;
+    // Plus is above the equals sign on many a keyboard.
+    const way = ({ '+': 1, '=': 1, '-': -1 } as const)[e.key];
+    if (!way && e.key !== '0') return;
+    e.preventDefault();
+    view = (way ? gestures.step(way) : gestures.fit()).view;
   }
 
   // What had the keyboard may go, as Try again does once it is pressed: the stage has it then, and
@@ -195,14 +217,17 @@
 
 <p class="visually-hidden" role="status">{said}</p>
 
-<!-- The pointer does nothing here that the buttons, the strip and the keys don't. -->
+<svelte:window onkeydown={keyed} />
+
+<!-- All that the pointer does here the buttons, the strip or the keys do too, but for moving a
+     zoomed picture about. What it holds says its own name. -->
 <div
   class="stage"
   data-stage
   class:arrows
   class:clear={short && item.kind !== 'image'}
   role="group"
-  aria-label={item.called}
+  aria-label="File in view"
   tabindex="-1"
   bind:this={stage}
   bind:clientWidth={stageWidth}
@@ -308,6 +333,7 @@
     sizeOf={({ key }) => sizes.get(key)}
     onsize={sized}
     onnear={(now) => (near = now)}
+    {onopen}
   />
 {/if}
 

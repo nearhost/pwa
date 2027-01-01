@@ -5,7 +5,7 @@
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
   import { failureOf, failureText } from './problems.js';
-  import { mostToShare, refused, sharesFile, tooLarge, typeOf } from './share.js';
+  import { mostToShare, readUpTo, refused, sharesFile, tooLarge, typeOf } from './share.js';
 
   let {
     file,
@@ -42,12 +42,11 @@
       const answer = await fetch(src, { signal: asking.signal });
       status = answer.status;
       if (answer.ok) {
-        if (Number(answer.headers.get('Content-Length')) > mostToShare) {
-          asking.abort();
-          onsay(tooLarge);
+        const body = await readUpTo(answer, mostToShare);
+        if (!body) {
+          if (!gone) onsay(tooLarge);
           return undefined;
         }
-        const body = await answer.blob();
         return new File([body], file.Name, { type: typeOf(file.Name) || body.type });
       }
     } catch {

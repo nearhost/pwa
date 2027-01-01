@@ -1,8 +1,10 @@
 <script lang="ts">
   // One file of a collection in its place: a picture or a video's still that opens the viewer, a
   // sound that plays here, or what went wrong. The place is the page's to give (Grid.svelte).
+  import { goto } from '$app/navigation';
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
+  import { isPlain } from './items.js';
   import { clock } from './layout.js';
   import Media from './Media.svelte';
   import Player, { type Place } from './Player.svelte';
@@ -86,6 +88,14 @@
       .join(', '),
   );
 
+  // The viewer's entry in the history says that the collection's is before it, after a reload too.
+  function opened(e: MouseEvent) {
+    if (!isPlain(e)) return;
+    e.preventDefault();
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped (collectionHref)
+    void goto(href, { state: { fromCollection: true }, persistState: true });
+  }
+
   // A problem that comes or goes takes what had the keyboard with it: what is there now has it.
   let item: HTMLLIElement;
   let within = false;
@@ -143,7 +153,7 @@
     {@render words()}
   {:else}
     <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped (collectionHref) -->
-    <a {href} aria-label={label}>
+    <a {href} aria-label={label} onclick={opened}>
       <span class="place picture" data-place>
         {#if load}
           <Media {kind} {src} {ondetails} {onprogress} {onready} {onfail} {onundecodable} />

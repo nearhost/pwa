@@ -15,6 +15,8 @@ declare global {
       saved?: boolean;
       /** The files were just allowed: until the state has them, they are opening, not gone. */
       opening?: boolean;
+      /** A file opened from its collection, which is the entry before this one in the history. */
+      fromCollection?: boolean;
     }
     // interface Platform {}
   }

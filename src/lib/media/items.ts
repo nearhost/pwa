@@ -48,3 +48,8 @@ export function itemsOf(collection: Collection): Item[] {
 export function itemAt(items: Item[], n: string): Item | undefined {
   return /^[1-9]\d*$/.test(n) ? items[Number(n) - 1] : undefined;
 }
+
+/** Whether a click on a link is one to follow it here, and not in another tab, say. */
+export function isPlain(e: MouseEvent): boolean {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+}

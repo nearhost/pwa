@@ -14,6 +14,7 @@ const tapsWithin = 300;
 const tapsApart = 30;
 const tapZoom = 2.5;
 const mostZoom = 5;
+const keyZoom = 1.5;
 // A finger that moves less than this is a tap. So close to unzoomed, a picture is unzoomed.
 const still = 10;
 const almostWhole = 1.05;
@@ -105,7 +106,7 @@ export class Gestures {
     this.#anchor();
     const alone = this.#alone;
     this.#alone = undefined;
-    if (this.#fingers.size === 0 && this.#view.scale < almostWhole) this.#show(1, 0, 0);
+    this.#rest();
     if (!alone) return this.#now();
 
     const tap = this.#tap;
@@ -134,6 +135,31 @@ export class Gestures {
   cancel(id: number): Gesture {
     this.#fingers.delete(id);
     this.#alone = this.#tap = undefined;
+    this.#rest();
+    this.#anchor();
+    return this.#now();
+  }
+
+  /** None is down, whatever became of them. A tap before this may still be the first of two. */
+  clear(): void {
+    this.#fingers.clear();
+    this.#alone = undefined;
+    this.#rest();
+  }
+
+  /** A step larger or smaller, as by a key: what is in the middle stays there. */
+  step(way: 1 | -1): Gesture {
+    const centre = { x: this.#box.width / 2, y: this.#box.height / 2 };
+    const scale = between(this.#view.scale * keyZoom ** way, 1, this.#most);
+    if (scale < almostWhole) return this.fit();
+    this.#zoom(this.#view, scale, centre, centre);
+    this.#anchor();
+    return this.#now();
+  }
+
+  /** All of it in view again. */
+  fit(): Gesture {
+    this.#show(1, 0, 0);
     this.#anchor();
     return this.#now();
   }
@@ -151,6 +177,10 @@ export class Gestures {
     );
     this.#anchor();
     return this.#now();
+  }
+
+  #rest() {
+    if (this.#fingers.size === 0 && this.#view.scale < almostWhole) this.#show(1, 0, 0);
   }
 
   #now(): Gesture {

@@ -3,7 +3,7 @@
   // pictures are the files themselves, so only those near the part of the row in view are wanted.
   import { onDestroy, tick, untrack } from 'svelte';
   import Icon from '#lib/ui/Icon.svelte';
-  import type { Item } from './items.js';
+  import { isPlain, type Item } from './items.js';
   import type { Size } from './kept.js';
   import { thumbRatio } from './layout.js';
   import type { Loads } from './loads.svelte.js';
@@ -17,6 +17,7 @@
     sizeOf,
     onsize,
     onnear,
+    onopen,
   }: {
     items: Item[];
     /** Which of them is in view, from 0. */
@@ -28,7 +29,13 @@
     onsize: (item: Item, size: Size) => void;
     /** Told which are near the part in view, the nearest to the file in view first. */
     onnear: (near: Item[]) => void;
+    /** Asks for a file by its number, from 1. */
+    onopen: (n: number) => void;
   } = $props();
+
+  // How far out of view a video still has its small picture, in px: about two of them. A device has
+  // only so many videos at once.
+  const beside = 112;
 
   let row = $state<HTMLElement>();
   let width = $state(0);
@@ -55,16 +62,22 @@
       const box = row.children[i]?.getBoundingClientRect();
       if (!box) return;
       const off = Math.max(0, box.left - view.right, view.left - box.right);
-      if (off < width / 2) near.push({ item, from: Math.abs(i - at) });
-      // A device has only so many videos at once.
-      else if (item.kind === 'video' && off > 2 * width) loads.forget(stillOf(item));
+      const video = item.kind === 'video';
+      if (off < (video ? beside : width / 2)) near.push({ item, from: Math.abs(i - at) });
+      else if (video) loads.forget(stillOf(item));
     }
     onnear(near.sort((a, b) => a.from - b.from).map(({ item }) => item));
   }
 
-  // The file in view is in the middle, as far as the row goes.
+  // The items are others each time anything comes from the core, with other addresses perhaps.
   $effect(() => {
-    void [items, width, at];
+    void items;
+    void tick().then(look);
+  });
+  // The file in view is in the middle, as far as the row goes, until someone scrolls it.
+  const arranged = $derived(`${width} ${items[at].key} ${items.map(({ key }) => key).join('\n')}`);
+  $effect(() => {
+    void arranged;
     void tick().then(() => {
       const thumb = row?.children[at];
       if (!row || !thumb) return;
@@ -88,15 +101,17 @@
 <nav aria-label="Files" bind:this={row} bind:clientWidth={width} onscroll={scrolled}>
   {#each items as item, i (item.key)}
     {@const still = stillOf(item)}
-    <!-- Moving on replaces the address, so that Back leads to the collection. -->
     <!-- eslint-disable svelte/no-navigation-without-resolve -- the app's own path, escaped (collectionHref) -->
     <a
       href={item.href}
       aria-label={item.called}
       aria-current={i === at ? 'true' : undefined}
       style:--ratio={ratioOf(item)}
-      data-sveltekit-replacestate
-      data-sveltekit-reset="false"
+      onclick={(e) => {
+        if (!isPlain(e)) return;
+        e.preventDefault();
+        onopen(item.n);
+      }}
     >
       {#if item.kind === 'audio'}
         <Icon name="audio" size={22} />
