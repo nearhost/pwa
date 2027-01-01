@@ -2467,4 +2467,17 @@ test.describe('as the core is linked or unlinked while the app is open', () => {
     expect(await changes.jsonValue()).toEqual([]);
     await expect(row).toBeFocused();
   });
+
+  test('a change that comes by itself takes no focus in the settings', async ({ page }) => {
+    const app = await openAt(page, settingsPage);
+    await expect(toggle(page, device)).toBeChecked();
+    join(app);
+    await say(app, 'config');
+    await expect(page.getByText(throughLeto)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).not.toBeFocused();
+    delete app.api.push.info!.through;
+    await say(app, 'config');
+    await expect(toggle(page, device)).toBeChecked();
+    await expect(page.getByRole('heading', { level: 1 })).not.toBeFocused();
+  });
 });

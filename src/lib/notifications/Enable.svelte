@@ -46,6 +46,8 @@
     if (turning) return;
     turning = true;
     const before = push.state;
+    // As it is now: in the settings, turning them on takes all of this away.
+    const close = onclose;
     try {
       // Called in the tap itself: it asks for the permission before anything else.
       await turnOn();
@@ -55,9 +57,9 @@
     await tick();
     // Unless the person has gone on to something else meanwhile.
     if (document.activeElement !== document.body) return;
-    if (!shown) onclose?.();
+    if (!what) close?.();
     // The button has gone, and what is said in its place is the answer to the tap.
-    else if (push.state !== before) what?.focus();
+    else if (push.state !== before) what.focus();
   }
 
   function dismiss() {

@@ -18,6 +18,7 @@ import {
   isAnothers,
   isRead,
   markedRead,
+  sameRecord,
   withStored,
   type Ref,
   type Shown,
@@ -72,9 +73,15 @@ export const notifications = {
 /** Whether n, such as one that was pushed, is known to be read. */
 export const isKnownRead = (n: Ref): boolean => isRead(history, n);
 
-/** Marks as read the one that is open, unless the core would take its ID for another's. */
+/**
+ * Marks as read the one that is open, unless the core would take its ID for another's. Only the
+ * list tells that, so a pushed one that isn't in it waits until it is loaded, and is forgotten with
+ * the page if it never is.
+ */
 export function markOpen(n: Ref) {
-  if (!isAnothers(history, n)) void markRead([n.id]);
+  const isKnown = !n.core || status === 'loaded' || history.items.some((i) => sameRecord(i, n));
+  if (!isKnown) unsorted.push(n);
+  else if (!isAnothers(history, n)) void markRead([n.id]);
 }
 
 /** The list with what this device kept of the pushes it lacks. */
@@ -94,6 +101,8 @@ const waiting = new Set<() => void>();
 // What was read here and the core hasn't been told.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing renders it
 const untold = new Set<string>();
+// Those opened here before the list could tell whose their IDs are.
+let unsorted: Ref[] = [];
 // Every ID that has come, on the stream or in an answer: an envelope with one of them is no news.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing renders it
 const seen = new Set<string>();
@@ -160,6 +169,7 @@ async function fetchNow(mine: number): Promise<void> {
     for (const n of answer.notifications) seen.add(n.id);
     status = 'loaded';
     error = '';
+    for (const n of unsorted.splice(0)) markOpen(n);
   } catch (e) {
     if (mine !== fetches) return newest;
     const answered = e instanceof ApiError ? e.status : 0;
@@ -207,6 +217,7 @@ export function forgetNotifications() {
   newest = undefined;
   since = undefined;
   untold.clear();
+  unsorted = [];
   seen.clear();
   history = emptyHistory;
   status = 'waiting';

@@ -13,7 +13,9 @@ import type { NotificationRecord } from '#lib/api/types.js';
 import { startState } from '#lib/state.svelte.js';
 import {
   forgetNotifications,
+  isKnownRead,
   load,
+  markOpen,
   markRead,
   notifications,
   startNotifications,
@@ -366,5 +368,59 @@ describe('markRead', () => {
     FakeEventSource.last.send({ seq: 1, kind: 'reset' });
     await settle();
     expect(bodies()).toHaveLength(1);
+  });
+});
+
+describe('markOpen', () => {
+  const mini = { kind: 'machine', name: 'mini' } as const;
+  const pushed = { id: 'a', core: 'core-2', source: { kind: 'token', name: 'ci' } as const };
+  const told = () =>
+    core.calls.filter((c) => c.path.endsWith('/notifications/read')).map((c) => c.body);
+
+  it('waits for the list, and marks nothing of another with that ID', async () => {
+    const answers = byHand();
+    await start();
+    markOpen(pushed);
+    await settle();
+    expect(told()).toEqual([]);
+    expect(isKnownRead({ id: 'a' })).toBe(false);
+    answers[0](list(record('a')));
+    await settle();
+    expect(told()).toEqual([]);
+    expect(notifications.unread).toBe(1);
+  });
+
+  it('marks it once the list has come, if its ID is its own there or gone', async () => {
+    const answers = byHand();
+    await start();
+    markOpen({ id: 'a', core: 'core-1', source: mini });
+    markOpen({ ...pushed, id: 'b' });
+    await settle();
+    expect(told()).toEqual([]);
+    answers[0](list(record('a')));
+    await settle();
+    expect(notifications.unread).toBe(0);
+    expect(told().sort()).toEqual(['{"ids":["a"]}', '{"ids":["b"]}']);
+  });
+
+  it('marks nothing while the list never comes, nor after signing out', async () => {
+    core.on(path, () => problem(500, 'control.internal'));
+    await start();
+    markOpen(pushed);
+    await settle();
+    expect(told()).toEqual([]);
+    forgetNotifications();
+    core.on(path, () => list(record('b')));
+    await load();
+    await settle();
+    expect(told()).toEqual([]);
+  });
+
+  it('marks at once what an older version of the app showed, as its core isn’t known', async () => {
+    byHand();
+    await start();
+    markOpen({ id: 'a' });
+    await settle();
+    expect(told()).toEqual(['{"ids":["a"]}']);
   });
 });

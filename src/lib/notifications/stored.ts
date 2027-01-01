@@ -54,7 +54,9 @@ async function transaction<T>(
 // An item's key is its id. Two linked cores may use one ID, so one whose core is known is kept
 // under both, with its own ID beside them. Not as another version of the database: an older version
 // of the app, whose worker or page may still be open, couldn't open that. One it kept has its ID
-// alone.
+// alone. A page of such a version takes the key for the ID: while the core is away it lists one the
+// core had listed twice, and it marks the key as read, which the core knows nothing of. That ends
+// as the page is loaded again.
 type Item = PushPayload & { own?: string };
 
 const keyOf = (id: string, core: string) => (core ? JSON.stringify([core, id]) : id);
