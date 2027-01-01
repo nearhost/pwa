@@ -16,7 +16,7 @@
   import MediaFiles from './MediaFiles.svelte';
   import RequestCard from './RequestCard.svelte';
   import Said from './Said.svelte';
-  import { movedText, steady } from './steady.js';
+  import { Steady } from './steady.svelte.js';
   import {
     contextOf,
     docView,
@@ -71,7 +71,7 @@
   let decide: HTMLElement | undefined = $state();
   let fit: Fit = $state.raw({ stick: false, clear: '' });
   // When the notes last went between the two layouts, which moves the answers. A press just after
-  // does nothing, by keyboard too; steady.ts has the rule for a pointer and any other move.
+  // does nothing, by keyboard too; steady.svelte.ts has the rule for a pointer and any other move.
   let movedAt = -Infinity;
   const settling = 400;
   $effect(() => {
@@ -84,11 +84,12 @@
     });
   });
 
-  // A press was dropped, as the answers had just moved.
-  let moved = $state(false);
-  const still = steady(() => (moved = true));
-
   const shown = $derived(current ?? kept);
+  // The core makes a new request rather than change one, so this is only in case it ever does.
+  const steady = new Steady({
+    changed: 'The request had just changed, so nothing was sent. Read it again, then press again.',
+  });
+  $effect(() => steady.shows(shown && JSON.stringify(shown)));
   const mode = $derived(
     answering.done
       ? 'done'
@@ -115,7 +116,7 @@
 
   // Sends an answer, then takes the focus to what came of it, so it is read out and seen.
   async function send(a: string, ask: () => Promise<unknown>) {
-    moved = false;
+    steady.clear();
     await answering.send(a, ask);
     await tick();
     result?.focus();
@@ -256,7 +257,7 @@
 
 {#snippet sending()}
   {#if answering.busy}<p class="sending">Sending…</p>
-  {:else if moved}<p class="sending" role="alert">{movedText}</p>{/if}
+  {:else if steady.text}<p class="sending" role="alert">{steady.text}</p>{/if}
 {/snippet}
 
 {#snippet finished(a: Approval)}
@@ -292,7 +293,7 @@
   {@const last = v.notes.length - 1}
   {@const ids = v.notes.map((_, i) => `note-${i}`)}
   {@const once = [...offReason, ...(v.canAlways ? ids.slice(0, last) : ids)].join(' ') || undefined}
-  <div class="answers" data-answers {@attach still}>
+  <div class="answers" data-answers {@attach steady.attach}>
     <div class="row">
       <button
         type="button"
@@ -371,7 +372,7 @@
           <input type="text" bind:value={reason} placeholder="Optional" autocomplete="off" />
         </label>
         {@render problem()}
-        <div class="answers" data-answers {@attach still}>
+        <div class="answers" data-answers {@attach steady.attach}>
           <div class="row">
             {#if v.canAdd}
               <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a query -->
