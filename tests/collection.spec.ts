@@ -938,6 +938,61 @@ test('a video that stops loading with nothing to show keeps its place in the que
   expect(names(asked)).toHaveLength(4);
 });
 
+test('a video has its turn until the browser has gone to its still', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  // Safari asks for that place only after it has told that it has data.
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, 'seeking', {
+      get: () => !(window as { arrived?: boolean }).arrived,
+    });
+  });
+  const { asked } = await open(page, collection(copies(demo, 5)));
+  await page.goto('/files/m/C1');
+  const videos = tiles(page).locator('video');
+  await expect
+    .poll(() =>
+      videos.evaluateAll(
+        (all) => (all as HTMLVideoElement[]).filter((v) => v.readyState >= 2).length,
+      ),
+    )
+    .toBe(4);
+  // The fifth has its place by now, and waits.
+  await expect(tiles(page)).toHaveCount(5);
+  await page.waitForTimeout(300);
+  expect(names(asked)).toHaveLength(4);
+  await videos.evaluateAll((all) => {
+    Object.assign(window, { arrived: true });
+    for (const v of all) v.dispatchEvent(new Event('seeked'));
+  });
+  await expect.poll(() => names(asked).length).toBe(5);
+});
+
+test('a file that breaks each time at a later place isn’t loaded again and again', async ({
+  page,
+}) => {
+  const Files = [demo, file(sound, 'ding.mp3', 'Ding')];
+  const { api, answers, asked } = await open(page, collection(Files));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  const seek = tile(page, 'Ding').getByRole('slider');
+  await expect(seek).toBeEnabled();
+  for (const { Name } of Files)
+    answers.set(Name, (route) =>
+      /^bytes=[1-9]/.test(route.request().headers()['range'] ?? '')
+        ? route.abort()
+        : route.fallback(),
+    );
+  const v = await showAgain(api, collection(Files));
+  await expect(tile(page, demo.Name).locator('video, [data-problem]')).toHaveCount(1);
+  await expect(seek).toBeEnabled();
+  await seek.press('End');
+  await page.waitForTimeout(2000);
+  // A browser that has the whole of a small file at once asks for no later place.
+  const questions = asked.filter((r) => r.v === v && r.method === 'HEAD').map((r) => r.path);
+  for (const path of questions)
+    expect(questions.filter((p) => p === path).length).toBeLessThanOrEqual(2);
+});
+
 test('a question about a file ends with the page, and with the file’s address', async ({
   page,
 }) => {

@@ -21,6 +21,14 @@ export function hasDetails(node: HTMLMediaElement): boolean {
   return node.isConnected && node.readyState >= node.HAVE_METADATA;
 }
 
+/**
+ * Whether it also is at the place it was set to, a video at its still: a browser may ask for more
+ * of the file to go there, after it has told of its first data, and that is a part of its load.
+ */
+export function isSettled(node: HTMLMediaElement): boolean {
+  return hasDetails(node) && !node.seeking;
+}
+
 let heard: HTMLMediaElement | undefined;
 
 /** Whether nothing plays. */

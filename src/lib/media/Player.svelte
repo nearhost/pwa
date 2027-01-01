@@ -17,7 +17,7 @@
   // may, but plays at once when asked to.
   import { flushSync, onDestroy, untrack } from 'svelte';
   import Icon from '#lib/ui/Icon.svelte';
-  import { hasDetails, hear, isQuiet, letGo } from './element.js';
+  import { hasDetails, hear, isQuiet, isSettled, letGo } from './element.js';
   import { clock, lastPlace } from './layout.js';
 
   let {
@@ -77,6 +77,9 @@
   function decide(change: Partial<Place>) {
     if (next) onplace((next = { ...next, ...change }));
   }
+  // Whether it has been set to where it was: Safari says that it stops loading
+  // before it says that its details are here.
+  let sent = !was;
   // It plays on by itself, and isn't there yet.
   let resuming = false;
   let giveUp: ReturnType<typeof setTimeout> | undefined;
@@ -161,14 +164,16 @@
         if (resuming && Date.now() >= was!.since + playsOnFor) e.currentTarget.pause();
         settle();
         if (was) goTo(at);
-        onready();
+        sent = true;
+        if (isSettled(e.currentTarget)) onready();
       }}
       ondurationchange={(e) => (length = e.currentTarget.duration)}
       ontimeupdate={(e) => {
         // A pause says it too, before there is anything.
         if (hasDetails(e.currentTarget)) at = e.currentTarget.currentTime;
       }}
-      onsuspend={(e) => hasDetails(e.currentTarget) && onready()}
+      onseeked={(e) => isSettled(e.currentTarget) && onready()}
+      onsuspend={(e) => sent && isSettled(e.currentTarget) && onready()}
       onplay={() => sounds(true)}
       onpause={(e) => e.currentTarget.isConnected && sounds(false)}
       onerror={(e) => {

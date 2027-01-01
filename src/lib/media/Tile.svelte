@@ -3,7 +3,7 @@
   // sound that plays here, or what went wrong. The place is the page's to give (Grid.svelte).
   import Icon from '#lib/ui/Icon.svelte';
   import type { MediaFile } from '#lib/files/model.js';
-  import { hasDetails, letGo } from './element.js';
+  import { isSettled, letGo } from './element.js';
   import { clock } from './layout.js';
   import Player, { type Place } from './Player.svelte';
   import Problem from './Problem.svelte';
@@ -180,8 +180,9 @@
                   });
                 }}
                 {onprogress}
-                onloadeddata={(e) => hasDetails(e.currentTarget) && onready()}
-                onsuspend={(e) => hasDetails(e.currentTarget) && onready()}
+                onloadeddata={(e) => isSettled(e.currentTarget) && onready()}
+                onseeked={(e) => isSettled(e.currentTarget) && onready()}
+                onsuspend={(e) => isSettled(e.currentTarget) && onready()}
                 onerror={(e) =>
                   e.currentTarget.isConnected &&
                   onfail((e.currentTarget as HTMLVideoElement).error?.code)}
