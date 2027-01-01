@@ -1,3 +1,9 @@
+<script module lang="ts">
+  // The change each project's page showed when it lost the core: the offline view takes its place,
+  // and another is made once the core is back, whose person read this one.
+  const readBefore: Record<string, string | undefined> = {};
+</script>
+
 <script lang="ts">
   // A project's change request: what its .nearhostrc asks for that needs approval, why each item
   // does, and what is served now against what the change serves, with Approve and Decline sent
@@ -25,16 +31,26 @@
     pending ? changeView(name, pending, appState.state?.sites?.[name]?.routes ?? []) : undefined,
   );
 
-  // The first change seen here, so one the file replaces while the page is open is told apart.
-  let firstSha: string | undefined = $state();
-  let seen = $state(false);
+  // The last change seen here, and how often the file was replaced while the page was open.
+  const before = untrack(() => readBefore[name]);
+  let lastSha: string | undefined = $state(before);
+  let replaced = $state(0);
   $effect.pre(() => {
     const sha = pending?.SHA256;
     if (!sha) return;
     untrack(() => {
-      firstSha ??= sha;
-      seen = true;
+      if (lastSha && sha !== lastSha) replaced++;
+      lastSha = sha;
     });
+  });
+  const seen = $derived(!!lastSha);
+  $effect(() => {
+    const project = name;
+    delete readBefore[project];
+    return () =>
+      untrack(() => {
+        if (appState.connection !== 'live' && !answering.done) readBefore[project] = lastSha;
+      });
   });
 
   const answering = new Answering(() => ({ connection: appState.connection, machine }));
@@ -47,15 +63,19 @@
   const describedBy = $derived(live ? undefined : 'connection-reason');
 
   let result: HTMLElement | undefined = $state();
-  // The file can be replaced at any moment: only what has been on the screen a while is answered.
-  const steady = new Steady({
-    changed:
-      'The .nearhostrc file had just changed, so nothing was sent. Read what it asks for now, then press again.',
-    came: 'This had only just come up, so nothing was sent. Read it, then press again.',
-  });
+  // The file can be replaced at any moment: only what was read is answered.
+  const steady = new Steady(
+    {
+      changed:
+        'The .nearhostrc file changed since you last looked, so nothing was sent. Check what it asks for now, then press again.',
+      came: 'This had only just come up, so nothing was sent. Read it, then press again.',
+    },
+    before,
+  );
   $effect(() => steady.shows(pending?.SHA256));
 
-  // Sends the answer, for the change on the screen and no later one, then takes the focus to what came of it.
+  // Sends the answer, for the change on the screen and no later one, then takes the focus to what
+  // came of it.
   async function send(which: 'accept' | 'decline') {
     const sha = steady.key;
     if (!sha) return;
@@ -108,11 +128,18 @@
       intro={[view.intro]}
     >
       <ConnectionNotice waits="answering" />
-      {#if firstSha && pending.SHA256 !== firstSha}
-        <p class="note" role="status" data-replaced>
-          The .nearhostrc changed again while this page was open. This is what it asks for now.
-        </p>
-      {/if}
+      <!-- There before what it says, and new each time, so that each is read out. -->
+      <div role="status" class:visually-hidden={!replaced}>
+        {#key replaced}
+          {#if replaced}
+            <p class="note" data-replaced>
+              The .nearhostrc changed again while this page was open ({replaced === 1
+                ? 'once'
+                : `${replaced} times`}). This is what it asks for now.
+            </p>
+          {/if}
+        {/key}
+      </div>
       {#if view.items.length > 0}
         <div class="block">
           <h3>Needs your approval</h3>

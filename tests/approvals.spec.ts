@@ -743,11 +743,12 @@ test.describe('a press and what moves', () => {
 });
 
 // A project's .nearhostrc can be replaced at a moment an agent chooses, by one that asks for as
-// much: nothing moves then. Only what was read may be approved.
+// much: nothing moves then. Only what was read may be approved, so the first press after it only
+// says that the file changed, however late it comes.
 test.describe('a change the file replaces', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
   const changedText =
-    'The .nearhostrc file had just changed, so nothing was sent. Read what it asks for now, then press again.';
+    'The .nearhostrc file changed since you last looked, so nothing was sent. Check what it asks for now, then press again.';
   const asks = (SHA256: string, Port: number) => ({
     ...requests.change,
     SHA256,
@@ -757,7 +758,14 @@ test.describe('a change the file replaces', () => {
     },
     Items: [{ Port, Host: '', Why: 'binds localhost on this machine', Option: 'loopback' }],
   });
+  const how = (page: Page, button: ReturnType<Page['locator']>) => ({
+    mouse: async () => page.mouse.click(...(await middleOf(button))),
+    touch: async () => page.touchscreen.tap(...(await middleOf(button))),
+    Enter: () => page.keyboard.press('Enter'),
+    Space: () => page.keyboard.press('Space'),
+  });
 
+  /** The page of change a, with time standing still. */
   async function open(page: Page) {
     await page.clock.install();
     const api = await fakeApi(page, {
@@ -775,6 +783,13 @@ test.describe('a change the file replaces', () => {
     const main = page.locator('main');
     await expect(main).toContainText('localhost:1111');
     await expect.poll(() => api.streams()).toBeGreaterThan(0);
+    await expect(page.locator('[data-connection-notice]')).toHaveCount(0);
+    // Clear of the tabs.
+    const bring = () =>
+      main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
+    await bring();
+    await settled(page);
+    await stopClock(page);
     let seq = 1;
     const replace = async (sha: string, port: number) => {
       api.state.projects!.storefront.Pending = asks(sha, port);
@@ -785,70 +800,198 @@ test.describe('a change the file replaces', () => {
           return main.textContent();
         })
         .toContain(`localhost:${port}`);
+      await bring();
     };
-    await replace('b', 2222);
-    await expect(main.locator('[data-replaced]')).toBeVisible();
-    // Clear of the tabs.
-    await main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
-    await settled(page);
-    await stopClock(page);
     const sent = () =>
       api.requests
         .filter((r) => /\/change\//.test(r.path))
         .map((r) => [r.path.split('/').at(-1), r.body]);
-    return { main, replace, sent };
+    /** That the last press was refused, and said so. */
+    const refused = async () => {
+      await page.clock.runFor(200);
+      await expect(page.getByRole('alert')).toHaveText(changedText);
+      expect(sent()).toEqual([]);
+    };
+    return { api, main, replace, sent, refused };
   }
 
   for (const [name, which] of [
     ['Approve the change', 'accept'],
     ['Decline', 'decline'],
   ] as const) {
-    for (const how of ['mouse', 'touch', 'Enter', 'Space'] as const) {
-      test(`${name} just after, by ${how}, sends nothing, and then what is shown`, async ({
+    for (const [width, height, wait, by] of [
+      [390, 844, 0, 'mouse'],
+      [390, 844, 0, 'touch'],
+      [390, 844, 0, 'Enter'],
+      [390, 844, 0, 'Space'],
+      [390, 844, 5000, 'mouse'],
+      [390, 844, 5000, 'touch'],
+      [390, 844, 5000, 'Enter'],
+      [844, 390, 5000, 'mouse'],
+      [844, 390, 5000, 'touch'],
+      [844, 390, 5000, 'Enter'],
+    ] as const) {
+      test(`${name}, ${wait} ms after, by ${by} at ${width}×${height}, is refused once`, async ({
         page,
       }) => {
-        const { main, replace, sent } = await open(page);
+        await page.setViewportSize({ width, height });
+        const { main, replace, sent, refused } = await open(page);
+        // The second moves nothing.
+        await replace('b', 2222);
+        await page.clock.runFor(1000);
         const button = main.getByRole('button', { name });
         await button.focus();
-        const at = await middleOf(button);
-        const press = () =>
-          how === 'mouse'
-            ? page.mouse.click(...at)
-            : how === 'touch'
-              ? page.touchscreen.tap(...at)
-              : page.keyboard.press(how);
         await replace('c', 3333);
-        expect(await middleOf(button)).toEqual(at);
-        await press();
-        await page.clock.runFor(200);
-        await expect(page.getByRole('alert')).toHaveText(changedText);
-        expect(sent()).toEqual([]);
+        await page.clock.runFor(wait);
+        await how(page, button)[by]();
+        await refused();
         await page.clock.runFor(500);
-        await press();
+        await how(page, button)[by]();
         await expect.poll(sent).toEqual([[which, { sha: 'c' }]]);
       });
     }
 
-    for (const how of ['mouse', 'Space'] as const) {
-      test(`${name} held by ${how} as it is replaced sends nothing`, async ({ page }) => {
-        const { main, replace, sent } = await open(page);
+    for (const by of ['mouse', 'Space'] as const) {
+      test(`${name} held by ${by} as it is replaced sends nothing`, async ({ page }) => {
+        const { main, replace, sent, refused } = await open(page);
         const button = main.getByRole('button', { name });
         await button.focus();
         await page.mouse.move(...(await middleOf(button)));
-        if (how === 'mouse') await page.mouse.down();
-        else await page.keyboard.down(how);
+        if (by === 'mouse') await page.mouse.down();
+        else await page.keyboard.down(by);
         await replace('c', 3333);
         await page.clock.runFor(1000);
-        if (how === 'mouse') await page.mouse.up();
-        else await page.keyboard.up(how);
-        await page.clock.runFor(200);
-        await expect(page.getByRole('alert')).toHaveText(changedText);
-        expect(sent()).toEqual([]);
+        if (by === 'mouse') await page.mouse.move(...(await middleOf(button)));
+        if (by === 'mouse') await page.mouse.up();
+        else await page.keyboard.up(by);
+        await refused();
+        await page.clock.runFor(500);
         await button.press('Enter');
         await expect.poll(sent).toEqual([[which, { sha: 'c' }]]);
       });
     }
+
+    test(`${name} takes the first press where nothing was replaced`, async ({ page }) => {
+      const { main, sent } = await open(page);
+      await page.clock.runFor(1000);
+      await how(page, main.getByRole('button', { name })).mouse();
+      await expect.poll(sent).toEqual([[which, { sha: 'a' }]]);
+    });
+
+    test(`a double tap on ${name} sends nothing, and tells of itself`, async ({ page }) => {
+      const { main, replace, sent, refused } = await open(page);
+      const press = how(page, main.getByRole('button', { name }));
+      await replace('b', 2222);
+      await page.clock.runFor(5000);
+      await press.touch();
+      await page.clock.runFor(150);
+      await press.touch();
+      await refused();
+      await page.clock.runFor(100);
+      await press.touch();
+      await refused();
+      await page.clock.runFor(500);
+      await press.touch();
+      await expect.poll(sent).toEqual([[which, { sha: 'b' }]]);
+    });
   }
+
+  test('another replacement starts it again, and each is told anew', async ({ page }) => {
+    const { main, replace, sent, refused } = await open(page);
+    const press = how(page, main.getByRole('button', { name: 'Approve the change' }));
+    const note = main.locator('[data-replaced]');
+    await replace('b', 2222);
+    const first = (await note.textContent())!;
+    // The live region was there before what it says.
+    const region = await note.evaluateHandle((n) => n.closest('[role=status]'));
+    await page.clock.runFor(5000);
+    await press.mouse();
+    await refused();
+    await page.clock.runFor(1000);
+    await replace('c', 3333);
+    await expect(note).not.toHaveText(first);
+    expect(await note.evaluate((n, r) => n.closest('[role=status]') === r, region)).toBe(true);
+    // What was said was of the one before.
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.clock.runFor(5000);
+    await press.mouse();
+    await refused();
+    await page.clock.runFor(500);
+    await press.mouse();
+    await expect.poll(sent).toEqual([['accept', { sha: 'c' }]]);
+  });
+
+  test('a key that never came up refuses nothing later, and never in silence', async ({ page }) => {
+    const { main, replace, sent, refused } = await open(page);
+    const button = main.getByRole('button', { name: 'Approve the change' });
+    await replace('b', 2222);
+    // As the keyboard's click, without the key going up.
+    await button.evaluate((b) => {
+      b.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      (b as HTMLElement).click();
+    });
+    await refused();
+    await page.clock.runFor(11_000);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await button.evaluate((b) => (b as HTMLElement).click());
+    await refused();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await page.clock.runFor(1000);
+    await button.evaluate((b) => (b as HTMLElement).click());
+    await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
+  });
+
+  test('the time the app was out of sight doesn’t count', async ({ page }) => {
+    const { main, replace, sent, refused } = await open(page);
+    const press = how(page, main.getByRole('button', { name: 'Approve the change' }));
+    const turn = (to: 'hidden' | 'visible') =>
+      page.evaluate((to) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => to });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, to);
+    await replace('b', 2222);
+    await page.clock.runFor(5000);
+    await press.mouse();
+    await refused();
+    await turn('hidden');
+    await page.clock.runFor(60_000);
+    await turn('visible');
+    await press.mouse();
+    await refused();
+    await page.clock.runFor(500);
+    await press.mouse();
+    await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
+  });
+
+  test('one that came while the app was offline is refused once too', async ({ page }) => {
+    const { api, main, sent, refused } = await open(page);
+    let down = true;
+    await page.route('**/api/**', (route) => (down ? route.abort() : route.fallback()));
+    await api.drop();
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(3000);
+        return main.getByRole('button', { name: 'Approve the change' }).count();
+      })
+      .toBe(0);
+    api.state.projects!.storefront.Pending = asks('b', 2222);
+    down = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    const button = main.getByRole('button', { name: 'Approve the change' });
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(100);
+        return (await button.count()) > 0 && (await button.isEnabled());
+      })
+      .toBe(true);
+    await main.locator('[data-answers]').evaluate((a) => a.scrollIntoView({ block: 'center' }));
+    await page.clock.runFor(5000);
+    await how(page, button).mouse();
+    await refused();
+    await page.clock.runFor(500);
+    await how(page, button).mouse();
+    await expect.poll(sent).toEqual([['accept', { sha: 'b' }]]);
+  });
 
   test('one that only just came up takes no press either', async ({ page }) => {
     await page.clock.install();

@@ -81,7 +81,8 @@
   const shown = $derived(current ?? kept);
   // The core makes a new request rather than change one, so this is only in case it ever does.
   const steady = new Steady({
-    changed: 'The request had just changed, so nothing was sent. Read it again, then press again.',
+    changed:
+      'The request changed since you last looked, so nothing was sent. Check it, then press again.',
   });
   $effect(() => steady.shows(shown && JSON.stringify(shown)));
   const mode = $derived(

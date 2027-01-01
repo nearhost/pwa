@@ -59,8 +59,9 @@ function hasMoved(was: Place, now: Place): boolean {
   return down < Math.min(0, scrolled) || down > Math.max(0, scrolled);
 }
 
-/** What a request says of a press that came too soon after what it asks changed. */
+/** What a request says of a press it doesn't take, other than that the answers moved. */
 export interface Words {
+  /** What is asked was replaced, and nobody has been told at a press yet. */
   changed: string;
   /** Given, what is asked must also have been up for a while the first time. */
   came?: string;
@@ -68,8 +69,9 @@ export interface Words {
 
 /**
  * Guards one request's answers. A press by pointer or finger that began before the answers had
- * settled where they are is dropped; so is any press, by keyboard too, that began before what is
- * asked had been drawn that long. One that is dropped says why in text.
+ * settled where they are is dropped. Once what is asked was replaced, so is the first press of any
+ * kind, however late it comes, as its person may have read the one before: it only says so, and
+ * one that begins a while after that was on the screen counts. One that is dropped says why in text.
  */
 export class Steady {
   /** Why the last press was dropped. */
@@ -79,45 +81,78 @@ export class Steady {
   /** What is asked, by a key of its own, as the screen has it: an answer is for this. */
   key: string | undefined;
 
-  private changedAt = -Infinity;
-  private why = '';
-  private showedBefore = false;
-  private frame = 0;
+  // Since when a press counts, but for the time to settle: what is asked was first drawn, the
+  // answers last moved, and the person was told of a replacement. Infinity: that is still to come.
+  private cameAt = -Infinity;
   private movedAt = -Infinity;
-  private mounted = false;
-  private saying: ReturnType<typeof setTimeout> | undefined;
+  private toldAt = -Infinity;
 
-  constructor(private readonly words: Words) {}
+  private cameFrame = 0;
+  private toldFrame = 0;
+  private hiddenAt = Infinity;
+  private mounted = false;
+  // Runs while something is about to be said, and while it is.
+  private saying: ReturnType<typeof setTimeout> | undefined;
+  private said = '';
+
+  /** last is what the person was shown before this page took over, if it did from another of it. */
+  constructor(
+    private readonly words: Words,
+    private last?: string,
+  ) {}
 
   /** Says what the screen has now, undefined for nothing: to call once the page is updated. */
   shows(key: string | undefined) {
     if (key === this.key) return;
     this.key = key;
-    if (key === undefined) return;
-    const why = this.showedBefore ? this.words.changed : this.words.came;
-    this.showedBefore = true;
-    if (!why) return;
-    this.why = why;
-    // No press counts until it is drawn.
-    this.changedAt = Infinity;
-    cancelAnimationFrame(this.frame);
-    this.frame = requestAnimationFrame(() => (this.changedAt = performance.now()));
+    if (key === undefined || key === this.last) return;
+    if (this.last !== undefined) {
+      // What was said was of the one before.
+      this.clear();
+      this.toldAt = Infinity;
+    } else if (this.words.came) this.drawCame();
+    this.last = key;
+  }
+
+  private drawCame() {
+    this.cameAt = Infinity;
+    cancelAnimationFrame(this.cameFrame);
+    this.cameFrame = requestAnimationFrame(() => (this.cameAt = performance.now()));
   }
 
   /** Forgets what was said of a press. */
   clear() {
     clearTimeout(this.saying);
+    cancelAnimationFrame(this.toldFrame);
+    this.saying = undefined;
     this.text = '';
   }
 
-  private say(text: string, answers: HTMLElement) {
+  private say(text: string) {
     this.clear();
-    const { top, bottom } = answers.getBoundingClientRect();
-    this.at = top + bottom > window.innerHeight ? 'top' : 'bottom';
+    this.said = text;
+    const tells = text === this.words.changed;
+    if (tells) this.toldAt = Infinity;
     this.saying = setTimeout(() => {
       this.text = text;
+      if (tells) this.toldFrame = requestAnimationFrame(() => (this.toldAt = performance.now()));
       this.saying = setTimeout(() => this.clear(), stays);
     }, pause);
+  }
+
+  // Out of sight nothing is read: what hadn't settled starts again when the page is back, and what
+  // was being said is said again.
+  private turned() {
+    if (document.visibilityState === 'hidden') {
+      this.hiddenAt = performance.now();
+      clearTimeout(this.saying);
+      return;
+    }
+    const unsettled = (since: number) => this.hiddenAt - since < settling;
+    if (unsettled(this.cameAt)) this.drawCame();
+    if (unsettled(this.movedAt)) this.movedAt = performance.now();
+    if (this.saying !== undefined) this.say(this.said);
+    this.hiddenAt = Infinity;
   }
 
   /** For the element with the answers. */
@@ -176,17 +211,28 @@ export class Steady {
       look();
       // A link, to review a proposal, answers nothing.
       if ((e.target as Element).closest('a')) return;
-      const changed = at - this.changedAt < settling;
+      const changed = at - this.toldAt < settling;
+      const came = at - this.cameAt < settling;
       // The focus stays on its answer wherever that goes, so the keyboard's are for what they say.
       const moved = !byKeys && at - this.movedAt < settling;
-      if (!changed && !moved) return;
+      if (!changed && !came && !moved) return;
       e.preventDefault();
       e.stopPropagation();
-      // A key held down clicks again and again: once is enough.
-      if (byKeys && keyAt !== undefined && keyAt === toldOf) return;
-      toldOf = keyAt;
-      this.say(changed ? this.why : movedText, answers);
+      // A key held down clicks again and again: once is enough, while that is there to read.
+      if (byKeys && keyAt !== undefined && keyAt === toldOf && this.saying !== undefined) return;
+      toldOf = byKeys ? keyAt : undefined;
+      const { top, bottom } = answers.getBoundingClientRect();
+      this.at = top + bottom > window.innerHeight ? 'top' : 'bottom';
+      this.say(changed ? this.words.changed : came ? this.words.came! : movedText);
     };
+    // The page lost the person: a key or a finger may come up elsewhere, and never be heard of.
+    const left = () => (pointerAt = keyAt = toldOf = undefined);
+    const turned = () => {
+      left();
+      this.turned();
+    };
+    window.addEventListener('blur', left);
+    document.addEventListener('visibilitychange', turned);
     answers.addEventListener('pointerdown', pointed, { capture: true });
     window.addEventListener('pointerup', unpointed, { capture: true });
     window.addEventListener('pointercancel', unpointed, { capture: true });
@@ -196,6 +242,8 @@ export class Steady {
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(forget);
+      window.removeEventListener('blur', left);
+      document.removeEventListener('visibilitychange', turned);
       answers.removeEventListener('pointerdown', pointed, { capture: true });
       window.removeEventListener('pointerup', unpointed, { capture: true });
       window.removeEventListener('pointercancel', unpointed, { capture: true });
