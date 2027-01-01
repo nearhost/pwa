@@ -497,7 +497,7 @@ for (const { name, viewport } of [
       await item.click();
       await expect(main.locator('dd').nth(1)).toHaveText(`Everything on ${whole}`);
       const serves = `Nearhost will serve everything on ${whole}, except dotfiles.`;
-      const lets = `Always allow lets Codex on leto show documents from anywhere on ${whole} without asking.`;
+      const lets = `Always allow lets Codex on leto show documents from the top of ${whole} without asking.`;
       await expect(main.getByText(serves)).toBeVisible();
       await expect(
         main.getByRole('button', { name: 'Show the document' }),
@@ -513,7 +513,7 @@ for (const { name, viewport } of [
       await settled(page);
       await always.click();
       await expect(main.getByRole('status')).toContainText(
-        `Codex can show documents from anywhere on ${whole} without asking.`,
+        `Codex can show documents from the top of ${whole} without asking.`,
       );
     });
 

@@ -214,10 +214,13 @@ function wholeRoot(root: string): Segment[] | undefined {
   return whole && [whole.is === 'drive' ? 'drive ' : 'the share ', mono(whole.name)];
 }
 
-/** Where documents are shown from once root is approved: "this folder", "anywhere on drive D:". */
-export function fromRoot(root: string): Segment[] {
+/**
+ * What Always allow is for, as root itself is all that it covers: a folder on D: that is served as
+ * its own root is asked about again. "this folder", "the top of drive D:".
+ */
+export function rootWords(root: string): Segment[] {
   const whole = wholeRoot(root);
-  return whole ? ['anywhere on ', ...whole] : ['this folder'];
+  return whole ? ['the top of ', ...whole] : ['this folder'];
 }
 
 /** An agent's request to show a document, serving the folder it is in. */
@@ -253,7 +256,7 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
             ' has Always allow on ',
             q(where),
             ', but not for ',
-            ...(whole ? ['everything on ', ...whole] : ['this folder']),
+            ...rootWords(r.Root),
             '. Always allow adds it.',
           ]
         : [
@@ -262,7 +265,7 @@ export function docView(r: DocRequest, ctx: Context): RequestView {
             ' on ',
             q(where),
             ' show documents from ',
-            ...fromRoot(r.Root),
+            ...rootWords(r.Root),
             ' without asking.',
           ],
     );

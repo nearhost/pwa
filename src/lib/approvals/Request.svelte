@@ -22,7 +22,6 @@
   import {
     contextOf,
     docView,
-    fromRoot,
     mediaShown,
     mediaView,
     mono,
@@ -31,6 +30,7 @@
     proposalView,
     q,
     requesterName,
+    rootWords,
     shownDocTarget,
     type Approval,
     type RequestView,
@@ -238,7 +238,7 @@
           ' ',
           who,
           ' can show documents from ',
-          ...fromRoot(doc.Root),
+          ...rootWords(doc.Root),
           ' without asking.',
         ]
       : shownDoc;

@@ -6,13 +6,13 @@ import {
   changeView,
   contextOf,
   docView,
-  fromRoot,
   mediaView,
   originName,
   passView,
   plain,
   proposalView,
   requesterName,
+  rootWords,
   shownDocTarget,
   waitingList,
   waitsText,
@@ -227,12 +227,12 @@ describe('a document request', () => {
     expect(plain(v.fields[1].value)).toBe(`Everything on ${whole}`);
     expect(v.notes.map(plain)).toEqual([
       `Nearhost will serve everything on ${whole}, except dotfiles.`,
-      `Always allow lets Codex on ${on} show documents from anywhere on ${whole} without asking.`,
+      `Always allow lets Codex on ${on} show documents from the top of ${whole} without asking.`,
     ]);
     expect(plain(docView(doc({ Origin, Root, NewRoot: true }), ctx).notes[1])).toBe(
-      `Codex has Always allow on ${on}, but not for everything on ${whole}. Always allow adds it.`,
+      `Codex has Always allow on ${on}, but not for the top of ${whole}. Always allow adds it.`,
     );
-    expect(plain(fromRoot(Root))).toBe(`anywhere on ${whole}`);
+    expect(plain(rootWords(Root))).toBe(`the top of ${whole}`);
     const [waiting] = waitingList(
       state(1, { approvals: [{ id: '1', doc: doc({ Origin, Root }) }] }),
       ctx,
@@ -244,7 +244,7 @@ describe('a document request', () => {
     const v = docView(doc({ Origin: 'build-box', Root: '/D:/plans' }), ctx);
     expect(plain(v.fields[1].value)).toBe('D:\\plans');
     expect(plain(v.notes[0])).toBe('Nearhost will serve the files in D:\\plans, except dotfiles.');
-    expect(plain(fromRoot('/D:/plans'))).toBe('this folder');
+    expect(plain(rootWords('/D:/plans'))).toBe('this folder');
   });
 });
 
