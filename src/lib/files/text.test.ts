@@ -106,4 +106,34 @@ describe('agentText', () => {
     expect(agentText(given)).toBe(want);
     expect(agentText(want)).toBe(want);
   });
+
+  it.each([
+    ['Arabic', '\u0628', '\u062a'],
+    ['Syriac', '\u0710', '\u0712'],
+    ['Mandaic', '\u0840', '\u0841'],
+    ['Nko', '\u07ca', '\u07cb'],
+    ['Mongolian', '\u1820', '\u1828'],
+    ['Phags_Pa', '\ua840', '\ua841'],
+    ['Adlam', '\u{1e900}', '\u{1e901}'],
+    ['Hanifi_Rohingya', '\u{10d00}', '\u{10d01}'],
+    ['Devanagari', '\u0915', '\u0916'],
+    ['Bengali', '\u0995', '\u0996'],
+    ['Gurmukhi', '\u0a15', '\u0a16'],
+    ['Gujarati', '\u0a95', '\u0a96'],
+    ['Oriya', '\u0b15', '\u0b16'],
+    ['Tamil', '\u0b95', '\u0b99'],
+    ['Telugu', '\u0c15', '\u0c16'],
+    ['Kannada', '\u0c95', '\u0c96'],
+    ['Malayalam', '\u0d15', '\u0d16'],
+    ['Sinhala', '\u0d9a', '\u0d9b'],
+    ['Khmer', '\u1780', '\u1781'],
+    ['Myanmar', '\u1000', '\u1001'],
+    ['Balinese', '\u1b13', '\u1b14'],
+    ['Javanese', '\ua98f', '\ua990'],
+  ])('keeps both joiners between letters of %s, and neither beside another script’s', (_, a, b) => {
+    for (const joiner of ['\u200c', '\u200d']) {
+      expect(agentText(a + joiner + b)).toBe(a + joiner + b);
+      expect(agentText(`${a}${joiner}x`)).toMatch(/<U\+200[CD]>x$/);
+    }
+  });
 });
