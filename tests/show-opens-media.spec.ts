@@ -386,7 +386,11 @@ const wholly = `(el) => {
   });
 }`;
 
-/** Scrolls through the page: which answers were wholly in view with their own note, and without. */
+/**
+ * Scrolls through the page: which answers were wholly in view with their own note, and without.
+ * What is where is known at once after a scroll, sticky parts too, so the page is drawn only now
+ * and then: each of these some 500 steps drawn takes a busy machine half a minute.
+ */
 async function scrollThrough(page: Page) {
   return page.evaluate(async (source) => {
     const shows = eval(source) as (el: Element) => boolean;
@@ -395,7 +399,7 @@ async function scrollThrough(page: Page) {
     const alone = new Set<number>();
     for (let y = 0; y <= document.documentElement.scrollHeight; y += 5) {
       window.scrollTo(0, y);
-      await new Promise((r) => requestAnimationFrame(r));
+      if (y % 100 === 0) await new Promise((r) => requestAnimationFrame(r));
       buttons.forEach((b, i) => {
         if (!shows(b)) return;
         const id = b.getAttribute('aria-describedby')!.split(' ').at(-1)!;
