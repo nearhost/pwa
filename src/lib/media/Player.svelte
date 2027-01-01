@@ -105,11 +105,17 @@
     settle();
     const playing = !isPlaying;
     decide({ playing, since: Date.now() });
-    if (!playing) return audio?.pause();
+    if (!playing) {
+      audio?.pause();
+      isPlaying = false;
+      return;
+    }
     // In this same tap, which is what lets it play.
     flushSync(() => (asked = true));
     // Refused or broken off: the button says that it isn't playing, and an error has its own event.
     audio?.play().catch(() => {});
+    // Its event comes later, and another press may come before that.
+    isPlaying = !!audio && !audio.paused;
   }
 
   function goTo(place: number) {
@@ -189,7 +195,7 @@
       }}
       onseeked={(e) => isSettled(e.currentTarget) && onready()}
       onsuspend={(e) => sent && isSettled(e.currentTarget) && onready()}
-      onplay={() => sounds(true)}
+      onplay={(e) => !e.currentTarget.paused && sounds(true)}
       onpause={(e) => e.currentTarget.isConnected && sounds(false)}
       onerror={(e) => {
         const { isConnected, error, paused } = e.currentTarget as HTMLAudioElement;
