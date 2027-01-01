@@ -62,9 +62,9 @@
           <span class="what">
             <span class="title"><bdi>{entry.title}</bdi></span>
             <span class="detail">
-              {[entry.requester, entry.where, openedLabel(entry.opened)]
-                .filter(Boolean)
-                .join(' · ')}
+              {#each [entry.requester, entry.where, openedLabel(entry.opened)].filter(Boolean) as part, i (i)}{i
+                  ? ' · '
+                  : ''}<bdi>{part}</bdi>{/each}
             </span>
           </span>
           <!-- eslint-disable svelte/no-navigation-without-resolve -- href is the app's own path, or a passthrough's network address -->

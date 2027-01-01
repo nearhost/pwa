@@ -475,6 +475,30 @@ test('what hides in the names of a request is shown, in its answers and after th
   await expect(main).not.toContainText('\u202e');
 });
 
+test('a project’s name and why it asks are apart from the words around them', async ({ page }) => {
+  const name = 'חנות 2';
+  const change = structuredClone(requests.change);
+  change!.Items![0].Why = 'אתר 3';
+  const api = await fakeApi(page, {
+    state: { ...canvas, projects: { [name]: project('running', { Pending: change }) } },
+  });
+  api.on(`POST /api/v1/projects/${encodeURIComponent(name)}/change/decline`, () => ({
+    status: 204,
+  }));
+  await page.goto(`/change/${encodeURIComponent(name)}`);
+  const main = page.locator('main');
+  await expect(main.locator('.intro bdi')).toHaveText(name);
+  await expect(main.locator('.why bdi').first()).toHaveText('אתר 3');
+  await settled(page);
+  await main.getByRole('button', { name: 'Decline' }).click();
+  await expect(main.getByRole('status').first()).toHaveText(
+    `Declined. ${name} keeps serving what was approved before.`,
+  );
+  await expect(main.locator('.done bdi')).toHaveText(name);
+  await page.goto('/change/%D7%90%202');
+  await expect(main.locator('.note bdi').first()).toHaveText('א 2');
+});
+
 // D: alone, as the path is, would be easy to miss.
 for (const { name, viewport } of [
   { name: 'phone', viewport: { width: 320, height: 844 } },

@@ -362,9 +362,10 @@ describe("a project's change", () => {
       ['localhost:3306', 'binds localhost on this machine'],
       ['Docker clients', 'opens the project to containers'],
     ]);
-    expect(v.intro).toBe(
+    expect(plain(v.intro)).toBe(
       'Its .nearhostrc changed. Until you approve it, shop keeps serving what was approved before.',
     );
+    expect(v.intro).toContainEqual({ text: 'shop' });
   });
 
   it('marks only what is sure: hosts no longer served, and new ports or approved hosts', () => {
@@ -419,7 +420,7 @@ describe('what hides in a change', () => {
       },
       [{ host: `old.${bad}`, port: 1, url: '' }],
     );
-    const texts = [v.intro, ...v.items.flatMap((i) => [plain(i.what), i.why])];
+    const texts = [plain(v.intro), ...v.items.flatMap((i) => [plain(i.what), i.why])];
     for (const text of [...texts, ...v.diff.map((d) => d.text)]) {
       expect(text).toContain('a<U+202E>b');
       expect(text).not.toContain('\u202e');

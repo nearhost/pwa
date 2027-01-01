@@ -354,7 +354,7 @@ export interface DiffLine {
 
 export interface ChangeView {
   sha: string;
-  intro: string;
+  intro: Segment[];
   /** What needs approval, each with why. */
   items: { what: Segment[]; why: string }[];
   /**
@@ -420,7 +420,11 @@ export function changeView(name: string, change: Change, current: SiteRoute[]): 
   const items = (change.Items ?? []).map((it) => ({ what: itemWhat(it), why: agentText(it.Why) }));
   return {
     sha: change.SHA256,
-    intro: `Its .nearhostrc changed. Until you approve it, ${agentText(name)} keeps serving what was approved before.`,
+    intro: [
+      'Its .nearhostrc changed. Until you approve it, ',
+      q(name),
+      ' keeps serving what was approved before.',
+    ],
     items,
     diff,
   };
