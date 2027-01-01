@@ -206,4 +206,57 @@ describe('a file that breaks after it seemed to be here', () => {
     expect(loads.get(src).phase).toBe('loading');
     loads.stop();
   });
+
+  it.each([
+    ['was good, and has no code', true, undefined, true],
+    ['was good, and isn’t supported', true, 4, true],
+    ['was good, and can’t be decoded', true, 3, false],
+    ['never was good, and broke off', false, 2, true],
+    ['never was good, and isn’t supported', false, 4, false],
+    ['never was good, and can’t be decoded', false, 3, false],
+  ])('one that %s: broke is %s with code %s', async (_, good, code, broke) => {
+    const loads = new Loads();
+    loads.want([src]);
+    for (let i = 0; i < 2 && loads.get(src).phase === 'loading'; i++) {
+      if (good) loads.ready(src);
+      await loads.fail(src, code);
+    }
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', status: 200, broke });
+    loads.stop();
+  });
+
+  it('is still known to have been good once it is asked for again', async () => {
+    const loads = new Loads();
+    loads.want([src]);
+    await breaks(loads);
+    await breaks(loads);
+    loads.retry(src);
+    await loads.fail(src, 4);
+    await loads.fail(src, 4);
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', broke: true });
+    // The same address in another set is another file.
+    loads.keep([]);
+    loads.want([]);
+    loads.want([src]);
+    await loads.fail(src, 4);
+    await loads.fail(src, 4);
+    expect(loads.get(src)).toMatchObject({ phase: 'failed', broke: false });
+    loads.stop();
+  });
+
+  it('waits for its second load until the page is seen', async () => {
+    const loads = new Loads();
+    loads.want([src]);
+    loads.show(false);
+    await breaks(loads);
+    expect(loads.get(src)).toMatchObject({ phase: 'idle', second: true });
+    vi.advanceTimersByTime(60_000);
+    expect(loads.has(src)).toBe(false);
+    loads.show(true);
+    expect(loads.get(src)).toMatchObject({ phase: 'loading', attempt: 1, second: true });
+    await breaks(loads);
+    expect(loads.get(src).phase).toBe('failed');
+    expect(heads).toBe(2);
+    loads.stop();
+  });
 });

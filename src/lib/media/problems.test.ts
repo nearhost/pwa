@@ -15,7 +15,16 @@ describe('failureOf', () => {
     [undefined, true, 'unreadable'],
     [undefined, false, 'unreadable'],
   ] as const)('%s, connected: %s, is %s', (status, connected, failure) => {
-    expect(failureOf(status, connected)).toBe(failure);
+    expect(failureOf(status, connected, false)).toBe(failure);
+  });
+
+  it.each([
+    [200, true, 'unreadable'],
+    [206, false, 'unreadable'],
+    [404, true, 'gone'],
+    [503, false, 'disconnected'],
+  ] as const)('%s, connected: %s, of one whose transfer broke, is %s', (status, connected, is) => {
+    expect(failureOf(status, connected, true)).toBe(is);
   });
 });
 

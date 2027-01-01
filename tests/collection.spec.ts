@@ -1005,9 +1005,10 @@ for (const early of [false, true])
     // the whole of a small file at once doesn't. Each then ends with its message.
     if (browserName === 'webkit' && process.platform === 'linux')
       await expect.poll(() => new Set(broken).size).toBe(Files.length);
-    const says = { [demo.Name]: 'play this video', 'ding.mp3': 'play this sound' };
     for (const name of new Set(broken))
-      await expect(tile(page, name === demo.Name ? name : 'Ding')).toContainText(says[name]);
+      await expect(tile(page, name === demo.Name ? name : 'Ding')).toContainText(
+        'Nearhost couldn’t read this file',
+      );
     // That is the end of it.
     const before = asked.length;
     await page.waitForTimeout(3000);
@@ -1016,6 +1017,40 @@ for (const early of [false, true])
       const questions = askedFor(name, 'HEAD').filter((q) => q.v === v);
       expect(questions).toHaveLength(2);
     }
+  });
+
+/** Its element loads well and then breaks, as over a poor link, whatever this browser asks for. */
+async function breakOff(media: Locator, attempt: number) {
+  if (attempt > 0) await expect(media).toHaveAttribute('src', new RegExp(`attempt=${attempt}`));
+  await expect
+    .poll(() => media.evaluate((m: HTMLMediaElement) => m.readyState > 1 && !m.seeking))
+    .toBe(true);
+  await media.evaluate((m) => {
+    m.dispatchEvent(new Event('seeked'));
+    m.dispatchEvent(new Event('error'));
+  });
+}
+
+for (const [kind, { Name, Caption }] of Object.entries({
+  video: demo,
+  audio: file(sound, 'ding.mp3', 'Ding'),
+}))
+  test(`${kind} that loaded and broke off twice can be tried again`, async ({ page }) => {
+    const { api } = await open(page, collection([demo, file(sound, 'ding.mp3', 'Ding')]));
+    await page.goto('/files/m/C1');
+    await attached(api);
+    const it = tile(page, kind === 'audio' ? Caption! : Name);
+    const media = it.locator(kind);
+    await breakOff(media, 0);
+    await breakOff(media, 1);
+    await expect(it).toContainText('Nearhost couldn’t read this file');
+    await expect(it).not.toContainText('Ask the agent');
+    await it.getByRole('button', { name: 'Try again' }).click();
+    await expect(media).toHaveAttribute('src', /attempt=2/);
+    await expect
+      .poll(() => media.evaluate((m: HTMLMediaElement) => m.readyState))
+      .toBeGreaterThan(1);
+    await expect(it.locator('[data-problem]')).toHaveCount(0);
   });
 
 test('a question about a file ends with the page, and with the file’s address', async ({

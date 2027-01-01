@@ -1389,7 +1389,7 @@ for (const early of [false, true])
       await expect.poll(() => broken).toBeGreaterThan(0);
     const questions = () => askedFor(demo.Name, 'HEAD').map((q) => q.query);
     if (broken > 0) {
-      await expect(stage(page)).toContainText('This device can’t play this video');
+      await expect(stage(page)).toContainText('Nearhost couldn’t read this file');
       // The strip's still of it is a load of its own, with its own second try.
       await expect.poll(() => questions().length).toBe(4);
     }
@@ -1399,6 +1399,38 @@ for (const early of [false, true])
     await page.waitForTimeout(3000);
     expect(asked.slice(before)).toEqual([]);
     for (const query of questions()) expect(questions().filter((q) => q === query)).toHaveLength(2);
+  });
+
+/** Its element loads well and then breaks, as over a poor link, whatever this browser asks for. */
+async function breakOff(media: Locator, attempt: number) {
+  if (attempt > 0) await expect(media).toHaveAttribute('src', new RegExp(`attempt=${attempt}`));
+  await expect
+    .poll(() => media.evaluate((m: HTMLMediaElement) => m.readyState > 1 && !m.seeking))
+    .toBe(true);
+  await media.evaluate((m) => {
+    m.dispatchEvent(new Event('seeked'));
+    m.dispatchEvent(new Event('error'));
+  });
+}
+
+for (const [kind, of] of Object.entries({ video: demo, audio: sound }))
+  test(`${kind} that loaded and broke off twice can be tried again in the viewer`, async ({
+    page,
+  }) => {
+    const { api } = await serve(page, collection([of]));
+    await page.goto('/files/m/C1/1');
+    await attached(api);
+    const media = stage(page).locator(kind);
+    await breakOff(media, 0);
+    await breakOff(media, 1);
+    await expect(stage(page)).toContainText('Nearhost couldn’t read this file');
+    await expect(stage(page)).not.toContainText('Ask the agent');
+    await stage(page).getByRole('button', { name: 'Try again' }).click();
+    await expect(media).toHaveAttribute('src', /attempt=2/);
+    await expect
+      .poll(() => media.evaluate((m: HTMLMediaElement) => m.readyState))
+      .toBeGreaterThan(1);
+    await expect(stage(page).locator('[data-problem]')).toHaveCount(0);
   });
 
 test('a video has its turn until the browser has gone to its place', async ({ page }) => {

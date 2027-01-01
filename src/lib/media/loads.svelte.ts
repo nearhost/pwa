@@ -2,7 +2,7 @@
 // rules), and what became of each. The page says which it wants and what its elements tell it.
 import { SvelteMap } from 'svelte/reactivity';
 import { allowance, nextLoads, nextLook, type Queue } from './layout.js';
-import { loadsAgain } from './problems.js';
+import { brokeOff, loadsAgain } from './problems.js';
 
 // How long the core may take to say what is wrong with a file.
 const answerWait = 15_000;
@@ -20,6 +20,8 @@ export interface Load {
   second: boolean;
   /** Failed: the status the core gave, undefined without an answer. */
   status?: number;
+  /** Failed: its transfer broke, and nothing says that this browser can't show it. */
+  broke?: boolean;
 }
 
 const idle: Load = { phase: 'idle', attempt: 0, second: false };
@@ -35,6 +37,8 @@ export class Loads {
   #questions = new Map<string, AbortController>();
   // Since when each has been good, as it was loaded last.
   #goodSince = new Map<string, number>();
+  // Those that were good at any time, however often they have been loaded since.
+  #wereGood = new Set<string>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
   #wanted: string[] = [];
   #sounding: string | undefined;
@@ -94,6 +98,7 @@ export class Loads {
     this.#finish(src);
     // It is told of again at each place that a video goes to.
     if (!this.#goodSince.has(src)) this.#goodSince.set(src, performance.now());
+    this.#wereGood.add(src);
     this.#set(src, { phase: 'loaded' });
     this.#choose();
   }
@@ -121,13 +126,17 @@ export class Loads {
     if (this.#questions.get(src) !== question) return;
     this.#questions.delete(src);
     const { attempt, second } = this.get(src);
-    if (loadsAgain(status, code, second)) {
+    if (!loadsAgain(status, code, second)) {
+      this.#finish(src);
+      this.#set(src, { phase: 'failed', status, broke: brokeOff(code, this.#wereGood.has(src)) });
+    } else if (this.#visible) {
       const again = performance.now();
       this.#running.set(src, { started: again, moved: again });
       this.#set(src, { phase: 'loading', attempt: attempt + 1, second: true });
     } else {
+      // In the queue, until the page is seen.
       this.#finish(src);
-      this.#set(src, { phase: 'failed', status });
+      this.#set(src, { phase: 'idle', attempt: attempt + 1, second: true });
     }
     this.#choose();
   }
@@ -135,7 +144,7 @@ export class Loads {
   /** It was read, but has nothing this browser can show. */
   undecodable(src: string) {
     this.#finish(src);
-    this.#set(src, { phase: 'failed', status: 200 });
+    this.#set(src, { phase: 'failed', status: 200, broke: false });
     this.#choose();
   }
 
@@ -207,8 +216,12 @@ export class Loads {
     this.#running.delete(src);
     this.#gaveUp.delete(src);
     this.#goodSince.delete(src);
-    if (left) this.#files.set(src, left);
-    else this.#files.delete(src);
+    if (left) {
+      this.#files.set(src, left);
+      return;
+    }
+    this.#files.delete(src);
+    this.#wereGood.delete(src);
   }
 
   #choose() {

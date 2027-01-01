@@ -38,6 +38,7 @@
   async function get(): Promise<File | undefined> {
     asking = new AbortController();
     let status: number | undefined;
+    let broke = false;
     try {
       const answer = await fetch(src, { signal: asking.signal });
       status = answer.status;
@@ -50,10 +51,9 @@
         return new File([body], file.Name, { type: typeOf(file.Name) || body.type });
       }
     } catch {
-      // It broke off, as an unread file does below.
-      if (status === 200) status = undefined;
+      broke = true;
     }
-    if (!gone) onsay(failureText(failureOf(status, connected), file.Kind, server).title);
+    if (!gone) onsay(failureText(failureOf(status, connected, broke), file.Kind, server).title);
     return undefined;
   }
 
