@@ -1298,7 +1298,7 @@ for (const [where, path, tag] of [
     );
     // A browser may ask for more of the same file as it goes round.
     expect(asked.slice(before).filter((r) => r.method === 'HEAD')).toEqual([]);
-    expect(new Set(asked.slice(before).map((r) => r.query))).not.toContain('attempt');
+    expect(asked.slice(before).some((r) => r.query.includes('attempt'))).toBe(false);
     if (page.context().browser()!.browserType().name() === 'chromium')
       expect(asked).toHaveLength(before);
   });
@@ -1460,6 +1460,24 @@ for (const again of ['Escape', 'Back'] as const) {
     await expect(page).toHaveURL(/\/files$/);
   });
 }
+
+test('Escape works again when going back did nothing', async ({ page }) => {
+  await serve(page);
+  await page.goto('/files/m/C1');
+  await grid(page)
+    .getByRole('link', { name: /^Stacked/ })
+    .click();
+  await expect(heading(page)).toHaveText('Stacked blankets');
+  await page.evaluate(() => {
+    const back = history.back.bind(history);
+    history.back = () => void (history.back = back);
+  });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1200);
+  await expect(page).toHaveURL(at(2));
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(onCollection);
+});
 
 test('after a reload Escape still goes back, and leaves the collection once', async ({ page }) => {
   await serve(page);

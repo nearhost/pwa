@@ -82,13 +82,22 @@
 
   // On its way to the collection: another Escape would go back once more, past it.
   let closing = false;
-  afterNavigate(() => (closing = false));
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  function closed() {
+    clearTimeout(giveUp);
+    closing = false;
+  }
+  afterNavigate(closed);
   function close() {
     if (closing) return;
     closing = true;
-    if (page.state.fromCollection) return history.back();
+    if (page.state.fromCollection) {
+      // Nothing tells when going back does nothing.
+      giveUp = setTimeout(closed, 1000);
+      return history.back();
+    }
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped
-    goto(collectionHref(id), { replaceState: true }).catch(() => (closing = false));
+    goto(collectionHref(id), { replaceState: true }).catch(closed);
   }
   function back(e: MouseEvent) {
     if (!found || !isPlain(e)) return;
