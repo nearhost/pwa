@@ -4,9 +4,10 @@
 // Letters, marks, numbers, punctuation, symbols and spaces. The rest doesn't show: controls, format
 // characters such as a right-to-left override, line separators, private and unassigned characters.
 const graphic = /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]$/u;
-// These do count as letters, marks or symbols, and draw as blank or not at all.
+// These do count as letters, marks or symbols, and draw as blank or not at all. The
+// core's safetext and the Herdr panel have the same list.
 const blank =
-  /^(?:\u034f|[\u17b4\u17b5]|[\u115f\u1160\u2800\u3164\uffa0]|[\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}])$/u;
+  /^(?:\u034f|[\u17b4\u17b5]|[\u115f\u1160\u2800\u3164\uffa0]|[\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|[\u{13440}-\u{13442}\u{1d159}]|\u{16fe4})$/u;
 
 // Each of these takes the character at a place, which there may be none of.
 type Char = string | undefined;

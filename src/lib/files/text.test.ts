@@ -15,6 +15,12 @@ describe('agentText', () => {
     ['a\u034fb\u115fc\u1160', 'a<U+034F>b<U+115F>c<U+1160>'],
     ['a\u17b4b\u17b5c\u2800', 'a<U+17B4>b<U+17B5>c<U+2800>'],
     ['a\u3164b\uffa0.png', 'a<U+3164>b<U+FFA0>.png'],
+    ['a\u{13441}b\u{13442}.png', 'a<U+13441>b<U+13442>.png'],
+    ['\u{13000}\u{13440}', '\u{13000}<U+13440>'],
+    ['a\u{16fe4}b\u{1d159}.png', 'a<U+16FE4>b<U+1D159>.png'],
+    // Joiners that are marks: a font has a sign to draw for each where the letters don't join.
+    ['ⵜ\u2d7fⵜ 𑁤\u{1107f}𑁕 ក\u17d2ក', 'ⵜ\u2d7fⵜ 𑁤\u{1107f}𑁕 ក\u17d2ក'],
+    ['\u{13443}', '\u{13443}'],
     ['a\ufe00b\ufe0fc\u{e0100}d\u{e01ef}', 'a<U+FE00>b<U+FE0F>c<U+E0100>d<U+E01EF>'],
     // One selector makes an emoji; another after it, or another kind, does nothing to see.
     ['🖼\ufe0f 🎨 hero.png', '🖼\ufe0f 🎨 hero.png'],
