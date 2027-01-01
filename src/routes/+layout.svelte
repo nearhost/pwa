@@ -27,7 +27,7 @@
     startNotifications,
   } from '#lib/notifications/list.svelte.js';
   import { sayPresence, startPresence } from '#lib/notifications/presence.js';
-  import { checkPush, confirmPush, isPushDue, push } from '#lib/notifications/push.svelte.js';
+  import { checkPush, confirmPush, isPushOld, push } from '#lib/notifications/push.svelte.js';
   import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
@@ -42,10 +42,10 @@
     const stopNotifications = startNotifications(arrived);
     const stopState = startState(createClient());
     // At launch, when the connection is back and when the app is shown again: is this device still
-    // pushed to? Tried again, as a check is, if it failed only for now.
+    // pushed to?
     const pushAgain = rereads(checkPush, () => appState.connection === 'live');
     const stopPush = followStream((why) => {
-      if (why === 'attached') void confirmPush().then(() => isPushDue() && pushAgain.ask());
+      if (why === 'attached') void confirmPush().then(() => isPushOld() && pushAgain.ask());
       // Given in place of envelopes this app was too slow for, one of them perhaps a config.
       else pushAgain.ask();
     });

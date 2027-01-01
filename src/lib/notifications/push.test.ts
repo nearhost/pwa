@@ -6,7 +6,7 @@ import { FakeEventSource, fakeFetch, json, problem, session, state } from '#lib/
 import type { PushInfo, PushSettings } from '#lib/api/types.js';
 import { rereads } from '#lib/reread.js';
 import { notificationsOffered } from '#lib/settings.js';
-import { signOut, startState } from '#lib/state.svelte.js';
+import { appState, signOut, startState } from '#lib/state.svelte.js';
 import { parsePush } from './payload.js';
 import { pushWorker } from './push-worker.js';
 import * as store from './stored.js';
@@ -20,7 +20,7 @@ import {
   forgetPush,
   push,
   hasPushSettings,
-  isPushDue,
+  isPushOld,
   pushSettings,
   pushThrough,
   pushWanted,
@@ -637,7 +637,8 @@ describe('a step that never settles', () => {
     const ready = registration();
     device({ serviceWorker: { ready: never() } });
     const hung = await hangs(confirmPush, () => device({ serviceWorker: { ready } }));
-    expect(hung.state).toBe('loading');
+    // What it says needs the person, so it must be seen.
+    expect(hung.state).toBe('off');
     expect(hung.error).toContain("isn't fully installed yet");
     expect(push).toEqual({ state: 'on', error: '' });
   });
@@ -646,7 +647,7 @@ describe('a step that never settles', () => {
     await wasOn();
     browser.subscribe.mockImplementationOnce(never);
     const hung = await hangs(confirmPush, () => {});
-    expect(hung.state).toBe('loading');
+    expect(hung.state).toBe('off');
     expect(hung.error).toContain("didn't answer");
     expect(push).toEqual({ state: 'on', error: '' });
   });
@@ -919,15 +920,15 @@ describe('checkPush, as the core may have been linked or unlinked', () => {
 
   it('confirms in full once the core answers, after a confirmation it gave no answer', async () => {
     await confirmPush();
-    expect(isPushDue()).toBe(false);
+    expect(isPushOld()).toBe(false);
     core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
     await confirmPush();
     expect(push.error).toContain('Broken');
-    expect(isPushDue()).toBe(true);
+    expect(isPushOld()).toBe(true);
     answers({});
     await checkPush();
     expect(push).toEqual({ state: 'off', error: '' });
-    expect(isPushDue()).toBe(false);
+    expect(isPushOld()).toBe(false);
   });
 });
 
@@ -935,9 +936,9 @@ describe('a confirmation that fails, after an unlink or as the stream attaches',
   // What fake-indexeddb goes by, which the fake timers don't stop.
   const turn = setImmediate;
   const pass = async (ms: number) => {
-    for (let i = 0; i < ms; i += 100) {
-      await vi.advanceTimersByTimeAsync(100);
-      await new Promise((resolve) => turn(resolve));
+    for (let i = 0; i < ms; i += 250) {
+      await vi.advanceTimersByTimeAsync(250);
+      for (let n = 0; n < 10; n++) await new Promise((resolve) => turn(resolve));
     }
   };
   const puts = () => bodies().length;
@@ -962,6 +963,7 @@ describe('a confirmation that fails, after an unlink or as the stream attaches',
     await confirmPush();
     expect(push.state).toBe('through');
     vi.useFakeTimers();
+    appState.connection = 'live';
     return { kept: answersPut(...first), again: rereads(checkPush, () => true) };
   };
   /** Each subscription the browser made, and hasn't ended. */
@@ -998,15 +1000,132 @@ describe('a confirmation that fails, after an unlink or as the stream attaches',
     expect(kept.endpoint).toBe(sent.endpoint);
   });
 
-  it('is due again after one as the stream attached', async () => {
-    await wasOn();
-    answersPut(broken);
-    await confirmPush();
-    expect(isPushDue()).toBe(true);
-    expect(await checkPush()).toBe(true);
-    expect(push.state).toBe('on');
-    expect(isPushDue()).toBe(false);
+  it('is tried again after one as the stream attached', async () => {
+    await unlinked(broken);
+    void confirmPush();
+    await pass(2000);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(puts()).toBe(2);
   });
+
+  it('makes one subscription however often the core fails, ever less often', async () => {
+    const at: number[] = [];
+    const fail = () => {
+      at.push(Date.now());
+      return broken();
+    };
+    const { kept, again } = await unlinked(...Array.from({ length: 10 }, () => fail));
+    let made = 0;
+    browser.subscribe.mockImplementation(() => {
+      browser.subscription = new Subscription(`https://push.example.com/${++made}`);
+      return Promise.resolve(browser.subscription);
+    });
+    again.ask();
+    await pass(1_320_000);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(made).toBe(1);
+    expect(new Set(bodies().map((b) => b.endpoint))).toEqual(
+      new Set(['https://push.example.com/1']),
+    );
+    expect(kept.endpoint).toBe('https://push.example.com/1');
+    const waits = at.slice(1).map((t, i) => Math.round((t - at[i]) / 1000));
+    expect(waits).toEqual([1, 2, 5, 10, 30, 60, 300, 300, 300]);
+  });
+
+  it('makes another once the core has lost the one it took', async () => {
+    const { kept, again } = await unlinked(broken);
+    again.ask();
+    await pass(3000);
+    expect(browser.subscribe).toHaveBeenCalledOnce();
+    kept.endpoint = '';
+    again.ask();
+    await pass(1000);
+    expect(browser.subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('is tried again at once at a config, without waiting for its turn', async () => {
+    const { again } = await unlinked(broken, broken, broken, broken, broken);
+    again.ask();
+    await pass(20_000);
+    expect(puts()).toBe(5);
+    again.ask();
+    await pass(1000);
+    expect(push.state).toBe('on');
+  });
+
+  it.each([
+    ['as long as it says', '20', 20_000],
+    ['5 minutes at most', '9000', 300_000],
+  ])('waits after a 429 %s', async (_, after, ms) => {
+    const { again } = await unlinked(
+      () => new Response('{}', { status: 429, headers: { 'Retry-After': after } }),
+    );
+    again.ask();
+    await pass(ms - 1000);
+    expect(puts()).toBe(1);
+    await pass(2000);
+    expect(push.state).toBe('on');
+  });
+
+  it('is tried again when the push service can’t be reached', async () => {
+    const { again } = await unlinked();
+    browser.subscribe.mockRejectedValueOnce(new DOMException('no', 'AbortError'));
+    again.ask();
+    await pass(500);
+    expect(push.state).toBe('off');
+    expect(push.error).toContain('no');
+    await pass(2000);
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('ends a request that took too long, so that it can’t land after the next', async () => {
+    const { kept, again } = await unlinked();
+    const signals: (AbortSignal | undefined)[] = [];
+    core.on('PUT /api/v1/push/subscription', (call) => {
+      signals.push(call.signal);
+      if (signals.length === 1) return new Promise(() => {});
+      kept.endpoint = (JSON.parse(call.body ?? '{}') as typeof sent).endpoint;
+      return done();
+    });
+    again.ask();
+    await pass(29_000);
+    expect(signals.map((s) => s?.aborted)).toEqual([false]);
+    await pass(4000);
+    expect(signals.map((s) => s?.aborted)).toEqual([true, false]);
+    expect(push.state).toBe('on');
+  });
+
+  it.each(['turned off here', 'found at launch'])(
+    'tells the core again that they are off: %s',
+    async (how) => {
+      await wasOn(new Subscription(sent.endpoint));
+      let fails = 2;
+      const kept = { endpoint: sent.endpoint };
+      core.on('GET /api/v1/push', () => json(info(kept)));
+      core.on('DELETE /api/v1/push/subscription', () => {
+        if (fails-- > 0) return broken();
+        kept.endpoint = '';
+        return done();
+      });
+      await confirmPush();
+      vi.useFakeTimers();
+      appState.connection = 'live';
+      if (how === 'turned off here') void turnOff();
+      else {
+        void setFlags({ wanted: false });
+        void confirmPush();
+      }
+      await pass(500);
+      expect(push.state).toBe('off');
+      expect(push.error).toContain("Couldn't turn off notifications: Broken");
+      await pass(4000);
+      expect(push).toEqual({ state: 'off', error: '' });
+      expect(kept.endpoint).toBe('');
+      const before = core.calls.length;
+      await pass(60_000);
+      expect(core.calls.length).toBe(before);
+    },
+  );
 
   it.each<[string, () => Response, string]>([
     ['it comes through another', () => problem(409, 'notify.through-link'), 'through'],
@@ -1028,11 +1147,27 @@ describe('a confirmation that fails, after an unlink or as the stream attaches',
     await pass(30_000);
     expect(push.state).toBe('stopped');
     expect(browser.subscribe).toHaveBeenCalledOnce();
-    vi.useRealTimers();
     browser.permission = 'denied';
-    await confirmPush();
-    expect(isPushDue()).toBe(false);
+    void confirmPush();
+    await pass(3000);
+    expect(push.state).toBe('stopped');
     expect(browser.subscribe).toHaveBeenCalledOnce();
+  });
+
+  it('doesn’t ask again and again for a worker that never comes', async () => {
+    const { again } = await unlinked();
+    const ready = vi.fn(() => new Promise<never>(() => {}));
+    device({
+      serviceWorker: {
+        get ready() {
+          return ready();
+        },
+      },
+    });
+    again.ask();
+    await pass(120_000);
+    expect(push.error).toContain("isn't fully installed yet");
+    expect(ready).toHaveBeenCalledOnce();
   });
 
   it('leaves it to the next config or launch where the app has to be closed first', async () => {

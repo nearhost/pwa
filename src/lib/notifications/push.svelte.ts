@@ -92,12 +92,15 @@ let again: () => Promise<void> = confirmPush;
 
 // A subscription the run under way made. Signed out before it ends, it is ended too.
 let made: PushSubscription | undefined;
+// The endpoint of the last one made, until the core has it: the next try sends that one.
+let unsent = '';
 
-type Run = (current: () => boolean) => Promise<void>;
+/** Gives what there is to say all the same, if it doesn't fail. */
+type Run = (current: () => boolean) => Promise<string | void>;
 
 /**
  * Runs body after the ones before it. A failure body doesn't handle is told as `failed`, and
- * tryAgain then does retry.
+ * tryAgain then does retry. What was said before stands until then, so that what shows it stays.
  */
 function inTurn(
   failed: string,
@@ -120,11 +123,13 @@ async function attempt(
 ): Promise<void> {
   made = undefined;
   again = retry;
+  let said: string | void;
   try {
-    await body(current);
+    said = await body(current);
   } catch (error) {
-    if (current()) push.error = because(failed, error);
+    said = because(failed, error);
   }
+  if (current()) push.error = said ?? '';
   if (made && !current()) drop(made);
 }
 
@@ -145,31 +150,54 @@ export function confirmPush(): Promise<void> {
   return run;
 }
 
-// Why the last confirmation didn't get to its end; undefined if it did. Until one does, the core
-// may have no subscription for a device that wants them.
-let unconfirmed: unknown;
+// The last confirmation got no answer, so what the core said before may no longer hold.
+let old = false;
 
-/** Whether the last confirmation failed in a way that trying it again soon may mend. */
-export const isPushDue = (): boolean => unconfirmed !== undefined && mayPass(unconfirmed);
+/** Whether what the core said of this device's pushes is from before the last time it was asked. */
+export const isPushOld = (): boolean => old;
 
-/** Whether error may be gone in a while, without the person: no refusal by the core is. */
-function mayPass(error: unknown): boolean {
-  // The app has to be closed first, and looking for a worker holds up what is tapped meanwhile.
-  if (error instanceof NoWorker) return false;
-  if (!(error instanceof ApiError)) return true;
-  return error.status >= 500 || error.status === 408 || error.status === 429;
+// What the core has still to be told: of a subscription it should push to, or that they are off.
+// That is tried again after these seconds, the last ones over and over, and sooner if the core says
+// that its config changed, as the stream attaches, or from a tap.
+const waits = [1, 2, 5, 10, 30, 60, 300];
+let owed = false;
+let tries = 0;
+let retry: ReturnType<typeof setTimeout> | undefined;
+
+/** The core knows all that it should. */
+function settled() {
+  owed = false;
+  tries = 0;
+  clearTimeout(retry);
+}
+
+/** The core couldn't be told, because of error: it is again later, if that may have passed then. */
+function owe(error: unknown) {
+  owed = true;
+  clearTimeout(retry);
+  if (error instanceof NoWorker) return;
+  const { status, retryAfter = 0 } = error instanceof ApiError ? error : { status: 0 };
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return;
+  retryIn(Math.max(waits[Math.min(tries++, waits.length - 1)], Math.min(retryAfter, 300)));
+}
+
+function retryIn(seconds: number) {
+  retry = setTimeout(() => {
+    // Else it is confirmed as the stream attaches.
+    if (appState.connection !== 'live') return;
+    void checkPush().then((answered) => answered || retryIn(seconds));
+  }, seconds * 1000);
 }
 
 /**
  * Asks the core whether what it says of this device's pushes is still so, and confirms them only if
  * not: it is asked at any change of the config, and mostly nothing here has changed. Gives whether
- * that is done; if not, whoever called asks again. The person isn't told of a core that gave no
- * answer, only of a confirmation that failed.
+ * the core answered; if it didn't, the person isn't told, and whoever called asks again.
  */
 export async function checkPush(): Promise<boolean> {
   const since = signedIn;
   const current = () => since === signedIn;
-  let isDone = true;
+  let answer = true;
   last = last.then(async () => {
     // A core that got push is another program, whose stream is another too.
     if (!current() || push.state === 'unsupported') return;
@@ -178,20 +206,19 @@ export async function checkPush(): Promise<boolean> {
     try {
       read = await readPush();
     } catch (error) {
-      isDone = !current() || refused(error);
+      answer = !current() || refused(error);
       return;
     }
     if (!current() || !isNews(read)) return;
     await attempt(failedCheck, confirmPush, () => confirm(current, { read, before }), current);
-    isDone = !isPushDue();
   });
   await last;
-  return isDone;
+  return answer;
 }
 
 /** Whether read, just answered, is other than what the state goes by. */
 function isNews(read: PushInfo): boolean {
-  if (!info || unconfirmed !== undefined) return true;
+  if (!info || old || owed) return true;
   // The refusal of a subscription said so, and the core no longer does.
   if (push.state === 'through' && !read.through) return true;
   return (
@@ -208,29 +235,37 @@ export const tryAgain = (): Promise<void> => again();
 // An answer just read, and how many saves there were before it.
 type Early = { read: PushInfo; before: number };
 
-/** confirmPush's own; by early, if there is one. Keeps whether it got to its end. */
-async function confirm(current: () => boolean, early?: Early): Promise<void> {
+/** confirmPush's own; by early, if there is one. */
+async function confirm(current: () => boolean, early?: Early): Promise<string | void> {
+  if (!early) {
+    const before = saves;
+    try {
+      early = { read: await readPush(), before };
+    } catch (error) {
+      if (!current() || refused(error)) return;
+      old = true;
+      throw error;
+    }
+    if (!current()) return;
+  }
+  old = false;
   try {
-    await confirmNow(current, early);
-    if (current()) unconfirmed = undefined;
+    const missed = await confirmBy(early, current);
+    if (!current()) return;
+    if (!missed) return settled();
+    owe(missed.error);
+    return because(failedOff, missed.error);
   } catch (error) {
-    if (current()) unconfirmed = error;
+    if (current()) owe(error);
     throw error;
   }
 }
 
-async function confirmNow(current: () => boolean, early?: Early): Promise<void> {
-  const before = early?.before ?? saves;
-  let read = early?.read;
-  if (!read) {
-    try {
-      read = await readPush();
-    } catch (error) {
-      if (!current() || refused(error)) return;
-      throw error;
-    }
-  }
-  if (!current()) return;
+/** Gives why the core couldn't be told that they are off, if it had to be. */
+async function confirmBy(
+  { read, before }: Early,
+  current: () => boolean,
+): Promise<{ error: unknown } | void> {
   // What a save has told since it was asked is newer than its answer.
   if (info && saves !== before) info = { ...read, settings: info.settings };
   else {
@@ -254,8 +289,7 @@ async function confirmNow(current: () => boolean, early?: Early): Promise<void> 
     const missed = read.endpoint ? await endOnCore(current) : undefined;
     if (!current() || missed === 'refused') return;
     become(Notification.permission === 'denied' ? 'denied' : 'off');
-    if (missed) push.error = because(failedOff, missed.error);
-    return;
+    return missed;
   }
   if (Notification.permission !== 'granted') return become('stopped');
 
@@ -265,8 +299,8 @@ async function confirmNow(current: () => boolean, early?: Early): Promise<void> 
   } catch (error) {
     // Anything else failed only for now: the state stays, and the next confirmation tries again.
     if (!(error instanceof SubscribeRefused)) {
-      // At launch there is no state to stay, and what the person can do must be seen.
-      if (error instanceof NoWorker && current() && push.state === 'loading') become('off');
+      // At launch there is no state to stay, nor once unlinked, and why must be seen.
+      if (current() && ['loading', 'through'].includes(push.state)) become('off');
       throw error;
     }
     if (current()) become('stopped');
@@ -298,7 +332,6 @@ export async function turnOn(): Promise<void> {
   // Only where the person was told what it means: each comes twice if the other app is here too.
   const anyway = push.state === 'through';
   const failed = "Couldn't turn on notifications";
-  push.error = '';
   again = turnOn;
   let permission: NotificationPermission;
   try {
@@ -313,8 +346,8 @@ export async function turnOn(): Promise<void> {
     async (current) => {
       if (permission === 'denied') {
         // Stopped, its bar is where this was tapped, so that is where the reason goes.
-        if (push.state === 'stopped') push.error = blocked;
-        else become('denied');
+        if (push.state === 'stopped') return blocked;
+        become('denied');
       }
       // What the core says now: a confirmation may have read it again since the tap.
       if (permission !== 'granted' || !info?.available) return;
@@ -374,6 +407,7 @@ async function off(current: () => boolean): Promise<void> {
   await storage(setFlags({ wanted: false }));
   if (!current()) return;
   wanted = false;
+  unsent = '';
   const unsubscribed = await unsubscribe().then(
     () => true,
     () => false,
@@ -386,11 +420,14 @@ async function off(current: () => boolean): Promise<void> {
   if (!missed || unsubscribed || !wasOn) become('off');
   // They may have been on here too: the core has forgotten that, and they come through the other.
   // Waited for a while, so that whoever turned them off has the state that it leads to.
-  if (!missed) return within(askThrough(), throughLimit, undefined);
+  if (!missed) {
+    settled();
+    return within(askThrough(), throughLimit, undefined);
+  }
   if (!unsubscribed && wasOn) {
     await storage(setFlags({ wanted: true }));
     if (current()) wanted = true;
-  }
+  } else owe(missed.error);
   throw missed.error;
 }
 
@@ -399,7 +436,9 @@ async function endOnCore(
   current: () => boolean,
 ): Promise<{ error: unknown } | 'refused' | undefined> {
   try {
-    await answered(apiClient().send('DELETE', '/v1/push/subscription'));
+    await written((signal) =>
+      apiClient().send('DELETE', '/v1/push/subscription', undefined, { signal }),
+    );
     if (current()) haveEndpoint('');
   } catch (error) {
     return current() && refused(error) ? 'refused' : { error };
@@ -464,7 +503,6 @@ export function changeSettings(change: SettingsChange): Promise<boolean> {
 async function saveNow(change: SettingsChange, current: () => boolean): Promise<boolean> {
   const failed = "Couldn't save it";
   if (!current() || !info) return false;
-  const end = new AbortController();
   let sent = false;
   try {
     // The whole of the settings is sent, so what the core has must be known.
@@ -472,13 +510,11 @@ async function saveNow(change: SettingsChange, current: () => boolean): Promise<
     if (!current()) return false;
     const next = change(info.settings);
     sent = true;
-    await answered(apiClient().send('PUT', '/v1/push/settings', next, { signal: end.signal }));
+    await written((signal) => apiClient().send('PUT', '/v1/push/settings', next, { signal }));
     if (!current()) return false;
     haveSettings(next);
     return true;
   } catch (error) {
-    // One that took too long must not reach the core after the next.
-    end.abort();
     if (!current() || refused(error)) return false;
     if (!sent || error instanceof ApiError) throw new Unsaved(because(failed, error));
     // Its answer was lost, so the core may have taken it all the same.
@@ -564,9 +600,12 @@ export async function forgetPush(): Promise<void> {
   info = undefined;
   changes = [];
   unsure = false;
-  unconfirmed = undefined;
+  old = false;
+  settled();
+  unsent = '';
   wanted = false;
   become('loading');
+  push.error = '';
   forgetNotificationsOffered();
   // At once, as the app may be closed any moment. What still comes is shown but not kept (keep).
   const emptied = forget().catch(() => {
@@ -616,19 +655,22 @@ async function askThrough(): Promise<void> {
   }
 }
 
+/** What was said of another state goes with it; of the same one, a run replaces it at its end. */
 function become(state: PushState) {
+  if (push.state !== state) push.error = '';
   push.state = state;
-  push.error = '';
 }
 
 /** What the core has now, as a write has told. */
 function haveEndpoint(endpoint: string) {
+  unsent = '';
   // One that has them from here no longer has them through another core.
   if (info) info = { ...info, endpoint, through: endpoint ? undefined : info.through };
 }
 
 /** They are on, so the overview's offer of them has been taken, whichever run got this far. */
 function turnedOn() {
+  settled();
   become('on');
   if (!notificationsOffered()) setNotificationsOffered();
 }
@@ -651,10 +693,14 @@ function because(failed: string, error: unknown): string {
 }
 
 /** What promise gives, or a failure with message once stepLimit has passed. */
-async function limited<T>(promise: Promise<T>, message: string): Promise<T> {
+async function limited<T>(
+  promise: Promise<T>,
+  message: string,
+  Late: new (message: string) => Error = Error,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), stepLimit);
+    timer = setTimeout(() => reject(new Late(message)), stepLimit);
   });
   try {
     return await Promise.race([promise, late]);
@@ -676,6 +722,17 @@ async function answered<T>(request: Promise<T>): Promise<T> {
   }
 }
 
+/** The core's answer to a write. One that took too long must not reach the core after the next. */
+async function written<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const end = new AbortController();
+  try {
+    return await answered(send(end.signal));
+  } catch (error) {
+    end.abort();
+    throw error;
+  }
+}
+
 /**
  * Sends the subscription. With anyway, this device gets them from here though they come through
  * another core. This core remembers that until it is turned off or joins again, so a renewal never
@@ -683,28 +740,30 @@ async function answered<T>(request: Promise<T>): Promise<T> {
  */
 function tell(subscription: PushSubscription, anyway = false): Promise<unknown> {
   const { endpoint, keys } = subscription.toJSON();
-  return answered(
-    apiClient().send('PUT', '/v1/push/subscription', {
-      endpoint: endpoint ?? '',
-      auth: keys?.auth ?? '',
-      p256dh: keys?.p256dh ?? '',
-      ...(anyway && { anyway }),
-    }),
-  );
+  const body = {
+    endpoint: endpoint ?? '',
+    auth: keys?.auth ?? '',
+    p256dh: keys?.p256dh ?? '',
+    ...(anyway && { anyway }),
+  };
+  return written((signal) => apiClient().send('PUT', '/v1/push/subscription', body, { signal }));
 }
 
 function registered(): Promise<ServiceWorkerRegistration> {
   const { serviceWorker } = navigator;
   // Never settles where the worker couldn't be installed.
-  return limited(serviceWorker.ready, "the app isn't fully installed yet");
+  return limited(serviceWorker.ready, "the app isn't fully installed yet", NoWorker);
 }
 
 const noAnswer = "the browser didn't answer";
 
-/** No worker that would show a push is in charge, nor could one be had now. */
+/**
+ * No worker that would show a push is in charge, nor could one be had now. Looking takes long, and
+ * holds up what is tapped meanwhile, so it isn't tried again by itself.
+ */
 class NoWorker extends Error {}
 
-/** The browser itself refused to subscribe, so this device can't take pushes. */
+/** The browser itself doesn't let this device subscribe, and won't if it is asked again. */
 class SubscribeRefused extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -716,8 +775,9 @@ class SubscribeRefused extends Error {
  * handles pushes. It is the registration's, so it holds whichever worker comes after. Once signed out it makes
  * none, and a new one that comes too late is ended.
  *
- * With no endpoint on the core the one there is isn't used: the core drops one that its push
- * service has ended, which the browser may not know, and that would be sent back for nothing.
+ * With no endpoint on the core the one there is isn't used, unless it was made here and the core
+ * couldn't be told yet: the core drops one that its push service has ended, which the browser may
+ * not know, and that would be sent back for nothing.
  */
 async function subscribe(
   { publicKey, endpoint }: Pick<PushInfo, 'publicKey' | 'endpoint'>,
@@ -733,7 +793,7 @@ async function subscribe(
   const had = await limited(manager.getSubscription(), noAnswer);
   if (had) {
     const isGood = madeWith(had, key);
-    if (isGood && endpoint) return had;
+    if (isGood && (endpoint || had.endpoint === unsent)) return had;
     const ended = limited(had.unsubscribe(), noAnswer);
     // With the same key the browser gives the one that it wouldn't end, as good as before.
     await (isGood ? ended.catch(() => {}) : ended);
@@ -741,11 +801,15 @@ async function subscribe(
   if (!current()) throw new Error('signed out');
   const making = manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).then(
     (subscription) => {
-      if (current()) made = subscription;
-      else drop(subscription);
+      if (current()) {
+        made = subscription;
+        unsent = subscription.endpoint;
+      } else drop(subscription);
       return subscription;
     },
     (error: unknown) => {
+      // Such as when its push service can't be reached.
+      if ((error as DOMException | null)?.name !== 'NotAllowedError') throw error;
       throw new SubscribeRefused(error);
     },
   );

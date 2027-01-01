@@ -100,10 +100,10 @@
             twice.
           </p>
         {/if}
-        {#if push.error}<p class="error">{push.error}</p>{/if}
+        {#if push.error && !turning}<p class="error">{push.error}</p>{/if}
       {:else}
         <p>Get notified when something needs you.</p>
-        {#if push.error}<p class="error">{push.error}</p>{/if}
+        {#if push.error && !turning}<p class="error">{push.error}</p>{/if}
       {/if}
     </div>
     <div class="actions">

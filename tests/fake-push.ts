@@ -22,6 +22,8 @@ export interface FakeBrowserPush {
   refuse(on: boolean): Promise<void>;
   /** The endpoint subscribed now, or null. */
   endpoint(): Promise<string | null>;
+  /** How many subscriptions the browser has made. */
+  made(): Promise<number>;
   /** How often the app has asked for the permission. */
   asked(): Promise<number>;
   /** Shows these on the device, as the service worker does with a push. */
@@ -135,6 +137,7 @@ export async function fakePush(page: Page, opts: FakePushOptions = {}): Promise<
     lose: () => set('endpoint', ''),
     refuse: (on) => set('refuse', on ? '1' : ''),
     endpoint: async () => (await get('endpoint')) || null,
+    made: async () => Number(await get('made')),
     asked: async () => Number(await get('asked')),
     deliver: (...data) => set('delivered', JSON.stringify(data)),
     delivered: async () =>

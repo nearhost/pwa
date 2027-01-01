@@ -2480,6 +2480,30 @@ test.describe('as the core is linked or unlinked while the app is open', () => {
     expect(api.push.sent).toHaveLength(3);
   });
 
+  test('Try again stays, with its focus, while the core keeps failing', async ({ page }) => {
+    const app = await openAt(page, settingsPage);
+    const { api, push } = app;
+    await expect.poll(() => api.push.sent.length).toBe(1);
+    api.push.info!.endpoint = '';
+    api.on('PUT /api/v1/push/subscription', () => refusal);
+    await say(app, 'config');
+    const button = page.getByRole('button', { name: 'Try again' });
+    await button.focus();
+    const first = await button.elementHandle();
+    const tries = api.push.sent.length;
+    await expect.poll(() => api.push.sent.length, { timeout: 15_000 }).toBe(tries + 2);
+    await page.waitForTimeout(300);
+    await expect(button).toBeFocused();
+    expect(await button.evaluate((now, was) => now === was, first)).toBe(true);
+    // A tap tries at once, and leaves it there too.
+    await button.click();
+    await expect.poll(() => api.push.sent.length).toBe(tries + 3);
+    await expect(page.getByText('The disk is full')).toBeVisible();
+    await expect(button).toBeFocused();
+    // The one it lost, and one in its place.
+    expect(await push.made()).toBe(2);
+  });
+
   test('it is subscribed again as it is reopened, though the core fails first', async ({
     page,
   }) => {
