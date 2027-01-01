@@ -12,11 +12,14 @@
     id,
     found,
     machine,
+    says = false,
     children,
   }: {
     id: string;
     found: Collection | undefined;
     machine: string;
+    /** Whether the notice of the connection is read out, where no header does so. */
+    says?: boolean;
     children: Snippet<[Collection]>;
   } = $props();
 
@@ -39,7 +42,9 @@
 </script>
 
 <div class="served">
-  <ConnectionNotice waits="reading" />
+  <div class="connection" role={says ? 'status' : undefined}>
+    <ConnectionNotice waits="reading" />
+  </div>
 
   {#if !appState.state}
     <p class="quiet" role="status">
@@ -66,7 +71,7 @@
     min-height: 0;
   }
 
-  .served > :global(.notice) {
+  .connection > :global(.notice) {
     margin: 12px 12px 0;
   }
 

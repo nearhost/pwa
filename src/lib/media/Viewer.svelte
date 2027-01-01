@@ -126,16 +126,13 @@
   const subject = $derived(`${zooms} ${item.key}`);
   $effect.pre(() => {
     void subject;
-    gestures = new Gestures(
-      untrack(() => box),
-      untrack(() => zooms) ? undefined : 1,
-    );
+    gestures = untrack(() => new Gestures(box, { stage: stageWidth, zooms }));
     view = whole;
     down = 0;
   });
   $effect.pre(() => {
-    const now = box;
-    view = untrack(() => gestures.resize(now).view);
+    const [now, width] = [box, stageWidth];
+    view = untrack(() => gestures.resize(now, width).view);
   });
 
   function pointOf(e: PointerEvent): [number, number] {
@@ -201,6 +198,7 @@
 <!-- The pointer does nothing here that the buttons, the strip and the keys don't. -->
 <div
   class="stage"
+  data-stage
   class:arrows
   class:clear={short && item.kind !== 'image'}
   role="group"
@@ -371,7 +369,9 @@
     touch-action: none;
   }
 
+  /* Its corners are out of sight, or would grow with it. */
   .zoomed {
+    border-radius: 0;
     cursor: grab;
   }
 

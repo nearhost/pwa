@@ -195,7 +195,7 @@ describe('two taps', () => {
 });
 
 it('what can’t be zoomed stays whole, and swipes', () => {
-  const g = new Gestures(box, 1);
+  const g = new Gestures(box, { zooms: false });
   tap(g, 120, 80, 0);
   expect(tap(g, 120, 80, 150).view).toEqual(whole);
   g.down(1, 150, 100, 500);
@@ -210,4 +210,75 @@ it('in a box of another size the same part of the picture is in the middle', () 
   const g = zoomed();
   swipe(g, [200, 100], [140, 120], { at: 1000 });
   expect(g.resize({ width: 800, height: 400 }).view).toEqual({ scale: 2.5, x: -120, y: 40 });
+});
+
+describe('a tall picture', () => {
+  // As fitted in a stage 400 wide and 640 high.
+  const long = { width: 40, height: 640 }; // 500 by 8000
+  const tall = { width: 163.84, height: 640 }; // 1280 by 5000
+
+  it.each([
+    ['500 by 8000', long, 10, 25],
+    ['1280 by 5000', tall, 400 / 163.84, (400 / 163.84) * 2.5],
+  ])('%s fills the stage’s width after two taps, and zooms further', (_, box, fills, most) => {
+    const g = new Gestures(box, { stage: 400 });
+    tap(g, 30, 200, 0);
+    const { view } = tap(g, 30, 200, 150);
+    expect(view.scale).toBeCloseTo(fills);
+    // In the middle, wherever across it was tapped, and with what was tapped at the same height.
+    expect(view.x).toBe(0);
+    expect(320 + view.y + (200 - 320) * view.scale).toBeCloseTo(200);
+    expect(swipe(g, [20, 300], [120, 200], { at: 1000 }).view).toEqual({
+      ...view,
+      y: view.y - 100,
+    });
+
+    g.down(1, 10, 300, 2000);
+    g.down(2, 20, 300, 2000);
+    expect(g.drag(2, 2000, 300, 2050).view.scale).toBeCloseTo(Math.max(5, most));
+    g.cancel(1);
+    g.cancel(2);
+    tap(g, 20, 300, 3000);
+    expect(tap(g, 20, 300, 3150).view).toEqual(whole);
+  });
+
+  it('is in the middle while it is narrower than the stage, and no further than its edges after', () => {
+    const g = new Gestures(long, { stage: 400 });
+    g.down(1, 15, 320, 0);
+    g.down(2, 25, 320, 0);
+    expect(g.drag(2, 65, 320, 50).view).toMatchObject({ scale: 5, x: 0 });
+    expect(g.drag(2, 215, 320, 100).view.scale).toBe(20);
+    g.up(2, 110);
+    // 800 wide in 400.
+    expect(g.drag(1, 2000, 320, 150).view.x).toBe(200);
+  });
+
+  it('tapped at its end shows its end', () => {
+    const g = new Gestures(long, { stage: 400 });
+    tap(g, 20, 640, 0);
+    expect(tap(g, 20, 640, 150).view).toEqual({ scale: 10, x: 0, y: -2880 });
+  });
+
+  it('is zoomed no further than it may be once the stage is another', () => {
+    const g = new Gestures(long, { stage: 400 });
+    g.down(1, 15, 320, 0);
+    g.down(2, 25, 320, 0);
+    g.drag(2, 2000, 320, 50);
+    expect(g.resize({ width: 20, height: 320 }, 60).view.scale).toBe(7.5);
+  });
+});
+
+it.each([
+  ['a wide one', { width: 400, height: 50 }, 400],
+  ['one of half the stage’s width', { width: 200, height: 300 }, 400],
+  ['a small one that isn’t tall', { width: 48, height: 48 }, 400],
+])('%s zooms as ever', (_, box, stage) => {
+  const g = new Gestures(box, { stage });
+  tap(g, 30, 20, 0);
+  const { view } = tap(g, 30, 20, 150);
+  expect(view.scale).toBe(2.5);
+  expect(box.width / 2 + view.x + (30 - box.width / 2) * 2.5).toBeCloseTo(30);
+  g.down(1, 10, 20, 1000);
+  g.down(2, 20, 20, 1000);
+  expect(g.drag(2, 2000, 20, 1050).view.scale).toBe(5);
 });

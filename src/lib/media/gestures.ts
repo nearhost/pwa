@@ -13,6 +13,7 @@ const swipeSpeed = 0.15;
 const tapsWithin = 300;
 const tapsApart = 30;
 const tapZoom = 2.5;
+const mostZoom = 5;
 // A finger that moves less than this is a tap. So close to unzoomed, a picture is unzoomed.
 const still = 10;
 const almostWhole = 1.05;
@@ -27,7 +28,8 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
 export class Gestures {
   #box: { width: number; height: number };
-  #most: number;
+  #stage: number;
+  #zooms: boolean;
   #view: View = { scale: 1, x: 0, y: 0 };
   #fingers = new Map<number, Point>();
   // The view and the fingers' places that the picture now moves from.
@@ -36,10 +38,31 @@ export class Gestures {
   #alone: { start: Point; at: number; moved: boolean } | undefined;
   #tap: (Point & { at: number }) | undefined;
 
-  /** Without a most above 1 nothing zooms, as for a video, but swipes are the same. */
-  constructor(box: { width: number; height: number }, most = 5) {
+  /**
+   * The box is the picture's as it fits, and stage the width there is for it once it is zoomed. What
+   * doesn't zoom, such as a video, is swiped all the same.
+   */
+  constructor(
+    box: { width: number; height: number },
+    { stage = box.width, zooms = true }: { stage?: number; zooms?: boolean } = {},
+  ) {
     this.#box = box;
-    this.#most = most;
+    this.#stage = stage;
+    this.#zooms = zooms;
+  }
+
+  // A tall picture that fits at less than half the stage's width is read across all of it.
+  get #tall(): boolean {
+    const { width, height } = this.#box;
+    return width > 0 && height > width && width < this.#stage / 2;
+  }
+
+  // The scale two taps zoom to, and the largest.
+  get #tapped(): number {
+    return this.#tall ? this.#stage / this.#box.width : tapZoom;
+  }
+  get #most(): number {
+    return this.#zooms ? Math.max(mostZoom, 2.5 * (this.#tall ? this.#tapped : 0)) : 1;
   }
 
   /** How many are down. */
@@ -91,7 +114,7 @@ export class Gestures {
       if (at - alone.at > tapsWithin) return this.#now();
       if (tap && at - tap.at <= tapsWithin && distance(tap, point) <= tapsApart) {
         if (this.#view.scale > 1) this.#show(1, 0, 0);
-        else this.#zoom(this.#view, Math.min(tapZoom, this.#most), point, point);
+        else this.#zoom(this.#view, Math.min(this.#tapped, this.#most), point, point);
       } else this.#tap = { ...point, at };
       return this.#now();
     }
@@ -115,12 +138,17 @@ export class Gestures {
     return this.#now();
   }
 
-  /** The picture's box has another size: what is in the middle stays there. */
-  resize(box: { width: number; height: number }): Gesture {
+  /** The box, and the stage, have another size: what is in the middle stays there. */
+  resize(box: { width: number; height: number }, stage = box.width): Gesture {
     const { scale, x, y } = this.#view;
     const was = this.#box;
     this.#box = box;
-    this.#show(scale, (x * box.width) / (was.width || 1), (y * box.height) / (was.height || 1));
+    this.#stage = stage;
+    this.#show(
+      Math.min(scale, this.#most),
+      (x * box.width) / (was.width || 1),
+      (y * box.height) / (was.height || 1),
+    );
     this.#anchor();
     return this.#now();
   }
@@ -149,10 +177,11 @@ export class Gestures {
     );
   }
 
-  // As far as it goes: its edges never come inside its box.
+  // As far as it goes: its edges never come inside its box, nor a tall one's sides inside the stage.
   #show(scale: number, x: number, y: number) {
-    const over = (size: number) => ((scale - 1) * size) / 2;
-    const [w, h] = [over(this.#box.width), over(this.#box.height)];
+    const { width, height } = this.#box;
+    const over = (size: number, within = size) => Math.max(0, scale * size - within) / 2;
+    const [w, h] = [over(width, this.#tall ? this.#stage : width), over(height)];
     // Without a -0, which is another number to some.
     this.#view = { scale, x: between(x, -w, w) || 0, y: between(y, -h, h) || 0 };
   }

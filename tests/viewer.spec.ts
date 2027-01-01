@@ -991,35 +991,202 @@ test('a wide, a tall and a small picture are all there, in their own shape', asy
   }
 });
 
+for (const [name, w, h] of [
+  ['long', 500, 8000],
+  ['tall', 1280, 5000],
+] as const) {
+  test(`two taps on a ${name} picture, ${w}×${h}, fill the width, at the height tapped`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { api, answers } = await serve(page, collection([file(linen, 'tall.svg'), linen]));
+    answers.set('tall.svg', (route) =>
+      route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="teal"/></svg>`,
+      }),
+    );
+    await page.goto('/files/m/C1/1');
+    await attached(api);
+    await expect(page.locator('[data-connection-notice]')).toHaveCount(0);
+    const img = stage(page).getByRole('img');
+    await pictured(img, w);
+    // As high as the stage, once the notice of connecting has given its place back.
+    const { height } = (await stage(page).boundingBox())!;
+    await expect.poll(async () => (await img.boundingBox())!.height).toBeCloseTo(height, 0);
+    const before = (await img.boundingBox())!;
+    expect(before.width).toBeLessThan(195);
+    // A quarter of the way down, and beside the middle.
+    const part = async (y: number) => {
+      const box = (await img.boundingBox())!;
+      return (y - box.y) / box.height;
+    };
+    const place: Step = [before.width / 4, -before.height / 4];
+    const y = before.y + before.height / 4;
+    await touch(page, img, [[place, place]], 0, false);
+    await touch(page, img, [[place, place]], 0, false);
+    await expect.poll(async () => (await img.boundingBox())!.width).toBeCloseTo(390, 0);
+    expect((await img.boundingBox())!.x).toBeCloseTo(0, 0);
+    expect(await part(y)).toBeCloseTo(0.25, 2);
+    await page.waitForTimeout(400);
+    await touch(
+      page,
+      stage(page),
+      [
+        [
+          [0, 0],
+          [0, 0],
+        ],
+      ],
+      0,
+      false,
+    );
+    await touch(
+      page,
+      stage(page),
+      [
+        [
+          [0, 0],
+          [0, 0],
+        ],
+      ],
+      0,
+      false,
+    );
+    await expect.poll(async () => (await img.boundingBox())!.width).toBeCloseTo(before.width, 0);
+  });
+}
+
+const header = (page: Page) => page.locator('header');
+const band = (page: Page) =>
+  page.locator('[data-shell-band]').evaluate((e) => e.getBoundingClientRect().height);
+
 for (const [w, h] of [
   [667, 375],
   [844, 390],
+  [932, 430],
 ]) {
-  test(`installed, on a phone on its side the file has all below the bar, ${w}×${h}`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: w, height: h });
-    await installed(page);
-    const { api } = await serve(page);
-    await page.goto('/files/m/C1/2');
-    await attached(api);
-    const img = stage(page).getByRole('img');
-    await pictured(img);
-    await expect(main(page).getByText('2 of 6', { exact: true })).toBeVisible();
-    await expect(strip(page)).toHaveCount(0);
-    await expect(next(page)).toHaveCount(0);
-    await expect.poll(async () => (await img.boundingBox())!.height).toBeGreaterThan(160);
-    const box = (await img.boundingBox())!;
-    expect(box.y + box.height).toBeLessThanOrEqual(h + 0.5);
-    // A video's controls are above the home indicator.
-    await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowRight');
-    await expect
-      .poll(async () => {
-        const { y, height } = (await stage(page).locator('video').boundingBox())!;
-        return y + height;
-      })
-      .toBeLessThanOrEqual(h - 34 + 0.5);
+  test.describe(`installed, on a phone on its side, ${w}×${h}`, () => {
+    test.beforeEach(({ page }) => installed(page));
+
+    test('the file has all but the viewer’s bar, until the phone is turned', async ({ page }) => {
+      await page.setViewportSize({ width: w, height: h });
+      const { api } = await serve(page);
+      await page.goto('/files/m/C1/2');
+      await attached(api);
+      const img = stage(page).getByRole('img');
+      await pictured(img);
+      await expect(page.locator('[data-connection-notice]')).toHaveCount(0);
+      await expect(header(page)).toBeHidden();
+      expect(await band(page)).toBe(0);
+      await expect(main(page).getByText('2 of 6', { exact: true })).toBeVisible();
+      await expect(strip(page)).toHaveCount(0);
+      await expect(next(page)).toHaveCount(0);
+      const back = main(page).getByRole('link', { name: 'Back to Homepage hero options' });
+      expect((await back.boundingBox())!.y).toBeLessThan(10);
+      expect((await back.boundingBox())!.height).toBe(44);
+      await expect.poll(async () => (await stage(page).boundingBox())!.height).toBe(h - 53);
+      // The picture is 640 by 360, and isn't made larger than it is.
+      await expect
+        .poll(async () => (await img.boundingBox())!.height)
+        .toBeCloseTo(Math.min(360, h - 53), 0);
+      await fits(page);
+
+      // A video's controls are above the home indicator.
+      for (const n of [3, 4, 5]) {
+        await page.keyboard.press('ArrowRight');
+        await expect(page).toHaveURL(at(n));
+      }
+      await expect
+        .poll(async () => {
+          const { y, height } = (await stage(page).locator('video').boundingBox())!;
+          return y + height;
+        })
+        .toBeLessThanOrEqual(h - 34 + 0.5);
+
+      await page.setViewportSize({ width: h, height: w });
+      await expect(header(page)).toBeVisible();
+      expect(await band(page)).toBe(92);
+      expect((await header(page).boundingBox())!.y).toBe(92);
+      await expect(strip(page)).toBeVisible();
+      await expect(page).toHaveURL(at(5));
+      await back.click();
+      await expect(page).toHaveURL(onCollection);
+    });
+
+    test('turning it loses no focus', async ({ page }) => {
+      const upright = { width: h, height: w };
+      const side = { width: w, height: h };
+      await serve(page);
+      await page.setViewportSize(upright);
+      await page.goto('/files/m/C1/2');
+      await pictured(stage(page).getByRole('img'));
+      for (const gone of [header(page).getByRole('link'), thumbs(page).nth(1)]) {
+        await page.setViewportSize(upright);
+        await gone.focus();
+        await expect(gone).toBeFocused();
+        await page.setViewportSize(side);
+        await expect(stage(page)).toBeFocused();
+        await page.setViewportSize(upright);
+        await expect(header(page)).toBeVisible();
+        await expect(stage(page)).toBeFocused();
+      }
+      // What is there both ways keeps it.
+      const back = main(page).getByRole('link', { name: 'Back to Homepage hero options' });
+      await back.focus();
+      for (const size of [side, upright]) {
+        await page.setViewportSize(size);
+        await page.waitForTimeout(200);
+        await expect(back).toBeFocused();
+      }
+    });
+
+    test('that the app is disconnected is plain, and said', async ({ page }) => {
+      await page.setViewportSize({ width: w, height: h });
+      const { api } = await serve(page);
+      await page.goto('/files/m/C1/2');
+      await attached(api);
+      await pictured(stage(page).getByRole('img'));
+      api.on('GET /api/v1/session', () => ({ status: 502 }));
+      api.on('GET /api/v1/state', () => ({ status: 502 }));
+      await api.drop();
+      const notice = main(page).getByRole('status').locator('[data-connection-notice]');
+      await expect(notice).toBeInViewport({ ratio: 1 });
+      await expect(notice).toContainText('leto');
+      await expect(stage(page).getByRole('img')).toBeInViewport();
+      await expect(header(page)).toBeHidden();
+    });
+
+    test('the other pages keep the header', async ({ page }) => {
+      await page.setViewportSize({ width: w, height: h });
+      await serve(page);
+      for (const path of ['/files/m/C1', '/files', '/']) {
+        await page.goto(path);
+        await expect(heading(page)).toBeVisible();
+        await expect(header(page)).toBeVisible();
+        expect(await band(page)).toBe(92);
+      }
+    });
   });
 }
+
+test('on its side the file and the bar are clear of the notch', async ({ page, browserName }) => {
+  test.skip(browserName === 'webkit', 'Playwright sets the safe areas in Chromium alone');
+  await installed(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+    insets: { top: 10, left: 59, right: 59, bottom: 21 },
+  });
+  await serve(page);
+  await page.goto('/files/m/C1/2');
+  await pictured(stage(page).getByRole('img'));
+  await expect.poll(() => band(page)).toBe(10);
+  const back = main(page).getByRole('link', { name: 'Back to Homepage hero options' });
+  expect((await back.boundingBox())!.x).toBeGreaterThanOrEqual(59);
+  expect((await back.boundingBox())!.y).toBeGreaterThanOrEqual(10);
+  const around = (await stage(page).boundingBox())!;
+  expect([around.x, around.width]).toEqual([59, 844 - 118]);
+  const open = (await main(page).getByRole('link', { name: 'Open in browser' }).boundingBox())!;
+  expect(open.x + open.width).toBeLessThanOrEqual(844 - 59);
+});

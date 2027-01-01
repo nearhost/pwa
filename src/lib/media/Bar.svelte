@@ -27,7 +27,7 @@
 
 <div class="bar" class:low>
   <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped -->
-  <a class="back" {href} aria-label={back} onclick={onback}>
+  <a class="back" data-back {href} aria-label={back} onclick={onback}>
     <Icon name="back" size={22} stroke={2} />
   </a>
   <div class="title">

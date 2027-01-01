@@ -43,6 +43,19 @@
   // A phone on its side.
   const short = $derived(height < 500);
 
+  // Turning the phone takes the header or the strip away. What had the keyboard may go with it, and
+  // the file has it then.
+  // Kept as it comes, since a browser may have taken it from a hidden element before the page knows.
+  let focused: Element | undefined;
+  $effect(() => {
+    void short;
+    const now = document.activeElement;
+    if (now && now !== document.body && now.getClientRects().length > 0) return;
+    if (!focused || focused.getClientRects().length > 0) return;
+    const find = (what: string) => document.querySelector<HTMLElement>(what);
+    (find('[data-stage]') ?? find('[data-back]'))?.focus({ preventScroll: true });
+  });
+
   // Keeps what has the keyboard, such as the button that was pressed.
   function go(to: number) {
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the app's own path, escaped
@@ -103,7 +116,12 @@
   let unshared = $state<{ src: string; why: string }>();
 </script>
 
-<svelte:window bind:innerWidth={width} bind:innerHeight={height} onkeydown={pressed} />
+<svelte:window
+  bind:innerWidth={width}
+  bind:innerHeight={height}
+  onkeydown={pressed}
+  onfocusin={(e) => (focused = e.target as Element)}
+/>
 
 <Bar
   href={found ? collectionHref(id) : resolve('/files')}
@@ -136,7 +154,7 @@
 <div class="unshared" role="status">
   {#if unshared?.why && unshared.src === item?.src}<p>{unshared.why}</p>{/if}
 </div>
-<Served {id} {found} {machine}>
+<Served {id} {found} {machine} says={short}>
   {#snippet children(collection)}
     {#if item}
       <Viewer {collection} {items} at={item.n - 1} {machine} {phone} {short} onmove={move} />
