@@ -9,6 +9,7 @@ import {
   settledCount,
   tileRatio,
   keptTop,
+  lastPlace,
   nextLook,
   quietFor,
   stallAfter,
@@ -198,6 +199,13 @@ describe('keptTop', () => {
     expect(keptTop(120, 200, 400)).toBe(120);
     expect(keptTop(-50, 200, 200)).toBe(-50);
     expect(keptTop(-300, 600, 200)).toBe(-100);
+  });
+});
+
+describe('lastPlace', () => {
+  it('is just before the end, and never before the start', () => {
+    expect(lastPlace(3)).toBeCloseTo(2.9);
+    expect(lastPlace(0.05)).toBe(0);
   });
 });
 

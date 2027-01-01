@@ -1,15 +1,24 @@
+<script module lang="ts">
+  /** How far a sound is, in s, and whether it plays. */
+  export interface Place {
+    at: number;
+    playing: boolean;
+  }
+</script>
+
 <script lang="ts">
   // A sound with its play button, how far it is and how long it lasts. It loads nothing until it
   // may, but plays at once when asked to.
-  import { flushSync, onDestroy } from 'svelte';
+  import { flushSync, onDestroy, untrack } from 'svelte';
   import Icon from '#lib/ui/Icon.svelte';
-  import { hasDetails, hear, letGo } from './element.js';
-  import { clock } from './layout.js';
+  import { hasDetails, hear, isQuiet, letGo } from './element.js';
+  import { clock, lastPlace } from './layout.js';
 
   let {
     src,
     name,
     load,
+    from,
     onprogress,
     onready,
     onfail,
@@ -20,9 +29,11 @@
     name: string;
     /** Whether to load its details, which say how long it is. */
     load: boolean;
+    /** Where it was as it failed, when this is another go at it. */
+    from?: Place;
     onprogress?: () => void;
     onready: () => void;
-    onfail: (code?: number) => void;
+    onfail: (code: number | undefined, place: Place) => void;
     /** Told as it starts and stops playing. */
     onsound?: (on: boolean) => void;
   } = $props();
@@ -30,11 +41,16 @@
   let audio = $state<HTMLAudioElement>();
   let asked = $state(false);
   let playing = $state(false);
-  let at = $state(0);
+  let at = $state(untrack(() => from?.at ?? 0));
   let length = $state<number>();
 
   const lasts = $derived(clock(length));
-  const now = $derived(clock(Math.min(Math.floor(at + 0.01), Math.round(length ?? Infinity))));
+  // As far as it can be set is the end to whoever set it.
+  const now = $derived(
+    length !== undefined && at > 0 && at + 0.01 >= lastPlace(length)
+      ? lasts
+      : clock(Math.min(Math.floor(at + 0.01), Math.round(length ?? Infinity))),
+  );
 
   function toggle() {
     if (playing) return audio?.pause();
@@ -42,6 +58,11 @@
     flushSync(() => (asked = true));
     // Refused or broken off: the button says that it isn't playing, and an error has its own event.
     audio?.play().catch(() => {});
+  }
+
+  function goTo(place: number) {
+    at = Math.min(place, lastPlace(length ?? 0));
+    if (audio) audio.currentTime = at;
   }
 
   function sounds(on: boolean) {
@@ -70,8 +91,9 @@
     style:--at={lasts ? `${(at / length!) * 100}%` : '0%'}
     disabled={!lasts}
     oninput={(e) => {
-      at = Number(e.currentTarget.value);
-      if (audio) audio.currentTime = at;
+      goTo(Number(e.currentTarget.value));
+      // Where it went, even when that is where it was.
+      e.currentTarget.value = String(at);
     }}
   />
   <span class="time">{now}{lasts && ` / ${lasts}`}</span>
@@ -85,6 +107,9 @@
       onloadedmetadata={(e) => {
         if (!hasDetails(e.currentTarget)) return;
         length = e.currentTarget.duration;
+        if (from) goTo(from.at);
+        // Not over another that was started since. A browser may refuse, as no tap asked for it.
+        if (from?.playing && isQuiet()) e.currentTarget.play().catch(() => {});
         onready();
       }}
       ondurationchange={(e) => (length = e.currentTarget.duration)}
@@ -92,8 +117,10 @@
       onsuspend={(e) => hasDetails(e.currentTarget) && onready()}
       onplay={() => sounds(true)}
       onpause={(e) => e.currentTarget.isConnected && sounds(false)}
-      onerror={(e) =>
-        e.currentTarget.isConnected && onfail((e.currentTarget as HTMLAudioElement).error?.code)}
+      onerror={(e) => {
+        const { isConnected, error, paused } = e.currentTarget as HTMLAudioElement;
+        if (isConnected) onfail(error?.code, { at, playing: !paused });
+      }}
     ></audio>
   {/if}
 </div>

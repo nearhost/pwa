@@ -160,6 +160,14 @@ export function nextLook(
   return Number.isFinite(next) ? next : undefined;
 }
 
+/**
+ * The furthest a sound of a length is set to, in s: just before its end, from where it plays out by
+ * itself. Chromium fails to go to the very end of some.
+ */
+export function lastPlace(length: number): number {
+  return Math.max(0, length - 0.1);
+}
+
 /** A length of time as a player shows it, "0:24" or "1:02:03"; empty when it isn't known. */
 export function clock(seconds: number | undefined): string {
   if (seconds === undefined || !Number.isFinite(seconds)) return '';

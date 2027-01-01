@@ -18,6 +18,7 @@
   } from './layout.js';
   import { Loads } from './loads.svelte.js';
   import { allShown, failedCount, failureOf, failureText } from './problems.js';
+  import type { Place } from './Player.svelte';
   import Tile, { type Details } from './Tile.svelte';
 
   let { collection, machine }: { collection: Collection; machine: string } = $props();
@@ -57,6 +58,8 @@
   const loads = new Loads();
   const details = new SvelteMap<string, Details>();
   const waited = new SvelteSet<string>();
+  // Where a sound was as it failed, by address.
+  const left = new SvelteMap<string, Place>();
   $effect(() => {
     const srcs = tiles.map((t) => t.src);
     untrack(() => loads.keep(srcs));
@@ -233,7 +236,7 @@
 
   whenBack(
     () => collection.Server,
-    (reattached) => loads.restart(reattached),
+    (lost) => loads.restart(lost),
   );
 
   const connected = $derived(isConnected(collection.Server));
@@ -299,11 +302,15 @@
       grows={!column && t.kind === 'audio' && t.n === tiles.length}
       load={loads.has(t.src)}
       length={details.get(t.src)?.length}
+      from={left.get(t.src)}
       problem={problemOf(t)}
       ondetails={(d) => details.set(t.src, d)}
       onprogress={() => loads.moved(t.src)}
       onready={() => loads.ready(t.src)}
-      onfail={(code) => void loads.fail(t.src, code)}
+      onfail={(code, place) => {
+        if (place) left.set(t.src, place);
+        void loads.fail(t.src, code);
+      }}
       onundecodable={() => loads.undecodable(t.src)}
       onretry={() => loads.retry(t.src)}
       onsound={(on) => loads.sound(t.src, on)}

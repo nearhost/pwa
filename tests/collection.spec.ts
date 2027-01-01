@@ -115,6 +115,14 @@ async function pass(page: Page, api: FakeApi, seconds: number) {
   }
 }
 
+/** Hides the page, as another tab in front does, or shows it again. */
+async function see(page: Page, state: 'hidden' | 'visible') {
+  await page.evaluate((state) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+}
+
 /** The set comes again: its files have new addresses. */
 async function showAgain(api: FakeApi, set: Collection, seq = 2) {
   const Opened = `2026-11-27T14:${20 + seq}:00Z`;
@@ -256,7 +264,7 @@ test('a sound plays in its tile, one at a time, and stops as the page is left', 
 });
 
 test('a sound is moved through with the keyboard', async ({ page }) => {
-  await open(page, collection([sound]));
+  const { askedFor } = await open(page, collection([sound]));
   await page.goto('/files/m/C1');
   const seek = list(page).getByRole('slider', { name: 'Position in Order placed sound' });
   await expect(seek).toBeEnabled();
@@ -264,6 +272,31 @@ test('a sound is moved through with the keyboard', async ({ page }) => {
   await page.keyboard.press('End');
   await expect(list(page).getByText('0:03 / 0:03')).toBeVisible();
   await expect(seek).toHaveAttribute('aria-valuetext', '0:03 of 0:03');
+  // Just before the end, which some browsers can't go to, and there it stays. Browsers don't agree
+  // on how long it lasts, so this is how much is left.
+  const audio = () =>
+    page
+      .locator('audio')
+      .evaluate((a: HTMLAudioElement) => [
+        (a.duration - a.currentTime).toFixed(1),
+        a.paused,
+        a.ended,
+        !!a.error,
+      ]);
+  await page.waitForTimeout(300);
+  expect(await audio()).toEqual(['0.1', true, false, false]);
+  await expect(seek).toHaveAttribute('aria-valuetext', '0:03 of 0:03');
+  expect(askedFor(sound.Name, 'HEAD')).toHaveLength(0);
+  // Each press moves it, at the end too.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(async () => Number((await audio())[0])).toBeGreaterThan(0.1);
+  await page.keyboard.press('End');
+  await list(page).getByRole('button', { name: 'Play Order placed sound' }).click();
+  await expect.poll(async () => (await audio())[2]).toBe(true);
+  await expect(list(page).getByRole('button', { name: 'Play Order placed sound' })).toBeVisible();
+  await expect(list(page).getByText('0:03 / 0:03')).toBeVisible();
+  await seek.focus();
   await page.keyboard.press('Home');
   await expect(list(page).getByText('0:00 / 0:03')).toBeVisible();
 });
@@ -989,17 +1022,12 @@ test('files that never answer are asked for less and less, and not while the pag
   for (const { Name } of hung) expect(askedFor(Name).length).toBeLessThanOrEqual(4);
   expect(asked.length - half).toBeLessThan(half);
 
-  const see = (state: string) =>
-    page.evaluate((state) => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
-      document.dispatchEvent(new Event('visibilitychange'));
-    }, state);
-  await see('hidden');
+  await see(page, 'hidden');
   await page.waitForTimeout(200);
   const before = asked.length;
   await pass(page, api, 1200);
   expect(asked).toHaveLength(before);
-  await see('visible');
+  await see(page, 'visible');
   await pass(page, api, 70);
   await expect.poll(() => asked.length).toBeGreaterThan(before);
 });
@@ -1032,3 +1060,97 @@ test('that every file is shown after failures is said once', async ({ page }) =>
     'All files are shown',
   ]);
 });
+
+for (const was of ['paused', 'playing', 'playing, and another since'] as const) {
+  test(`a sound that fails and is loaded again is where it was, ${was}`, async ({
+    page,
+    browserName,
+  }) => {
+    const Files = [file(sound, 'ding.mp3', 'Ding'), file(sound, 'dong.mp3', 'Dong')];
+    const { answers, askedFor } = await open(page, collection(Files));
+    await page.goto('/files/m/C1');
+    const ding = tile(page, 'Ding');
+    const audio = ding.locator('audio');
+    const seek = ding.getByRole('slider');
+    await expect(seek).toBeEnabled();
+    await expect(tile(page, 'Dong').getByRole('slider')).toBeEnabled();
+    if (was !== 'paused') await ding.getByRole('button', { name: 'Play Ding' }).click();
+    await seek.evaluate((e: HTMLInputElement) => {
+      e.value = '1.5';
+      e.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const go = hold(answers, 'ding.mp3');
+    await audio.evaluate((a) => a.dispatchEvent(new Event('error')));
+    await expect.poll(() => askedFor('ding.mp3', 'HEAD').length).toBe(1);
+    if (was === 'playing, and another since')
+      await tile(page, 'Dong').getByRole('button', { name: 'Play Dong' }).click();
+    go();
+    await expect(audio).toHaveAttribute('src', /attempt=1$/);
+    await expect(seek).toBeEnabled();
+    const at = () => audio.evaluate((a: HTMLAudioElement) => a.currentTime);
+    await expect.poll(at).toBeGreaterThanOrEqual(1.5);
+    const paused = () => audio.evaluate((a: HTMLAudioElement) => a.paused && !a.ended);
+    if (was === 'playing') {
+      // Safari may refuse one that no press started.
+      if (browserName === 'webkit') return;
+      await expect.poll(at).toBeGreaterThan(1.8);
+      await expect.poll(at).toBeCloseTo(3, 1);
+    } else {
+      await page.waitForTimeout(300);
+      expect(await paused()).toBe(true);
+      await expect(ding.getByRole('button', { name: 'Play Ding' })).toBeVisible();
+      expect(await at()).toBeLessThan(2.5);
+    }
+    if (was === 'playing, and another since')
+      expect(
+        await tile(page, 'Dong')
+          .locator('audio')
+          .evaluate((a: HTMLAudioElement) => a.currentTime),
+      ).toBeGreaterThan(0);
+  });
+}
+
+for (const [why, again] of [
+  ['29 seconds out of view', false],
+  ['31 seconds out of view', true],
+  ['a lost connection', true],
+  ['a lost connection while out of view for a moment', true],
+] as const) {
+  test(`after ${why} what loads ${again ? 'starts again' : 'goes on'}, and what failed is tried again`, async ({
+    page,
+  }) => {
+    const { api, answers, askedFor } = await open(page, collection([linen, stack]));
+    const go = hold(answers, linen.Name);
+    api.mediaStatus['/d/C1/2/hero-stack.jpg'] = 500;
+    await stopClock(page);
+    await page.goto('/files/m/C1');
+    await attached(api);
+    // It is shown once the one before it has had its time.
+    await expect.poll(() => askedFor(stack.Name, 'HEAD').length).toBeGreaterThan(0);
+    await pass(page, api, 2);
+    await expect(list(page).getByText('Nearhost couldn’t read this file')).toBeVisible();
+    expect(askedFor(linen.Name)).toHaveLength(1);
+    const failed = askedFor(stack.Name).length;
+    const streams = await api.streams();
+    api.mediaStatus = {};
+    const hidden = why.startsWith('29') ? 29 : why.startsWith('31') ? 31 : 3;
+    if (why !== 'a lost connection') {
+      await see(page, 'hidden');
+      await pass(page, api, hidden - 1);
+    }
+    if (why.startsWith('a lost')) await api.drop();
+    await page.clock.runFor(1000);
+    if (why !== 'a lost connection') await see(page, 'visible');
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(100);
+        return askedFor(stack.Name).length;
+      })
+      .toBe(failed + 1);
+    expect(await api.streams()).toBeGreaterThan(streams);
+    await page.waitForTimeout(300);
+    expect(askedFor(linen.Name)).toHaveLength(again ? 2 : 1);
+    go();
+    await pictures(page, 2);
+  });
+}

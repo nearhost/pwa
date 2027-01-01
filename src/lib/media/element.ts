@@ -23,6 +23,11 @@ export function hasDetails(node: HTMLMediaElement): boolean {
 
 let heard: HTMLMediaElement | undefined;
 
+/** Whether nothing plays. */
+export function isQuiet(): boolean {
+  return !heard || heard.paused;
+}
+
 /** Says that node plays now, so that whatever else played stops: one file is heard at a time. */
 export function hear(node: HTMLMediaElement) {
   if (heard !== node) heard?.pause();

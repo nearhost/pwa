@@ -5,7 +5,7 @@
   import type { MediaFile } from '#lib/files/model.js';
   import { hasDetails, letGo } from './element.js';
   import { clock } from './layout.js';
-  import Player from './Player.svelte';
+  import Player, { type Place } from './Player.svelte';
   import Problem from './Problem.svelte';
   import type { failureText } from './problems.js';
 
@@ -29,6 +29,7 @@
     grows,
     load,
     length,
+    from,
     problem,
     ondetails,
     onprogress,
@@ -59,14 +60,16 @@
     /** Whether the file may load. */
     load: boolean;
     length?: number;
+    /** Where a sound was as it failed. */
+    from?: Place;
     problem?: ReturnType<typeof failureText>;
     ondetails: (details: Details) => void;
     /** More of it came. */
     onprogress: () => void;
     /** Its request is done. */
     onready: () => void;
-    /** With a MediaError's code, where there is one. */
-    onfail: (code?: number) => void;
+    /** With a MediaError's code, where there is one, and where a sound was. */
+    onfail: (code?: number, place?: Place) => void;
     /** It was read, but has nothing this browser can show. */
     onundecodable: () => void;
     onretry: () => void;
@@ -126,6 +129,7 @@
           {src}
           name={called}
           {load}
+          {from}
           {onprogress}
           {onready}
           {onfail}
