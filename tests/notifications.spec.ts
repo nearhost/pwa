@@ -2388,3 +2388,83 @@ test.describe('from a linked core', () => {
     await expect.poll(() => push.delivered()).toEqual([]);
   });
 });
+
+// The core says `config` once it has been linked or no longer is, and `reset` in its place to an app
+// that fell behind.
+test.describe('as the core is linked or unlinked while the app is open', () => {
+  type Opened = Awaited<ReturnType<typeof openAt>>;
+  const say = ({ api, next }: Opened, kind: 'config' | 'reset') =>
+    api.send(envelope(next(), { kind }));
+  const join = ({ api }: Opened) => {
+    Object.assign(api.push.info!, { through: 'leto', endpoint: '' });
+  };
+  const reads = (api: Api) => api.requests.filter((r) => r.path === '/api/v1/push').length;
+
+  for (const kind of ['config', 'reset'] as const) {
+    test(`it follows both, told by ${kind}, and an alert after each`, async ({ page }) => {
+      const app = await openAt(page, '/notifications', { session: { machine: 'mini' } });
+      const { api, come, push } = app;
+      await expect.poll(() => api.push.sent.length).toBe(1);
+      join(app);
+      await say(app, kind);
+      await expect(page.getByText(throughLeto)).toBeVisible();
+      // leto pushes it, to its own app.
+      await come(now('joined', high));
+      await expect(titles(page)).toHaveText(['Title joined']);
+      await expect(banner(page)).toHaveCount(0);
+      expect(api.push.sent).toHaveLength(1);
+
+      delete api.push.info!.through;
+      await say(app, kind);
+      await expect(page.getByText(throughLeto)).toHaveCount(0);
+      await expect.poll(() => api.push.sent.length).toBe(2);
+      expect(api.push.sent[1].body).not.toHaveProperty('anyway');
+      await expect.poll(() => api.push.info!.endpoint).toBe(await push.endpoint());
+      await come(now('unlinked', high));
+      await expect(banner(page, 'unlinked')).toBeVisible();
+      await expect.poll(() => shownOf(api)).toEqual(['unlinked']);
+    });
+  }
+
+  test('it asks again when the core couldn’t say', async ({ page }) => {
+    const app = await openAt(page, '/notifications');
+    const { api } = app;
+    await expect.poll(() => api.push.sent.length).toBe(1);
+    join(app);
+    let fails = 1;
+    api.on('GET /api/v1/push', () => (fails-- > 0 ? refusal : { body: api.push.info }));
+    await say(app, 'config');
+    await expect.poll(() => fails).toBe(0);
+    await expect(page.getByText('The disk is full')).toHaveCount(0);
+    await expect(page.getByText(throughLeto)).toBeVisible();
+  });
+
+  test('an ordinary config change reads once, and nothing on the page moves', async ({ page }) => {
+    const app = await openAt(page, settingsPage);
+    const { api, next } = app;
+    await expect.poll(() => api.push.sent.length).toBe(1);
+    const row = toggle(page, 'New projects');
+    await row.focus();
+    await settled(page);
+    const changes = await page.evaluateHandle(() => {
+      const seen: string[] = [];
+      new MutationObserver((all) => seen.push(...all.map((m) => m.type))).observe(
+        document.querySelector('main')!,
+        { childList: true, subtree: true, attributes: true, characterData: true },
+      );
+      return seen;
+    });
+    const before = reads(api);
+    await api.send(
+      envelope(next(), { kind: 'config' }),
+      envelope(next(), { kind: 'config' }),
+      envelope(next(), { kind: 'config' }),
+    );
+    await expect.poll(() => reads(api)).toBe(before + 1);
+    await page.waitForTimeout(600);
+    expect(reads(api)).toBe(before + 1);
+    expect(api.push.sent).toHaveLength(1);
+    expect(await changes.jsonValue()).toEqual([]);
+    await expect(row).toBeFocused();
+  });
+});

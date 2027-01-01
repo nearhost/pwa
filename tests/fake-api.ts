@@ -109,6 +109,8 @@ export interface FakeApi {
    * the query (`/d/C1/2/hero-stack.jpg`): a status, such as 404 for one that is gone.
    */
   mediaStatus: Record<string, number>;
+  /** The link GET /api/v1/status answers with now, over one with mini that answers; none when undefined. */
+  link: Partial<LinkInfo> | undefined;
   /** This device's pushes. */
   push: FakePush;
   /**
@@ -202,6 +204,7 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
     documents: {},
     documentRequests: [],
     mediaStatus: {},
+    link: opts.link,
     push: {
       info: opts.push && {
         available: true,
@@ -404,7 +407,7 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
         approvals: null,
         page: network?.url || 'https://nearhost.localhost',
         network,
-        ...(opts.link && {
+        ...(api.link && {
           link: {
             linked: true,
             machine: 'mini',
@@ -414,7 +417,7 @@ export async function fakeApi(page: Page, opts: FakeApiOptions = {}): Promise<Fa
             in_step: true,
             state: 'answering',
             last_answered: new Date(now - 5 * 60_000).toISOString(),
-            ...opts.link,
+            ...api.link,
           },
         }),
       };

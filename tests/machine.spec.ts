@@ -421,6 +421,28 @@ test('a config that stops serving the network shows at once, the new name too', 
   await expect(page.locator('main')).toContainText("kronos doesn't serve the network");
 });
 
+for (const kind of ['config', 'reset'] as const) {
+  test(`a link made and ended shows at once, told by ${kind}, though a read fails`, async ({
+    page,
+  }) => {
+    const api = await fakeApi(page);
+    await page.goto('/machine');
+    await expect(page.locator('[data-facts]')).toContainText("Let's Encrypt");
+    const linked = page.getByText('Linked with mini, last answered 5 minutes ago');
+    let fails = 1;
+    await page.route('**/api/v1/status', (route) =>
+      fails-- > 0 ? route.fulfill({ status: 500, body: '' }) : route.fallback(),
+    );
+    api.link = {};
+    await api.send(envelope(2, { kind }));
+    await expect(linked).toBeVisible();
+    api.link = undefined;
+    await api.send(envelope(3, { kind }));
+    await expect(linked).toHaveCount(0);
+    await expect(page.locator('[data-facts]')).toContainText("Let's Encrypt");
+  });
+}
+
 // The core's page host answers only this machine, and gates it with the page cookie: a 401 there
 // means the cookie is missing, and pairing is beside the point. Chromium resolves *.localhost to
 // this machine by itself.

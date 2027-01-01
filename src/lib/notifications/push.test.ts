@@ -12,12 +12,14 @@ import * as store from './stored.js';
 import { allStored, flags, keep, setFlags } from './stored.js';
 import {
   changeSettings,
+  checkPush,
   confirmPush,
   declinePush,
   failureText,
   forgetPush,
   push,
   hasPushSettings,
+  isPushOld,
   pushSettings,
   pushThrough,
   pushWanted,
@@ -762,8 +764,9 @@ describe('on a core that joined another', () => {
     joined();
     await confirmPush();
     await turnOn();
+    // By the end of the turning off, so that what was tapped is known to be gone.
     await turnOff();
-    await vi.waitFor(() => expect(push.state).toBe('through'));
+    expect(push.state).toBe('through');
     expect(pushThrough()).toBe('leto');
   });
 
@@ -808,6 +811,102 @@ describe('on a core that joined another', () => {
     await confirmPush();
     expect(push.state).toBe(state);
     expect(bodies()).toEqual(wanted ? [sent] : []);
+  });
+});
+
+describe('checkPush, as the core may have been linked or unlinked', () => {
+  const answers = (over: Partial<PushInfo>) => core.on('GET /api/v1/push', () => json(info(over)));
+  const on = { endpoint: sent.endpoint };
+  const reads = () => core.count('GET /api/v1/push');
+
+  it('notices a join while they are on', async () => {
+    await wasOn(new Subscription(sent.endpoint));
+    answers(on);
+    await confirmPush();
+    answers({ through: 'leto' });
+    expect(await checkPush()).toBe(true);
+    expect(push).toEqual({ state: 'through', error: '' });
+    expect(pushThrough()).toBe('leto');
+  });
+
+  it('notices an unlink, and that another is the first now', async () => {
+    await wasOn();
+    answers({ through: 'leto' });
+    await confirmPush();
+    answers({ through: 'apollo' });
+    await checkPush();
+    expect(pushThrough()).toBe('apollo');
+    answers({});
+    await checkPush();
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([sent]);
+  });
+
+  it('notices an unlink after a refusal whose machine was never learnt', async () => {
+    await confirmPush();
+    core.on('PUT /api/v1/push/subscription', () => problem(409, 'notify.through-link'));
+    await turnOn();
+    expect(push.state).toBe('through');
+    core.on('PUT /api/v1/push/subscription', done);
+    await checkPush();
+    expect(push.state).toBe('on');
+  });
+
+  it.each<[string, boolean, Partial<PushInfo>]>([
+    ['on', true, on],
+    ['off', false, {}],
+    ['through', true, { through: 'leto' }],
+    ['not-networked', false, { available: false }],
+  ])('reads once and does nothing more when nothing changed: %s', async (state, had, over) => {
+    if (had) await wasOn(new Subscription(sent.endpoint));
+    answers(over);
+    await confirmPush();
+    expect(push.state).toBe(state);
+    const before = { reads: reads(), writes: writes().length };
+    push.error = 'as it was';
+    expect(await checkPush()).toBe(true);
+    expect(reads()).toBe(before.reads + 1);
+    expect(writes()).toHaveLength(before.writes);
+    expect(browser.subscribe).not.toHaveBeenCalled();
+    expect(push).toEqual({ state, error: 'as it was' });
+  });
+
+  it('does nothing more where they were turned on here too', async () => {
+    answers({ through: 'leto' });
+    await confirmPush();
+    await turnOn();
+    answers(on);
+    const before = writes().length;
+    await checkPush();
+    expect(push.state).toBe('on');
+    expect(writes()).toHaveLength(before);
+  });
+
+  it('asks a core without push nothing', async () => {
+    core.on('GET /api/v1/push', () => problem(404, 'control.not-found'));
+    await confirmPush();
+    await checkPush();
+    expect(reads()).toBe(1);
+  });
+
+  it('says that it failed to whoever asked, and nothing to the person', async () => {
+    await confirmPush();
+    core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
+    expect(await checkPush()).toBe(false);
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+
+  it('confirms in full once the core answers, after a confirmation it gave no answer', async () => {
+    await confirmPush();
+    expect(isPushOld()).toBe(false);
+    core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
+    await confirmPush();
+    expect(push.error).toContain('Broken');
+    expect(isPushOld()).toBe(true);
+    answers({});
+    await checkPush();
+    expect(push).toEqual({ state: 'off', error: '' });
+    expect(isPushOld()).toBe(false);
   });
 });
 
