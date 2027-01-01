@@ -365,6 +365,37 @@ test('files that never answer give way to those that are scrolled to', async ({ 
     .toBe(640);
 });
 
+test('a video that loaded before those ahead of it is kept as they take the room', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const Files = copies(demo, 6);
+  const { answers } = await open(page, collection(Files));
+  const go = Files.slice(0, 3).map(({ Name }) => hold(answers, Name));
+  // None has waited so long that it is shown before its shape is known.
+  await stopClock(page);
+  await page.goto('/files/m/C1');
+  const fourth = list(page).locator('video[src*="/4-checkout-demo.mp4"]');
+  const loaded = (v: Locator) =>
+    expect
+      .poll(() => v.evaluate((v: HTMLVideoElement) => v.readyState >= v.HAVE_CURRENT_DATA))
+      .toBe(true);
+  await loaded(fourth);
+  const video = await fourth.elementHandle();
+  // The first two are tall, and fill what is near the screen.
+  for (const i of [0, 1]) {
+    go[i]();
+    await expect(tile(page, Files[i].Name).getByText('0:03')).toBeVisible();
+  }
+  await page.waitForTimeout(150);
+  await list(page).evaluate((ul) => ul.scrollTo(0, ul.scrollHeight));
+  await page.clock.runFor(150);
+  go[2]();
+  await expect(tile(page, Files[3].Name).getByText('0:03')).toBeVisible();
+  // The same element, so it isn't asked for again, and out of its turn.
+  expect(await video!.evaluate((v) => v.isConnected)).toBe(true);
+});
+
 test('a slow file holds back those after it for a while, then keeps the place it was given', async ({
   page,
 }) => {

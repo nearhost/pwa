@@ -196,9 +196,13 @@
     }, 100);
   }
 
-  const held = $derived(
-    outerWidth === 0 ? [] : tiles.slice(shown, shown + ahead(room, rowHeight + below, grid.across)),
-  );
+  // What has loaded before those ahead of it stays as they take the room: drawn again later, it
+  // would load again at once, out of its turn.
+  const held = $derived.by(() => {
+    if (outerWidth === 0) return [];
+    const next = shown + ahead(room, rowHeight + below, grid.across);
+    return tiles.filter((t, i) => i >= shown && (i < next || loads.get(t.src).phase === 'loaded'));
+  });
 
   // Each has settleAfter from when it is first wanted.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shows it
