@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0](https://github.com/nearhost/pwa/compare/build/v0.4.0...build/v0.5.0) (2027-01-01)
+
+
+### Features
+
+* **files:** a collection on one page ([#64](https://github.com/nearhost/pwa/issues/64)) ([418f30f](https://github.com/nearhost/pwa/commit/418f30fb692264196bbbf92679f8f6049592ee52))
+* **files:** ask before showing media, and fix the Always allow button ([#63](https://github.com/nearhost/pwa/issues/63)) ([3013b74](https://github.com/nearhost/pwa/commit/3013b741513d9fa3178e466f81d05ba1bdb45105))
+* **files:** collections in Files, Opened and the banner ([#61](https://github.com/nearhost/pwa/issues/61)) ([c7ed2a0](https://github.com/nearhost/pwa/commit/c7ed2a03ad26b3f396247077a7ed1877626ca520))
+* **files:** Documents becomes Files, and old links still work ([#60](https://github.com/nearhost/pwa/issues/60)) ([4a15a19](https://github.com/nearhost/pwa/commit/4a15a1965128c9bb6dd64861e821606c8dcc35a6))
+* **files:** look at one file at a time ([#65](https://github.com/nearhost/pwa/issues/65)) ([d68b342](https://github.com/nearhost/pwa/commit/d68b34296663ebd946c3969fcb0e6873ada24331))
+
+
+### Bug Fixes
+
+* **approvals:** answer only what was on the screen ([#67](https://github.com/nearhost/pwa/issues/67)) ([f3eeb00](https://github.com/nearhost/pwa/commit/f3eeb0025ceee49d2fcbc6ad235f2a41193b8884))
+* **files:** show blank hieroglyphs, the Khitan filler and the null notehead ([#69](https://github.com/nearhost/pwa/issues/69)) ([65075fe](https://github.com/nearhost/pwa/commit/65075fe2c4fbb8d4827a7e2156fa19af9da4c85a))
+* **files:** show joined emoji, and offer Try again in more places ([#68](https://github.com/nearhost/pwa/issues/68)) ([3ac8ad9](https://github.com/nearhost/pwa/commit/3ac8ad986b647157bbe66481b5dbade67c895910))
+
 ## [0.4.0](https://github.com/nearhost/pwa/compare/build/v0.3.0...build/v0.4.0) (2026-12-31)
 
 
