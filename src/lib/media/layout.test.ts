@@ -148,7 +148,27 @@ describe('nextLoads', () => {
   it('has none give up unless eight run, files wait and the page is visible', () => {
     expect(nextLoads(queue(eight.slice(1), 'i'), 60_000)).toEqual({ ...nothing, start: ['i'] });
     expect(nextLoads(queue(eight, ''), 60_000)).toEqual(nothing);
+    expect(nextLoads(queue(eight.slice(1), ''), 119_999)).toEqual(nothing);
     expect(nextLoads(queue(eight, 'i', { visible: false }), 60_000)).toEqual(nothing);
+  });
+
+  it('starts one afresh after twice its allowance when nothing waits', () => {
+    const three = four.slice(1);
+    const again = { ...nothing, start: ['b', 'c', 'd'], giveUp: ['b', 'c', 'd'] };
+    expect(nextLoads(queue(three, ''), 119_999)).toEqual(nothing);
+    expect(nextLoads(queue(three, ''), 120_000)).toEqual(again);
+    // Not while something comes of any, nor while the page is hidden.
+    expect(nextLoads(queue(three, '', { quietSince: 60_001 }), 120_000)).toEqual(nothing);
+    expect(nextLoads(queue(three, '', { visible: false }), 120_000)).toEqual(nothing);
+    const longer = three.map((r) => ({ ...r, allowed: allowance(1) }));
+    expect(nextLoads(queue(longer, ''), 239_999)).toEqual(nothing);
+    expect(nextLoads(queue(longer, ''), 240_000)).toEqual(again);
+    // Four at once still, and never a question or a sound.
+    expect(nextLoads(queue(eight, ''), 140_000).start).toEqual(['a', 'b', 'c', 'd']);
+    const fixed = three.map((r) => ({ ...r, fixed: true }));
+    expect(nextLoads(queue(fixed, ''), 120_000)).toEqual(nothing);
+    expect(nextLook(queue(three, ''), stallAfter)).toBe(120_000);
+    expect(nextLook(queue(three, '', { quietSince: 90_000 }), stallAfter)).toBe(150_000);
   });
 
   it('starts nothing while the page is hidden', () => {
@@ -183,7 +203,7 @@ describe('nextLoads', () => {
   });
 
   it('is to be asked again when one stalls or may give up, and never while hidden', () => {
-    expect(nextLook(queue(four, ''), 5)).toBeUndefined();
+    expect(nextLook(queue([], ''), 5)).toBeUndefined();
     expect(nextLook(queue(four, 'e'), 5)).toBe(stallAfter);
     expect(nextLook(queue(four, 'e', { visible: false }), 5)).toBeUndefined();
     expect(nextLook(queue(eight, 'i'), stallAfter)).toBe(2 * stallAfter);

@@ -27,12 +27,18 @@ const awayLimit = 30_000;
 export function whenBack(server: () => string, again: (lost: boolean) => void): void {
   const connected = $derived(isConnected(server()));
   let was: boolean | undefined;
+  // Until again has been told.
+  let lost = false;
+  function tell() {
+    const all = lost;
+    lost = false;
+    again(all);
+  }
   $effect(() => {
-    if (connected && was === false) untrack(() => again(false));
+    // While the stream is lost, its opening tells.
+    if (connected && was === false && !untrack(() => appState.lostSince)) untrack(tell);
     was = connected;
   });
-  // Until the stream opens next.
-  let lost = false;
   $effect(() => {
     if (appState.lostSince) lost = true;
   });
@@ -56,9 +62,7 @@ export function whenBack(server: () => string, again: (lost: boolean) => void): 
     const stop = followStream((why) => {
       // Open already, as the component starts.
       if (why !== 'attached' || telling) return;
-      const all = lost;
-      lost = false;
-      if (connected) again(all);
+      if (connected) tell();
     });
     telling = false;
     return () => {

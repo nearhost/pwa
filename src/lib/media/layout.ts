@@ -103,12 +103,14 @@ export interface Queue {
 }
 
 const stalled = (r: Running, now: number) => now - r.moved >= stallAfter;
+const mayRun = (r: Running, waiting: string[]) => r.allowed * (waiting.length === 0 ? 2 : 1);
 
 /**
  * What to do so that the files waiting load as they may. A large picture over a slow link looks
  * the same as one that never answers, so a load gives up its request only when mostRequests run,
  * nothing has come of any for quietFor, and it has had its own allowance: a stalled one first, then
- * the one that has run longest. While the page is hidden nothing starts and none gives up. For a
+ * the one that has run longest. When no file waits, one may still have died without a word, so after
+ * twice its allowance it gives up too, and starts afresh itself. While the page is hidden nothing starts and none gives up. For a
  * sound that plays, the last load started stops.
  */
 export function nextLoads(
@@ -129,8 +131,12 @@ export function nextLoads(
     now - quietSince < quietFor
       ? []
       : running
-          .filter((r) => !r.fixed && now - r.started >= r.allowed)
+          .filter((r) => !r.fixed && now - r.started >= mayRun(r, waiting))
           .sort((a, b) => Number(stalled(b, now)) - Number(stalled(a, now)) || byAge(a, b));
+  if (waiting.length === 0) {
+    const again = spent.slice(0, Math.max(0, free)).map((r) => r.src);
+    return { start: again, stop, giveUp: again };
+  }
   for (const src of waiting) {
     if (free <= 0) break;
     if (running.length - giveUp.length + start.length + sounds >= mostRequests) {
@@ -150,11 +156,11 @@ export function nextLook(
   { running, waiting, quietSince, visible, sounds = 0 }: Queue,
   now: number,
 ): number | undefined {
-  if (!visible || waiting.length === 0) return undefined;
+  if (!visible) return undefined;
   const times = running.map((r) => r.moved + stallAfter);
-  if (running.length + sounds >= mostRequests) {
+  if (waiting.length === 0 || running.length + sounds >= mostRequests) {
     for (const r of running)
-      if (!r.fixed) times.push(Math.max(r.started + r.allowed, quietSince + quietFor));
+      if (!r.fixed) times.push(Math.max(r.started + mayRun(r, waiting), quietSince + quietFor));
   }
   const next = Math.min(...times.filter((t) => t > now));
   return Number.isFinite(next) ? next : undefined;

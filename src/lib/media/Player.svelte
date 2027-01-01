@@ -1,9 +1,15 @@
 <script module lang="ts">
-  /** How far a sound is, in s, and whether it plays. */
+  /** Where a sound that failed is to be once it is loaded again. */
   export interface Place {
+    /** In s. */
     at: number;
+    /** Whether it is to play, and since when that is so, in ms: it does so only for a while. */
     playing: boolean;
+    since: number;
   }
+
+  // How long after it failed a sound may play on by itself, in ms: later it would startle.
+  const playsOnFor = 10_000;
 </script>
 
 <script lang="ts">
@@ -22,6 +28,7 @@
     onprogress,
     onready,
     onfail,
+    onplace,
     onsound,
   }: {
     src: string;
@@ -33,15 +40,20 @@
     from?: Place;
     onprogress?: () => void;
     onready: () => void;
-    onfail: (code: number | undefined, place: Place) => void;
+    onfail: (code?: number) => void;
+    /** Told as it fails, and of what is done with it from then until it is loaded again. */
+    onplace: (place: Place) => void;
     /** Told as it starts and stops playing. */
     onsound?: (on: boolean) => void;
   } = $props();
 
   let audio = $state<HTMLAudioElement>();
+  let input: HTMLInputElement;
   let asked = $state(false);
-  let playing = $state(false);
-  let at = $state(untrack(() => from?.at ?? 0));
+  let isPlaying = $state(false);
+  // Where it was, as this one starts: what comes after is this one's own.
+  const was = untrack(() => from);
+  let at = $state(was?.at ?? 0);
   let length = $state<number>();
 
   const lasts = $derived(clock(length));
@@ -52,8 +64,43 @@
       : clock(Math.min(Math.floor(at + 0.01), Math.round(length ?? Infinity))),
   );
 
+  // The slider can be there only once its max is, and so it is set after that.
+  const most = $derived(lasts ? length! : 1);
+  const step = $derived(Math.max(0.1, (length ?? 0) / 100));
+  $effect(() => {
+    void [most, step];
+    input.value = String(at);
+  });
+
+  // Once it has failed it is there only until it is loaded again, to be as this says.
+  let next: Place | undefined;
+  function decide(change: Partial<Place>) {
+    if (next) onplace((next = { ...next, ...change }));
+  }
+  // It plays on by itself, and isn't there yet.
+  let resuming = false;
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  function settle() {
+    resuming = false;
+    clearTimeout(giveUp);
+  }
+  // At once, so that the button is for pausing it while it loads.
+  function resume(node: HTMLAudioElement) {
+    if (!was?.playing || asked) return;
+    const left = was.since + playsOnFor - Date.now();
+    // Not over another that was started since.
+    if (left <= 0 || !isQuiet()) return;
+    asked = resuming = true;
+    giveUp = setTimeout(() => node.pause(), left);
+    // A browser may refuse, as no tap asked for it.
+    node.play().catch(() => {});
+  }
+
   function toggle() {
-    if (playing) return audio?.pause();
+    settle();
+    const playing = !isPlaying;
+    decide({ playing, since: Date.now() });
+    if (!playing) return audio?.pause();
     // In this same tap, which is what lets it play.
     flushSync(() => (asked = true));
     // Refused or broken off: the button says that it isn't playing, and an error has its own event.
@@ -63,31 +110,33 @@
   function goTo(place: number) {
     at = Math.min(place, lastPlace(length ?? 0));
     if (audio) audio.currentTime = at;
+    decide({ at });
   }
 
   function sounds(on: boolean) {
-    playing = on;
+    isPlaying = on;
     if (on && audio) hear(audio);
     onsound?.(on);
   }
   // Its element is gone before it could say so.
   onDestroy(() => {
-    if (playing) onsound?.(false);
+    clearTimeout(giveUp);
+    if (isPlaying) onsound?.(false);
   });
 </script>
 
 <div class="player">
-  <button type="button" aria-label={`${playing ? 'Pause' : 'Play'} ${name}`} onclick={toggle}>
-    <Icon name={playing ? 'pause' : 'start'} size={22} />
+  <button type="button" aria-label={`${isPlaying ? 'Pause' : 'Play'} ${name}`} onclick={toggle}>
+    <Icon name={isPlaying ? 'pause' : 'start'} size={22} />
   </button>
   <input
     type="range"
     aria-label={`Position in ${name}`}
     aria-valuetext={lasts ? `${now} of ${lasts}` : now}
     min="0"
-    max={lasts ? length : 1}
-    step={Math.max(0.1, (length ?? 0) / 100)}
-    value={at}
+    max={most}
+    {step}
+    bind:this={input}
     style:--at={lasts ? `${(at / length!) * 100}%` : '0%'}
     disabled={!lasts}
     oninput={(e) => {
@@ -103,23 +152,32 @@
       preload="metadata"
       bind:this={audio}
       {@attach letGo}
+      {@attach (node) => untrack(() => resume(node))}
       {onprogress}
       onloadedmetadata={(e) => {
         if (!hasDetails(e.currentTarget)) return;
         length = e.currentTarget.duration;
-        if (from) goTo(from.at);
-        // Not over another that was started since. A browser may refuse, as no tap asked for it.
-        if (from?.playing && isQuiet()) e.currentTarget.play().catch(() => {});
+        // The timer may be late, as after a sleep.
+        if (resuming && Date.now() >= was!.since + playsOnFor) e.currentTarget.pause();
+        settle();
+        if (was) goTo(at);
         onready();
       }}
       ondurationchange={(e) => (length = e.currentTarget.duration)}
-      ontimeupdate={(e) => (at = e.currentTarget.currentTime)}
+      ontimeupdate={(e) => {
+        // A pause says it too, before there is anything.
+        if (hasDetails(e.currentTarget)) at = e.currentTarget.currentTime;
+      }}
       onsuspend={(e) => hasDetails(e.currentTarget) && onready()}
       onplay={() => sounds(true)}
       onpause={(e) => e.currentTarget.isConnected && sounds(false)}
       onerror={(e) => {
         const { isConnected, error, paused } = e.currentTarget as HTMLAudioElement;
-        if (isConnected) onfail(error?.code, { at, playing: !paused });
+        if (!isConnected) return;
+        const since = resuming ? was!.since : Date.now();
+        settle();
+        onplace((next = { at, playing: !paused, since }));
+        onfail(error?.code);
       }}
     ></audio>
   {/if}

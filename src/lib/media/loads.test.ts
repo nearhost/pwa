@@ -111,6 +111,19 @@ describe('Loads', () => {
     expect(l.aborted()).toBe(4);
   });
 
+  it('asks afresh for a few that never answer, less and less', () => {
+    const l = link(many(3, Infinity));
+    l.run(119_000);
+    expect(l.asked).toHaveLength(3);
+    l.run(2000);
+    expect(l.asked).toHaveLength(6);
+    expect(l.loads.address(l.srcs[0])).toMatch(/attempt=1$/);
+    l.run(238_000);
+    expect(l.asked).toHaveLength(6);
+    l.run(3000);
+    expect(l.asked).toHaveLength(9);
+  });
+
   it('leaves them all for a minute after one shows progress', () => {
     const l = link(many(9, Infinity));
     l.run(50_000);

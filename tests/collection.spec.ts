@@ -1061,54 +1061,204 @@ test('that every file is shown after failures is said once', async ({ page }) =>
   ]);
 });
 
-for (const was of ['paused', 'playing', 'playing, and another since'] as const) {
-  test(`a sound that fails and is loaded again is where it was, ${was}`, async ({
+/**
+ * Opens two sounds, and has the first fail at 1.5 s. What is asked about it, and then its file, are
+ * answered when the test lets them.
+ */
+async function failing(page: Page, playing: boolean, clockStopped = false) {
+  const Files = [file(sound, 'ding.mp3', 'Ding'), file(sound, 'dong.mp3', 'Dong')];
+  const { api, answers, askedFor } = await open(page, collection(Files));
+  await page.goto('/files/m/C1');
+  await attached(api);
+  // The stream opens only as time passes, and would start the file again once it does.
+  if (clockStopped) await pass(page, api, 1);
+  const ding = tile(page, 'Ding');
+  const audio = ding.locator('audio');
+  const seek = ding.getByRole('slider');
+  await expect(seek).toBeEnabled();
+  await expect(tile(page, 'Dong').getByRole('slider')).toBeEnabled();
+  if (playing) await ding.getByRole('button', { name: 'Play Ding' }).click();
+  if (playing) await expect(ding.getByRole('button', { name: 'Pause Ding' })).toBeVisible();
+  const go = { HEAD: () => {}, GET: () => {} };
+  const held = {
+    HEAD: new Promise<void>((resolve) => (go.HEAD = resolve)),
+    GET: new Promise<void>((resolve) => (go.GET = resolve)),
+  };
+  answers.set('ding.mp3', async (route) => {
+    await held[route.request().method() as 'HEAD' | 'GET'];
+    await route.fallback().catch(() => {});
+  });
+  const set = (to: number) =>
+    seek.evaluate((e: HTMLInputElement, to) => {
+      e.value = String(to);
+      e.dispatchEvent(new Event('input', { bubbles: true }));
+    }, to);
+  await set(1.5);
+  await audio.evaluate((a) => a.dispatchEvent(new Event('error')));
+  await expect.poll(() => askedFor('ding.mp3', 'HEAD').length).toBe(1);
+  const reloading = () => expect(audio).toHaveAttribute('src', /attempt=1$/);
+  const at = () => audio.evaluate((a: HTMLAudioElement) => a.currentTime);
+  const paused = () => audio.evaluate((a: HTMLAudioElement) => a.paused);
+  /** It is there, and waits where it was. */
+  const waitsAt = async (place: number) => {
+    await expect(seek).toBeEnabled();
+    await expect.poll(at).toBeCloseTo(place, 1);
+    await page.waitForTimeout(300);
+    expect(await at()).toBeCloseTo(place, 1);
+    expect(await paused()).toBe(true);
+    await expect(ding.getByRole('button', { name: 'Play Ding' })).toBeVisible();
+  };
+  const audioSrc = () => audio.getAttribute('src');
+  return { api, ding, seek, go, set, reloading, at, paused, waitsAt, audioSrc };
+}
+
+for (const playing of [false, true]) {
+  test(`a sound that fails and is loaded again is where it was, ${playing ? 'playing' : 'paused'}`, async ({
     page,
     browserName,
   }) => {
-    const Files = [file(sound, 'ding.mp3', 'Ding'), file(sound, 'dong.mp3', 'Dong')];
-    const { answers, askedFor } = await open(page, collection(Files));
-    await page.goto('/files/m/C1');
-    const ding = tile(page, 'Ding');
-    const audio = ding.locator('audio');
-    const seek = ding.getByRole('slider');
+    const { ding, seek, go, reloading, at, paused, waitsAt } = await failing(page, playing);
+    go.HEAD();
+    await reloading();
+    go.GET();
     await expect(seek).toBeEnabled();
-    await expect(tile(page, 'Dong').getByRole('slider')).toBeEnabled();
-    if (was !== 'paused') await ding.getByRole('button', { name: 'Play Ding' }).click();
-    await seek.evaluate((e: HTMLInputElement) => {
-      e.value = '1.5';
-      e.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    const go = hold(answers, 'ding.mp3');
-    await audio.evaluate((a) => a.dispatchEvent(new Event('error')));
-    await expect.poll(() => askedFor('ding.mp3', 'HEAD').length).toBe(1);
-    if (was === 'playing, and another since')
-      await tile(page, 'Dong').getByRole('button', { name: 'Play Dong' }).click();
-    go();
-    await expect(audio).toHaveAttribute('src', /attempt=1$/);
-    await expect(seek).toBeEnabled();
-    const at = () => audio.evaluate((a: HTMLAudioElement) => a.currentTime);
     await expect.poll(at).toBeGreaterThanOrEqual(1.5);
-    const paused = () => audio.evaluate((a: HTMLAudioElement) => a.paused && !a.ended);
-    if (was === 'playing') {
-      // Safari may refuse one that no press started.
-      if (browserName === 'webkit') return;
-      await expect.poll(at).toBeGreaterThan(1.8);
-      await expect.poll(at).toBeCloseTo(3, 1);
-    } else {
-      await page.waitForTimeout(300);
-      expect(await paused()).toBe(true);
-      await expect(ding.getByRole('button', { name: 'Play Ding' })).toBeVisible();
-      expect(await at()).toBeLessThan(2.5);
-    }
-    if (was === 'playing, and another since')
-      expect(
-        await tile(page, 'Dong')
-          .locator('audio')
-          .evaluate((a: HTMLAudioElement) => a.currentTime),
-      ).toBeGreaterThan(0);
+    if (!playing) await waitsAt(1.5);
+    // Safari may refuse one that no press started.
+    else if (browserName !== 'webkit') await expect.poll(at).toBeGreaterThan(1.7);
+    if (!(await paused())) await ding.getByRole('button', { name: 'Pause Ding' }).click();
+    await expect.poll(paused).toBe(true);
+
+    // The slider and its line are where the sound is, and a key moves it on from there.
+    const shown = () =>
+      seek.evaluate((e: HTMLInputElement) => [
+        Number(e.value),
+        (parseFloat(e.style.getPropertyValue('--at')) / 100) * Number(e.max),
+      ]);
+    const was = await at();
+    await expect
+      .poll(async () => Math.max(...(await shown()).map((n) => Math.abs(n - was))))
+      .toBeLessThan(0.11);
+    await seek.press('ArrowLeft');
+    await expect.poll(at).toBeLessThan(was);
+    expect(was - (await at())).toBeLessThan(0.21);
   });
 }
+
+test('a sound that is loaded again doesn’t play over another started since', async ({ page }) => {
+  const { go, reloading, waitsAt } = await failing(page, true);
+  await tile(page, 'Dong').getByRole('button', { name: 'Play Dong' }).click();
+  go.HEAD();
+  await reloading();
+  go.GET();
+  await waitsAt(1.5);
+  const dong = tile(page, 'Dong').locator('audio');
+  expect(await dong.evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0);
+});
+
+test('a sound paused or moved by hand while it is asked about stays so', async ({ page }) => {
+  const { ding, go, set, reloading, waitsAt } = await failing(page, true);
+  await ding.getByRole('button', { name: 'Pause Ding' }).click();
+  await set(0.5);
+  go.HEAD();
+  await reloading();
+  go.GET();
+  await waitsAt(0.5);
+});
+
+test('a sound paused by hand while it is loaded again stays so', async ({ page, browserName }) => {
+  const { ding, go, reloading, waitsAt } = await failing(page, true);
+  go.HEAD();
+  await reloading();
+  const pause = ding.getByRole('button', { name: 'Pause Ding' });
+  // Safari may refuse one that no press started, and then a press does.
+  if (browserName === 'webkit' && !(await pause.isVisible()))
+    await ding.getByRole('button', { name: 'Play Ding' }).click();
+  await pause.click();
+  go.GET();
+  await waitsAt(1.5);
+});
+
+for (const slow of ['HEAD', 'GET'] as const) {
+  test(`a sound that is there again only after 10 seconds waits where it was, ${slow}`, async ({
+    page,
+  }) => {
+    await stopClock(page);
+    const { api, go, reloading, waitsAt, audioSrc } = await failing(page, true, true);
+    if (slow === 'GET') {
+      go.HEAD();
+      await reloading();
+    }
+    await pass(page, api, 11);
+    if (slow === 'HEAD') expect(await audioSrc()).not.toContain('attempt');
+    go.HEAD();
+    await reloading();
+    go.GET();
+    await waitsAt(1.5);
+  });
+}
+
+test('a few pictures whose requests died out of view are shown in the end', async ({ page }) => {
+  const Files = copies(linen, 3);
+  const { api, answers, asked } = await open(page, collection(Files));
+  for (const { Name } of Files) hold(answers, Name);
+  await stopClock(page);
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect.poll(() => asked.length).toBe(3);
+  await see(page, 'hidden');
+  await pass(page, api, 20);
+  await see(page, 'visible');
+  answers.clear();
+  // The stream opens anew, in real time, before more of the clock's goes by.
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(100);
+      return api.streams();
+    })
+    .toBe(2);
+  await page.waitForTimeout(200);
+  await pass(page, api, 60);
+  expect(asked).toHaveLength(3);
+  await pass(page, api, 60);
+  await pictures(page, 3);
+  expect(asked).toHaveLength(6);
+});
+
+test('a picture alone that takes 100 seconds is asked for once', async ({ page }) => {
+  const { api, answers, asked } = await open(page, collection([linen]));
+  const go = hold(answers, linen.Name);
+  await stopClock(page);
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await pass(page, api, 100);
+  go();
+  await pictures(page, 1);
+  expect(asked).toHaveLength(1);
+});
+
+test('what was lost with the connection starts again though its server is back later', async ({
+  page,
+}) => {
+  const set = collection([linen], { Server: 'build-box' });
+  const { api, answers, askedFor } = await open(page, set, {
+    state: { servers: box('connected') },
+  });
+  hold(answers, linen.Name);
+  await page.goto('/files/m/C1');
+  await attached(api);
+  await expect.poll(() => askedFor(linen.Name).length).toBe(1);
+  api.state.servers = box('connecting');
+  await api.drop();
+  await expect.poll(() => api.streams(), { timeout: 10_000 }).toBe(2);
+  await page.waitForTimeout(300);
+  expect(askedFor(linen.Name)).toHaveLength(1);
+  answers.clear();
+  api.state.servers = box('connected');
+  await api.send(envelope(2, { kind: 'config' }));
+  await pictures(page, 1);
+  expect(askedFor(linen.Name)).toHaveLength(2);
+});
 
 for (const [why, again] of [
   ['29 seconds out of view', false],

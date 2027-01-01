@@ -35,6 +35,7 @@
     onprogress,
     onready,
     onfail,
+    onplace,
     onundecodable,
     onretry,
     onsound,
@@ -68,8 +69,10 @@
     onprogress: () => void;
     /** Its request is done. */
     onready: () => void;
-    /** With a MediaError's code, where there is one, and where a sound was. */
-    onfail: (code?: number, place?: Place) => void;
+    /** With a MediaError's code, where there is one. */
+    onfail: (code?: number) => void;
+    /** Where a sound is to be once it is loaded again. */
+    onplace: (place: Place) => void;
     /** It was read, but has nothing this browser can show. */
     onundecodable: () => void;
     onretry: () => void;
@@ -133,6 +136,7 @@
           {onprogress}
           {onready}
           {onfail}
+          {onplace}
           {onsound}
         />{/key}
     </div>

@@ -26,7 +26,7 @@ export class Loads {
   // What only the choosing of loads needs, so nothing renders by it.
   /* eslint-disable svelte/prefer-svelte-reactivity */
   #running = new Map<string, { started: number; moved: number }>();
-  // How often each gave up its request, the last to do so last.
+  // How often each gave up its request, for others or to start afresh, the last to do so last.
   #gaveUp = new Map<string, number>();
   #questions = new Map<string, AbortController>();
   /* eslint-enable svelte/prefer-svelte-reactivity */

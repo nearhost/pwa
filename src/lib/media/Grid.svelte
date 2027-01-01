@@ -307,10 +307,8 @@
       ondetails={(d) => details.set(t.src, d)}
       onprogress={() => loads.moved(t.src)}
       onready={() => loads.ready(t.src)}
-      onfail={(code, place) => {
-        if (place) left.set(t.src, place);
-        void loads.fail(t.src, code);
-      }}
+      onfail={(code) => void loads.fail(t.src, code)}
+      onplace={(place) => left.set(t.src, place)}
       onundecodable={() => loads.undecodable(t.src)}
       onretry={() => loads.retry(t.src)}
       onsound={(on) => loads.sound(t.src, on)}
