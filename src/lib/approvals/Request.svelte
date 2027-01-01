@@ -12,6 +12,7 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import { answered } from './answered.svelte.js';
   import Dropped from './Dropped.svelte';
   import { followFit, type Fit } from './fit.js';
   import MediaFiles from './MediaFiles.svelte';
@@ -66,6 +67,10 @@
   });
 
   const answering = new Answering(() => ({ connection: appState.connection, machine }));
+  $effect(() => {
+    answered.here = !!answering.done;
+    return () => (answered.here = false);
+  });
   let result: HTMLElement | undefined = $state();
 
   // Media's notes and answers, and how they fit in the window.

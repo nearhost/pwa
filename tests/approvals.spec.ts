@@ -884,7 +884,7 @@ test.describe('a change the file replaces', () => {
 
 test.describe('a press that is dropped', () => {
   test.use({ viewport: { width: 390, height: 844 } });
-  const [ask] = asked;
+  const [ask, port] = asked;
 
   test('one that turned into a scroll says nothing of a later click', async ({ page }) => {
     for (const end of ['pointercancel', 'pointerup']) {
@@ -970,4 +970,28 @@ test.describe('a press that is dropped', () => {
       expect(sent()).toEqual([]);
     });
   }
+
+  test('a port that was approved can be opened from the bar there', async ({ page }) => {
+    const { api, show } = await openAsked(page, port);
+    await show.click();
+    await expect(page.getByRole('status').filter({ hasText: 'is open on' })).toBeVisible();
+    api.state.approvals = [];
+    api.state.passthroughs = [
+      {
+        ID: 'P1',
+        Server: 'build-box',
+        Requester: 'claude-code',
+        Session: '',
+        Label: 'vite',
+        Remote: 5173,
+        Local: 5173,
+        Opened: new Date().toISOString(),
+        NetworkURL: 'https://vite.lab.example.dev',
+      },
+    ];
+    await api.send(envelope(2, { kind: 'ended', id: 'a1' }));
+    await expect(
+      page.locator('[data-opened-banner]').getByRole('link', { name: /in browser$/ }),
+    ).toBeVisible();
+  });
 });

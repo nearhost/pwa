@@ -8,6 +8,7 @@
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import { apiClient, appState } from '#lib/state.svelte.js';
   import { Answering } from './answer.svelte.js';
+  import { answered } from './answered.svelte.js';
   import Dropped from './Dropped.svelte';
   import RequestCard from './RequestCard.svelte';
   import { changeView, q } from './model.js';
@@ -37,6 +38,10 @@
   });
 
   const answering = new Answering(() => ({ connection: appState.connection, machine }));
+  $effect(() => {
+    answered.here = !!answering.done;
+    return () => (answered.here = false);
+  });
   const busy = $derived(!!answering.busy);
   const off = $derived(!live || busy);
   const describedBy = $derived(live ? undefined : 'connection-reason');
