@@ -1265,6 +1265,19 @@ test('a sound paused by hand while it is loaded again stays so', async ({ page, 
   await waitsAt(1.5);
 });
 
+test('the button of a sound that plays on by itself pauses it from the start', async ({ page }) => {
+  const { ding, go, reloading, paused } = await failing(page, true);
+  // A busy browser tells late that it plays.
+  await page.evaluate(() =>
+    document.addEventListener('play', (e) => e.stopImmediatePropagation(), { capture: true }),
+  );
+  go.HEAD();
+  await reloading();
+  // Safari may refuse one that no press started.
+  const name = (await paused()) ? 'Play Ding' : 'Pause Ding';
+  await expect(ding.getByRole('button', { name })).toBeVisible({ timeout: 1000 });
+});
+
 for (const slow of ['HEAD', 'GET'] as const) {
   test(`a sound that is there again only after 10 seconds waits where it was, ${slow}`, async ({
     page,

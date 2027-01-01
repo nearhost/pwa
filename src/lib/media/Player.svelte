@@ -97,6 +97,8 @@
     giveUp = setTimeout(() => node.pause(), left);
     // A browser may refuse, as no tap asked for it.
     node.play().catch(() => {});
+    // Known now, and told only later: until then a press of the button would play it, not pause it.
+    isPlaying = !node.paused;
   }
 
   function toggle() {
