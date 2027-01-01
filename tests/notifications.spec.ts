@@ -589,6 +589,22 @@ test.describe('a tap on a pushed notification', () => {
     await expect(detail(page)).toContainText('The rest shows once leto answers.');
   });
 
+  test('marks it as read as it goes on, though the list never comes', async ({ page }) => {
+    const { api, left } = await installed(page);
+    await page.goto('/');
+    await settled(page);
+    await keepPushes(page, [{ v: 1, ...aws }]);
+    const never = new Promise<never>(() => {});
+    // Without the state no stream attaches, which would tell the core again what it hasn't confirmed.
+    api.on('GET /api/v1/state', () => never);
+    api.on('GET /api/v1/notifications', () => never);
+    await page.goto('/notifications?open=aws&core=core-1&go');
+    await expect
+      .poll(left)
+      .toEqual([{ to: inSafari, from: '/notifications?open=aws&core=core-1' }]);
+    await expect.poll(() => marked(api)).toEqual([{ ids: ['aws'] }]);
+  });
+
   test('asks the core for a link the push left out, and for the rest of the text', async ({
     page,
   }) => {
