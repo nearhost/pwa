@@ -16,6 +16,7 @@
   import MediaFiles from './MediaFiles.svelte';
   import RequestCard from './RequestCard.svelte';
   import Said from './Said.svelte';
+  import { movedText, steady } from './steady.js';
   import {
     contextOf,
     docView,
@@ -67,8 +68,8 @@
   // Media's notes and answers, and how they fit in the window.
   let decide: HTMLElement | undefined = $state();
   let fit: Fit = $state.raw({ stick: false, clear: '' });
-  // When the answers last moved because the layout changed. A press just after was meant for what was
-  // there before, so it does nothing; the first layout is no change.
+  // When the notes last went between the two layouts, which moves the answers. A press just after
+  // does nothing, by keyboard too; steady.ts has the rule for a pointer and any other move.
   let movedAt = -Infinity;
   const settling = 400;
   $effect(() => {
@@ -80,6 +81,10 @@
       fit = f;
     });
   });
+
+  // A press was dropped, as the answers had just moved.
+  let moved = $state(false);
+  const still = steady(() => (moved = true));
 
   const shown = $derived(current ?? kept);
   const mode = $derived(
@@ -108,6 +113,7 @@
 
   // Sends an answer, then takes the focus to what came of it, so it is read out and seen.
   async function send(a: string, ask: () => Promise<unknown>) {
+    moved = false;
     await answering.send(a, ask);
     await tick();
     result?.focus();
@@ -249,7 +255,8 @@
 {/snippet}
 
 {#snippet sending()}
-  {#if answering.busy}<p class="sending">Sending…</p>{/if}
+  {#if answering.busy}<p class="sending">Sending…</p>
+  {:else if moved}<p class="sending" role="alert">{movedText}</p>{/if}
 {/snippet}
 
 {#snippet finished(a: Approval)}
@@ -285,7 +292,7 @@
   {@const last = v.notes.length - 1}
   {@const ids = v.notes.map((_, i) => `note-${i}`)}
   {@const once = [...offReason, ...(v.canAlways ? ids.slice(0, last) : ids)].join(' ') || undefined}
-  <div class="answers" data-answers>
+  <div class="answers" data-answers {@attach still}>
     <div class="row">
       <button
         type="button"
@@ -364,7 +371,7 @@
           <input type="text" bind:value={reason} placeholder="Optional" autocomplete="off" />
         </label>
         {@render problem()}
-        <div class="answers" data-answers>
+        <div class="answers" data-answers {@attach still}>
           <div class="row">
             {#if v.canAdd}
               <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve's path, then a query -->

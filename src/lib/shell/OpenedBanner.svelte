@@ -9,6 +9,7 @@
   import { tick } from 'svelte';
   import { page } from '$app/state';
   import { appState } from '#lib/state.svelte.js';
+  import { isQuietPage } from '#lib/notifications/quiet-pages.js';
   import { readerTarget, time } from '#lib/documents/model.js';
   import { collections } from '#lib/files/model.js';
   import { dismissedAt, pruneDismissals } from '#lib/settings.js';
@@ -96,11 +97,16 @@
       ? target?.id === current.key && target.path === current.path
       : false;
   });
+  // Where the person decides something it would move the answers, at a moment an agent chooses. It
+  // shows once they leave.
+  const quiet = $derived(isQuietPage(page.url.pathname));
   // Read as it came: going back to the overview doesn't banner a document just read.
   $effect(() => {
     if (reading) arrival = undefined;
   });
-  const visible = $derived(current && opensLinks === false && !reading ? current : undefined);
+  const visible = $derived(
+    current && opensLinks === false && !reading && !quiet ? current : undefined,
+  );
   // Gone by any route: what it remembered of focus is stale.
   $effect(() => {
     if (!visible) before = undefined;

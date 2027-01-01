@@ -10,6 +10,7 @@
   import { Answering } from './answer.svelte.js';
   import RequestCard from './RequestCard.svelte';
   import { changeView } from './model.js';
+  import { movedText, steady } from './steady.js';
 
   let { name }: { name: string } = $props();
 
@@ -39,11 +40,15 @@
   const describedBy = $derived(live ? undefined : 'connection-reason');
 
   let result: HTMLElement | undefined = $state();
+  // A press was dropped, as the answers had just moved.
+  let moved = $state(false);
+  const still = steady(() => (moved = true));
 
   // Sends the answer, then takes the focus to what came of it.
   async function send(which: 'accept' | 'decline') {
     const sha = pending?.SHA256;
     if (!sha) return;
+    moved = false;
     await answering.send(which, () =>
       which === 'accept'
         ? apiClient().send('POST', '/v1/projects/{name}/change/accept', { sha }, { name })
@@ -136,7 +141,7 @@
           {answering.failure.text}
         </p>
       {/if}
-      <div class="answers" data-answers>
+      <div class="answers" data-answers {@attach still}>
         <div class="row">
           <button
             type="button"
@@ -158,7 +163,8 @@
             Decline
           </button>
         </div>
-        {#if answering.busy}<p class="sending">Sending…</p>{/if}
+        {#if answering.busy}<p class="sending">Sending…</p>
+        {:else if moved}<p class="sending" role="alert">{movedText}</p>{/if}
       </div>
     </RequestCard>
   {/if}
