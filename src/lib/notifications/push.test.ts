@@ -841,6 +841,19 @@ describe('on a core that joined another', () => {
     await vi.waitFor(() => expect(pushThrough()).toBe('leto'));
   });
 
+  it('turns on here with the key the core has now, also when only a refusal told of it', async () => {
+    await confirmPush();
+    joined();
+    // Joining changed it.
+    core.on('GET /api/v1/push', () => json(info({ through: 'leto', publicKey: 'BAkJ' })));
+    await turnOn();
+    await vi.waitFor(() => expect(pushThrough()).toBe('leto'));
+    await turnOn();
+    expect(push.state).toBe('on');
+    const made = browser.subscribe.mock.lastCall![0].applicationServerKey as Uint8Array;
+    expect([...made]).toEqual([4, 9, 9]);
+  });
+
   it('goes by the refusal of a renewal, which is not one of an unpaired browser', async () => {
     await wasOn(new Subscription(sent.endpoint));
     core.on('GET /api/v1/push', () => json(info({ endpoint: sent.endpoint })));
@@ -901,6 +914,27 @@ describe('checkPush, as the core may have been linked or unlinked', () => {
     await checkPush();
     expect(push).toEqual({ state: 'on', error: '' });
     expect(bodies()).toEqual([sent]);
+  });
+
+  it('subscribes by itself when the other machine has ended the link, where they were wanted', async () => {
+    await wasOn();
+    answers({ through: 'leto' });
+    await confirmPush();
+    expect(push.state).toBe('through');
+    // This core hasn't been unlinked, and says of the other only that it pushes no more.
+    answers({ through: '' });
+    expect(await checkPush()).toBe(true);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([sent]);
+  });
+
+  it('only offers them then where they weren’t wanted', async () => {
+    answers({ through: 'leto' });
+    await confirmPush();
+    answers({ through: '' });
+    await checkPush();
+    expect(push).toEqual({ state: 'off', error: '' });
+    expect(writes()).toEqual([]);
   });
 
   it('notices an unlink after a refusal whose machine was never learnt', async () => {

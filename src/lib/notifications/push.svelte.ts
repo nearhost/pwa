@@ -629,18 +629,21 @@ function goThrough() {
   become('through');
 }
 
-/** Finds out from the core whether they come through another, and which. Never rejects. */
+/**
+ * Finds out from the core whether they come through another, and which; and the key it has since it
+ * joined that, for a turning on here too. Never rejects.
+ */
 async function askThrough(): Promise<void> {
   const since = signedIn;
   const mine = asked + 1;
   try {
-    const { through } = await readPush();
+    const { through, publicKey } = await readPush();
     // Unless the state has moved on meanwhile, or a later question was answered first: whoever
     // turned them off waits only so long for this, and the core may have been unlinked since.
     if (heard > mine) return;
     if (!through || since !== signedIn || !info) return;
     if (push.state !== 'off' && push.state !== 'through') return;
-    info = { ...info, through };
+    info = { ...info, through, publicKey };
     if (push.state === 'off') goThrough();
   } catch {
     // The next confirmation finds out.
