@@ -2442,6 +2442,38 @@ test.describe('as the core is linked or unlinked while the app is open', () => {
     });
   }
 
+  test('the other machine’s go and come with the link, and the list stays where it is', async ({
+    page,
+  }) => {
+    const own = Array.from({ length: 30 }, (_, i) => notification(`own-${i}`, i + 1));
+    const theirs = notification('theirs', 50, { from: 'leto', core: 'core-2' });
+    const app = await openAt(page, '/notifications', { notifications: [...own, theirs] });
+    const { api } = app;
+    await expect(rows(page)).toHaveCount(31);
+    await expect(dots(page)).toHaveCount(31);
+    const link = rows(page).nth(20).locator('a');
+    await link.focus();
+    await link.scrollIntoViewIfNeeded();
+    const first = await link.elementHandle();
+    const place = await link.boundingBox();
+    const stays = async () => {
+      await expect(link).toBeFocused();
+      expect(await link.evaluate((now, was) => now === was, first)).toBe(true);
+      expect(await link.boundingBox()).toEqual(place);
+    };
+
+    api.notifications = own;
+    await say(app, 'config');
+    await expect(rows(page)).toHaveCount(30);
+    await expect(dots(page)).toHaveCount(30);
+    await stays();
+
+    api.notifications = [...own, theirs];
+    await say(app, 'config');
+    await expect(rows(page)).toHaveCount(31);
+    await stays();
+  });
+
   test('it asks again when the core couldn’t say', async ({ page }) => {
     const app = await openAt(page, '/notifications');
     const { api } = app;

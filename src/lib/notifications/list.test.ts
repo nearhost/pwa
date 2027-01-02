@@ -226,6 +226,59 @@ describe('the list', () => {
   });
 });
 
+describe('a config, as after a link was made or ended', () => {
+  const theirs = record('b', { from: 'leto', core: 'core-2' });
+  const config = async () => {
+    FakeEventSource.last.send(envelope(6, { kind: 'config' }));
+    await settle();
+  };
+
+  it('brings the other machine’s, and takes them away, with no word of reading', async () => {
+    await start();
+    const answers = byHand();
+    await config();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(core.count(path)).toBe(2);
+    expect(notifications.loading).toBe(false);
+    answers[0](list(record('a'), theirs));
+    await settle();
+    expect(ids()).toEqual(['a', 'b']);
+    expect(notifications.unread).toBe(2);
+    await config();
+    FakeEventSource.last.send(envelope(7, { kind: 'config' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    answers[1](list(record('a')));
+    await settle();
+    expect(ids()).toEqual(['a']);
+    expect(notifications.unread).toBe(1);
+  });
+
+  it('leaves read what was marked meanwhile', async () => {
+    await start();
+    const answers = byHand();
+    await config();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(answers).toHaveLength(1);
+    void markRead(['a']);
+    answers[0](list(record('a'), theirs));
+    await settle();
+    expect(notifications.items.map((n) => n.read)).toEqual([true, false]);
+  });
+
+  it('is read for again after a failure, of which nothing is said', async () => {
+    await start();
+    core.on(path, () => problem(500, 'x', 'Broken'));
+    await config();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(core.count(path)).toBe(2);
+    expect(notifications.error).toBe('');
+    expect(ids()).toEqual(['a']);
+    core.on(path, () => list(theirs));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ids()).toEqual(['b']);
+  });
+});
+
 describe('untilAnswered', () => {
   it('waits through failures for the fetch that is answered', async () => {
     core.on(path, () => {
