@@ -6,7 +6,8 @@
   import { watchDisplayMode } from '#lib/shell/display-mode.js';
   import Shell from '#lib/shell/Shell.svelte';
   import { createClient } from '#lib/api/client.js';
-  import { appState, followStream, startState } from '#lib/state.svelte.js';
+  import { rereads } from '#lib/reread.js';
+  import { appState, followEnvelopes, followStream, startState } from '#lib/state.svelte.js';
   import { startLogs } from '#lib/preview/logs.svelte.js';
   import { page } from '$app/state';
   import Sidebar from '#lib/overview/Sidebar.svelte';
@@ -21,11 +22,12 @@
   import { closeDelivered, showBadge } from '#lib/notifications/delivered.js';
   import {
     forgetNotifications,
+    isKnownRead,
     notifications,
     startNotifications,
   } from '#lib/notifications/list.svelte.js';
   import { sayPresence, startPresence } from '#lib/notifications/presence.js';
-  import { confirmPush, push } from '#lib/notifications/push.svelte.js';
+  import { checkPush, confirmPush, isPushOld, push } from '#lib/notifications/push.svelte.js';
   import OpenedBanner from '#lib/shell/OpenedBanner.svelte';
   import { lostLong, readLastSeen, showOffline, writeLastSeen } from '#lib/offline/model.js';
 
@@ -41,13 +43,22 @@
     const stopState = startState(createClient());
     // At launch, when the connection is back and when the app is shown again: is this device still
     // pushed to?
+    const pushAgain = rereads(checkPush, () => appState.connection === 'live');
     const stopPush = followStream((why) => {
-      if (why === 'attached') void confirmPush();
+      if (why === 'attached') void confirmPush().then(() => isPushOld() && pushAgain.ask());
+      // Given in place of envelopes this app was too slow for, one of them perhaps a config.
+      else pushAgain.ask();
+    });
+    // The core says this too once it has been linked with another, or no longer is.
+    const stopConfig = followEnvelopes(({ kind }) => {
+      if (kind === 'config') pushAgain.ask();
     });
     const stopPresence = startPresence();
     return () => {
       stopPresence();
+      stopConfig();
       stopPush();
+      pushAgain.stop();
       stopState();
       stopNotifications();
       stopBanners();
@@ -87,8 +98,7 @@
   });
   const read = $derived(notifications.read);
   $effect(() => {
-    const ids = read;
-    if (ids.size > 0) void closeDelivered(({ id }) => !!id && ids.has(id));
+    if (read.size > 0) void closeDelivered(({ id, ...n }) => !!id && isKnownRead({ id, ...n }));
   });
 
   // The machine and when it last answered, as this device last heard: a shell from the cache, with

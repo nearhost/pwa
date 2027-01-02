@@ -38,6 +38,33 @@ const themeColorContents = (page: Page) =>
 
 const devices = (page: Page) => page.locator('main [data-devices] > li');
 
+for (const scheme of schemes) {
+  test(`what is wrong with the link is in the core’s words, as text, on a 320 px screen, ${scheme}`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 320, height: 720 });
+    const problem = `leto can't reach ${'m'.repeat(60)}: <b data-bad>nothing</b> answers there.`;
+    await fakeApi(page, { link: { state: 'not-answering', problem } });
+    await page.goto('/machine');
+    const row = page.locator('[data-facts] .row').filter({ hasText: "can't reach" });
+    await expect(row.locator('dd')).toHaveText(problem);
+    await expect(row.locator('[data-state="error"]')).toBeVisible();
+    await expect(page.locator('[data-bad]')).toHaveCount(0);
+    const overflow = () =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+    expect(await overflow()).toBe(0);
+    await page.screenshot({ path: info.outputPath('problem.png') });
+    await fakeApi(page, { link: { machine: 'm'.repeat(60) } });
+    await page.reload();
+    await expect(page.getByText(/Linked with m{60}, last answered/)).toBeVisible();
+    expect(await overflow()).toBe(0);
+    await page.screenshot({ path: info.outputPath('linked.png') });
+  });
+}
+
 for (const size of sizes) {
   for (const scheme of schemes) {
     test.describe(`${size.name}, ${scheme}`, () => {
@@ -87,6 +114,19 @@ for (const size of sizes) {
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
         );
         expect(overflow).toBeLessThanOrEqual(0);
+      });
+
+      test('the link with another machine is a fact, with nothing to press', async ({
+        page,
+      }, info) => {
+        await fakeApi(page, { link: {} });
+        await page.goto('/machine');
+        const row = page.locator('[data-facts] .row').filter({ hasText: 'Linked with' });
+        await expect(row).toHaveText('Link Linked with mini, last answered 5 minutes ago');
+        await expect(row.locator('[data-state="running"]')).toBeVisible();
+        await expect(page.locator('[data-facts]').getByRole('button')).toHaveCount(0);
+        await expect(page.locator('[data-facts]').getByRole('link')).toHaveCount(0);
+        await page.screenshot({ path: info.outputPath('linked.png') });
       });
 
       test('revoking another device asks first, then the list updates', async ({ page }) => {
@@ -379,6 +419,80 @@ test('a config that stops serving the network shows at once, the new name too', 
   }));
   await api.send(envelope(2, { kind: 'config' }));
   await expect(page.locator('main')).toContainText("kronos doesn't serve the network");
+});
+
+for (const kind of ['config', 'reset'] as const) {
+  test(`a link made and ended shows at once, told by ${kind}, though a read fails`, async ({
+    page,
+  }) => {
+    const api = await fakeApi(page);
+    await page.goto('/machine');
+    await expect(page.locator('[data-facts]')).toContainText("Let's Encrypt");
+    const linked = page.getByText('Linked with mini, last answered 5 minutes ago');
+    let fails = 1;
+    await page.route('**/api/v1/status', (route) =>
+      fails-- > 0 ? route.fulfill({ status: 500, body: '' }) : route.fallback(),
+    );
+    api.link = {};
+    await api.send(envelope(2, { kind }));
+    await expect(linked).toBeVisible();
+    api.link = undefined;
+    await api.send(envelope(3, { kind }));
+    await expect(linked).toHaveCount(0);
+    await expect(page.locator('[data-facts]')).toContainText("Let's Encrypt");
+  });
+}
+
+test('the link is read again every 30 seconds in view, as no envelope tells of an outage', async ({
+  page,
+}) => {
+  await page.clock.install();
+  const at = new Date().toISOString();
+  const api = await fakeApi(page, { link: { last_answered: at } });
+  const reads = () => api.requests.filter((r) => r.path === '/api/v1/status').length;
+  // Half a minute, with the heartbeats that keep the stream.
+  const pass = async () => {
+    await page.clock.fastForward(14_000);
+    await api.heartbeat();
+    await page.clock.fastForward(17_000);
+    await api.heartbeat();
+  };
+  await page.goto('/machine');
+  await expect(page.locator('[data-connection="live"]')).toBeVisible();
+  const row = page.locator('[data-facts] .row').filter({ hasText: 'Linked with' });
+  await expect(row).toHaveText('Link Linked with mini, last answered now');
+  const before = reads();
+  const changes = await page.evaluateHandle(() => {
+    const seen: string[] = [];
+    new MutationObserver((all) => seen.push(...all.map((m) => m.type))).observe(
+      document.querySelector('[data-facts]')!,
+      { childList: true, subtree: true, attributes: true, characterData: true },
+    );
+    return seen;
+  });
+  await pass();
+  await expect.poll(reads).toBe(before + 1);
+  // The words are the same, so nothing on the page is touched.
+  expect(await changes.jsonValue()).toEqual([]);
+
+  api.link = { last_answered: at, state: 'not-answering' };
+  for (let i = 0; i < 4; i++) await pass();
+  await expect(row).toHaveText('Link Linked with mini, last answered 2 minutes ago');
+  await expect(row.locator('[data-state="stopped"]')).toBeVisible();
+
+  const show = (state: string) =>
+    page.evaluate((to) => {
+      Object.defineProperty(document, 'visibilityState', { get: () => to, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+  await expect.poll(reads).toBe(before + 5);
+  await show('hidden');
+  for (let i = 0; i < 3; i++) await pass();
+  expect(reads()).toBe(before + 5);
+  await show('visible');
+  await expect.poll(reads).toBe(before + 6);
+  await expect(row).toHaveText('Link Linked with mini, last answered 4 minutes ago');
+  expect(reads()).toBe(before + 6);
 });
 
 // The core's page host answers only this machine, and gates it with the page cookie: a 401 there

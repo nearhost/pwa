@@ -4,20 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '#lib/api/client.js';
 import { FakeEventSource, fakeFetch, json, problem, session, state } from '#lib/api/testing.js';
 import type { PushInfo, PushSettings } from '#lib/api/types.js';
+import { rereads } from '#lib/reread.js';
 import { notificationsOffered } from '#lib/settings.js';
-import { signOut, startState } from '#lib/state.svelte.js';
+import { appState, signOut, startState } from '#lib/state.svelte.js';
 import { parsePush } from './payload.js';
 import { pushWorker } from './push-worker.js';
 import * as store from './stored.js';
 import { allStored, flags, keep, setFlags } from './stored.js';
 import {
   changeSettings,
+  checkPush,
   confirmPush,
   declinePush,
   failureText,
   forgetPush,
   push,
+  hasPushSettings,
+  isPushOld,
   pushSettings,
+  pushThrough,
   pushWanted,
   testPush,
   tryAgain,
@@ -550,6 +555,30 @@ describe('declinePush', () => {
   );
 });
 
+describe('what the person chose', () => {
+  it.each([
+    ['turned off', turnOff],
+    ['Not now', declinePush],
+  ])('is kept in the tap, before what is under way: %s', async (_, choose) => {
+    core.on('PUT /api/v1/push/subscription', () => problem(500, 'x'));
+    await confirmPush();
+    await turnOn();
+    expect((await flags()).wanted).toBe(true);
+    let answer!: (r: Response) => void;
+    core.on('GET /api/v1/push', () => new Promise((r) => (answer = r)));
+    const confirming = confirmPush();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    const choosing = choose();
+    await vi.waitFor(async () => expect((await flags()).wanted).toBe(false));
+    core.on('GET /api/v1/push', () => json(info()));
+    answer(json(info()));
+    await Promise.all([confirming, choosing]);
+    expect(writes().at(-1)).toBe('DELETE /api/v1/push/subscription');
+    expect(browser.subscription).toBeUndefined();
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+});
+
 describe('turnOff', () => {
   beforeEach(async () => {
     await confirmPush();
@@ -622,7 +651,8 @@ describe('a step that never settles', () => {
   it('storage, writing in turnOff', async () => {
     await confirmPush();
     await turnOn();
-    vi.mocked(store.setFlags).mockImplementationOnce(never);
+    // In the tap, and in its turn.
+    vi.mocked(store.setFlags).mockImplementationOnce(never).mockImplementationOnce(never);
     await hangs(turnOff, () => {});
     expect(push.state).toBe('on');
   });
@@ -632,7 +662,8 @@ describe('a step that never settles', () => {
     const ready = registration();
     device({ serviceWorker: { ready: never() } });
     const hung = await hangs(confirmPush, () => device({ serviceWorker: { ready } }));
-    expect(hung.state).toBe('loading');
+    // What it says needs the person, so it must be seen.
+    expect(hung.state).toBe('off');
     expect(hung.error).toContain("isn't fully installed yet");
     expect(push).toEqual({ state: 'on', error: '' });
   });
@@ -641,7 +672,7 @@ describe('a step that never settles', () => {
     await wasOn();
     browser.subscribe.mockImplementationOnce(never);
     const hung = await hangs(confirmPush, () => {});
-    expect(hung.state).toBe('loading');
+    expect(hung.state).toBe('off');
     expect(hung.error).toContain("didn't answer");
     expect(push).toEqual({ state: 'on', error: '' });
   });
@@ -649,7 +680,9 @@ describe('a step that never settles', () => {
 
 describe('what only failed for now', () => {
   it.each(['getSubscription', 'ready'])('is an error, not stopped: %s', async (step) => {
-    await wasOn(new Subscription('https://push.example.com/had'));
+    const had = 'https://push.example.com/had';
+    await wasOn(new Subscription(had));
+    core.on('GET /api/v1/push', () => json(info({ endpoint: had })));
     await confirmPush();
     const failing = () => Promise.reject(new DOMException('Busy', 'AbortError'));
     const ready = navigator.serviceWorker.ready;
@@ -667,6 +700,605 @@ describe('what only failed for now', () => {
     expect(push.error).toContain('Busy');
     device({ serviceWorker: { ready } });
     await confirmPush();
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+});
+
+describe('a subscription that the core has lost', () => {
+  it('is not on while the browser can’t make another: nothing is delivered', async () => {
+    await wasOn();
+    await confirmPush();
+    expect(push.state).toBe('on');
+    browser.subscribe.mockRejectedValueOnce(new DOMException('Busy', 'AbortError'));
+    await confirmPush();
+    expect(push.state).toBe('off');
+    expect(push.error).toContain('Busy');
+  });
+});
+
+describe('on a core that joined another', () => {
+  const through = (over: Partial<PushInfo> = {}) =>
+    core.on('GET /api/v1/push', () => json(info({ through: 'leto', ...over })));
+  /** The core as it is with this: it refuses a subscription that doesn't say anyway. */
+  const joined = () => {
+    let chosen = false;
+    core.on('GET /api/v1/push', () =>
+      json(info(chosen ? { endpoint: sent.endpoint } : { through: 'leto' })),
+    );
+    core.on('PUT /api/v1/push/subscription', (call) => {
+      chosen ||= (JSON.parse(call.body ?? '{}') as { anyway?: boolean }).anyway === true;
+      return chosen ? done() : problem(409, 'notify.through-link');
+    });
+    core.on('DELETE /api/v1/push/subscription', () => {
+      chosen = false;
+      return done();
+    });
+  };
+
+  it.each(['was subscribed', 'never was'])(
+    'says so on a device that %s, and sends none',
+    async (had) => {
+      if (had === 'was subscribed') await wasOn(new Subscription('https://push.example.com/old'));
+      through();
+      await confirmPush();
+      expect(push).toEqual({ state: 'through', error: '' });
+      expect(pushThrough()).toBe('leto');
+      // As it comes back to the app.
+      await confirmPush();
+      expect(push.state).toBe('through');
+      expect(writes()).toEqual([]);
+      expect(browser.subscribe).not.toHaveBeenCalled();
+      expect(browser.requestPermission).not.toHaveBeenCalled();
+      expect(pushWanted()).toBe(false);
+      expect(hasPushSettings()).toBe(false);
+    },
+  );
+
+  it('says so in a tab on iOS, rather than to add this app to the Home Screen', async () => {
+    device({ standalone: false, maxTouchPoints: 5 }, false);
+    through();
+    await confirmPush();
+    expect(push.state).toBe('through');
+  });
+
+  it('says nothing in a browser that has no push', async () => {
+    device({}, false);
+    through();
+    await confirmPush();
+    expect(push.state).toBe('unsupported');
+  });
+
+  it('becomes so while the app is open, as the core joins', async () => {
+    await wasOn(new Subscription(sent.endpoint));
+    core.on('GET /api/v1/push', () => json(info({ endpoint: sent.endpoint })));
+    await confirmPush();
+    expect(push.state).toBe('on');
+    const before = writes().length;
+    through();
+    await confirmPush();
+    expect(push.state).toBe('through');
+    expect(writes()).toHaveLength(before);
+  });
+
+  it('turns on here too from the tap, asking for the permission in it', async () => {
+    joined();
+    await confirmPush();
+    const turning = turnOn();
+    expect(browser.requestPermission).toHaveBeenCalledOnce();
+    await turning;
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([{ ...sent, anyway: true }]);
+    expect(pushWanted()).toBe(true);
+  });
+
+  it('renews as usual after that, without choosing again', async () => {
+    joined();
+    await confirmPush();
+    await turnOn();
+    await confirmPush();
+    expect(push.state).toBe('on');
+    // The core remembers the choice, and ends it as it joins: a renewal mustn't make it anew.
+    expect(bodies()).toEqual([{ ...sent, anyway: true }, sent]);
+  });
+
+  it('comes through the other one again once turned off here', async () => {
+    joined();
+    await confirmPush();
+    await turnOn();
+    // By the end of the turning off, so that what was tapped is known to be gone.
+    await turnOff();
+    expect(push.state).toBe('through');
+    expect(pushThrough()).toBe('leto');
+  });
+
+  it('goes by an unlink, not by what was asked before it and is answered after', async () => {
+    joined();
+    await confirmPush();
+    await turnOn();
+    let late!: (r: Response) => void;
+    core.on('GET /api/v1/push', () => new Promise((r) => (late = r)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const turning = turnOff();
+    await vi.waitFor(() => expect(late).toBeDefined());
+    await vi.advanceTimersByTimeAsync(5000);
+    await turning;
+    expect(push.state).toBe('off');
+    core.on('GET /api/v1/push', () => json(info()));
+    await checkPush();
+    late(json(info({ through: 'leto' })));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(push.state).toBe('off');
+    expect(pushThrough()).toBe('');
+  });
+
+  it('never says anyway where the person wasn’t told', async () => {
+    await confirmPush();
+    expect(push.state).toBe('off');
+    joined();
+    await turnOn();
+    expect(push).toEqual({ state: 'through', error: '' });
+    expect(bodies()).toEqual([sent]);
+    await vi.waitFor(() => expect(pushThrough()).toBe('leto'));
+  });
+
+  it('turns on here with the key the core has now, also when only a refusal told of it', async () => {
+    await confirmPush();
+    joined();
+    // Joining changed it.
+    core.on('GET /api/v1/push', () => json(info({ through: 'leto', publicKey: 'BAkJ' })));
+    await turnOn();
+    await vi.waitFor(() => expect(pushThrough()).toBe('leto'));
+    await turnOn();
+    expect(push.state).toBe('on');
+    const made = browser.subscribe.mock.lastCall![0].applicationServerKey as Uint8Array;
+    expect([...made]).toEqual([4, 9, 9]);
+  });
+
+  it('goes by the refusal of a renewal, which is not one of an unpaired browser', async () => {
+    await wasOn(new Subscription(sent.endpoint));
+    core.on('GET /api/v1/push', () => json(info({ endpoint: sent.endpoint })));
+    core.on('PUT /api/v1/push/subscription', () => problem(409, 'notify.through-link'));
+    await confirmPush();
+    expect(push).toEqual({ state: 'through', error: '' });
+    expect(pushWanted()).toBe(false);
+  });
+
+  it('keeps saying so, and why, when turning on here fails', async () => {
+    joined();
+    core.on('PUT /api/v1/push/subscription', () => problem(500, 'x', 'The disk is full'));
+    await confirmPush();
+    await turnOn();
+    expect(push.state).toBe('through');
+    expect(push.error).toContain("Couldn't turn on notifications");
+    await tryAgain();
+    expect(bodies().at(-1)).toMatchObject({ anyway: true });
+  });
+
+  it.each([
+    ['renews one that had them on', true, 'on'],
+    ['makes one that never had them the usual offer', undefined, 'off'],
+  ])('%s once the core is unlinked', async (_, wanted, state) => {
+    if (wanted) await wasOn();
+    through();
+    await confirmPush();
+    core.on('GET /api/v1/push', () => json(info()));
+    await confirmPush();
+    expect(push.state).toBe(state);
+    expect(bodies()).toEqual(wanted ? [sent] : []);
+  });
+});
+
+describe('checkPush, as the core may have been linked or unlinked', () => {
+  const answers = (over: Partial<PushInfo>) => core.on('GET /api/v1/push', () => json(info(over)));
+  const on = { endpoint: sent.endpoint };
+  const reads = () => core.count('GET /api/v1/push');
+
+  it('notices a join while they are on', async () => {
+    await wasOn(new Subscription(sent.endpoint));
+    answers(on);
+    await confirmPush();
+    answers({ through: 'leto' });
+    expect(await checkPush()).toBe(true);
+    expect(push).toEqual({ state: 'through', error: '' });
+    expect(pushThrough()).toBe('leto');
+  });
+
+  it('notices an unlink, and that another is the first now', async () => {
+    await wasOn();
+    answers({ through: 'leto' });
+    await confirmPush();
+    answers({ through: 'apollo' });
+    await checkPush();
+    expect(pushThrough()).toBe('apollo');
+    answers({});
+    await checkPush();
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([sent]);
+  });
+
+  it('subscribes by itself when the other machine has ended the link, where they were wanted', async () => {
+    await wasOn();
+    answers({ through: 'leto' });
+    await confirmPush();
+    expect(push.state).toBe('through');
+    // This core hasn't been unlinked, and says of the other only that it pushes no more.
+    answers({ through: '' });
+    expect(await checkPush()).toBe(true);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(bodies()).toEqual([sent]);
+  });
+
+  it('only offers them then where they weren’t wanted', async () => {
+    answers({ through: 'leto' });
+    await confirmPush();
+    answers({ through: '' });
+    await checkPush();
+    expect(push).toEqual({ state: 'off', error: '' });
+    expect(writes()).toEqual([]);
+  });
+
+  it('notices an unlink after a refusal whose machine was never learnt', async () => {
+    await confirmPush();
+    core.on('PUT /api/v1/push/subscription', () => problem(409, 'notify.through-link'));
+    await turnOn();
+    expect(push.state).toBe('through');
+    core.on('PUT /api/v1/push/subscription', done);
+    await checkPush();
+    expect(push.state).toBe('on');
+  });
+
+  it.each<[string, boolean, Partial<PushInfo>]>([
+    ['on', true, on],
+    ['off', false, {}],
+    ['through', true, { through: 'leto' }],
+    ['not-networked', false, { available: false }],
+  ])('reads once and does nothing more when nothing changed: %s', async (state, had, over) => {
+    if (had) await wasOn(new Subscription(sent.endpoint));
+    answers(over);
+    await confirmPush();
+    expect(push.state).toBe(state);
+    const before = { reads: reads(), writes: writes().length };
+    push.error = 'as it was';
+    expect(await checkPush()).toBe(true);
+    expect(reads()).toBe(before.reads + 1);
+    expect(writes()).toHaveLength(before.writes);
+    expect(browser.subscribe).not.toHaveBeenCalled();
+    expect(push).toEqual({ state, error: 'as it was' });
+  });
+
+  it('does nothing more where they were turned on here too', async () => {
+    answers({ through: 'leto' });
+    await confirmPush();
+    await turnOn();
+    answers(on);
+    const before = writes().length;
+    await checkPush();
+    expect(push.state).toBe('on');
+    expect(writes()).toHaveLength(before);
+  });
+
+  it('asks a core without push nothing', async () => {
+    core.on('GET /api/v1/push', () => problem(404, 'control.not-found'));
+    await confirmPush();
+    await checkPush();
+    expect(reads()).toBe(1);
+  });
+
+  it('says that it failed to whoever asked, and nothing to the person', async () => {
+    await confirmPush();
+    core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
+    expect(await checkPush()).toBe(false);
+    expect(push).toEqual({ state: 'off', error: '' });
+  });
+
+  it('confirms in full once the core answers, after a confirmation it gave no answer', async () => {
+    await confirmPush();
+    expect(isPushOld()).toBe(false);
+    core.on('GET /api/v1/push', () => problem(500, 'control.internal', 'Broken'));
+    await confirmPush();
+    expect(push.error).toContain('Broken');
+    expect(isPushOld()).toBe(true);
+    answers({});
+    await checkPush();
+    expect(push).toEqual({ state: 'off', error: '' });
+    expect(isPushOld()).toBe(false);
+  });
+});
+
+describe('a confirmation that fails, after an unlink or as the stream attaches', () => {
+  // What fake-indexeddb goes by, which the fake timers don't stop.
+  const turn = setImmediate;
+  const pass = async (ms: number) => {
+    for (let i = 0; i < ms; i += 250) {
+      await vi.advanceTimersByTimeAsync(250);
+      for (let n = 0; n < 10; n++) await new Promise((resolve) => turn(resolve));
+    }
+  };
+  const puts = () => bodies().length;
+  const broken = () => problem(500, 'control.internal', 'Broken');
+
+  /** What the core keeps, once it has answered the first subscriptions with these. */
+  const answersPut = (...first: (() => Response)[]) => {
+    const kept = { endpoint: '' };
+    core.on('GET /api/v1/push', () => json(info(kept)));
+    core.on('PUT /api/v1/push/subscription', (call) => {
+      const fail = first.shift();
+      if (fail) return fail();
+      kept.endpoint = (JSON.parse(call.body ?? '{}') as typeof sent).endpoint;
+      return done();
+    });
+    return kept;
+  };
+  /** A device that wants them, on a core that has just been unlinked, and what asks as it says so. */
+  const unlinked = async (...first: (() => Response)[]) => {
+    await wasOn();
+    core.on('GET /api/v1/push', () => json(info({ through: 'leto' })));
+    await confirmPush();
+    expect(push.state).toBe('through');
+    vi.useFakeTimers();
+    appState.connection = 'live';
+    return { kept: answersPut(...first), again: rereads(checkPush, () => true) };
+  };
+  /** Each subscription the browser made, and hasn't ended. */
+  const alive = async () => {
+    const all = await Promise.all(browser.subscribe.mock.results.map((r) => r.value));
+    return (all as Subscription[]).filter((s) => s.unsubscribe.mock.calls.length === 0);
+  };
+
+  it.each([
+    ['once', [broken]],
+    [
+      'three times',
+      [broken, () => problem(429, 'x'), () => Promise.reject(new TypeError()) as never],
+    ],
+  ])('is tried again when the core fails %s', async (_, fails) => {
+    const { kept, again } = await unlinked(...fails);
+    again.ask();
+    await pass(12_000);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(puts()).toBe(fails.length + 1);
+    expect(kept.endpoint).toBe(sent.endpoint);
+    expect(await alive()).toHaveLength(1);
+    await pass(30_000);
+    expect(puts()).toBe(fails.length + 1);
+  });
+
+  it('is news at the next config, when nothing tried again meanwhile', async () => {
+    const { kept } = await unlinked(broken);
+    vi.useRealTimers();
+    await checkPush();
+    expect(push.state).toBe('off');
+    await checkPush();
+    expect(push.state).toBe('on');
+    expect(kept.endpoint).toBe(sent.endpoint);
+  });
+
+  it('is tried again after one as the stream attached', async () => {
+    await unlinked(broken);
+    void confirmPush();
+    await pass(2000);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(puts()).toBe(2);
+  });
+
+  it('makes one subscription however often the core fails, ever less often', async () => {
+    const at: number[] = [];
+    const fail = () => {
+      at.push(Date.now());
+      return broken();
+    };
+    const { kept, again } = await unlinked(...Array.from({ length: 10 }, () => fail));
+    let made = 0;
+    browser.subscribe.mockImplementation(() => {
+      browser.subscription = new Subscription(`https://push.example.com/${++made}`);
+      return Promise.resolve(browser.subscription);
+    });
+    again.ask();
+    await pass(1_320_000);
+    expect(push).toEqual({ state: 'on', error: '' });
+    expect(made).toBe(1);
+    expect(new Set(bodies().map((b) => b.endpoint))).toEqual(
+      new Set(['https://push.example.com/1']),
+    );
+    expect(kept.endpoint).toBe('https://push.example.com/1');
+    const waits = at.slice(1).map((t, i) => Math.round((t - at[i]) / 1000));
+    expect(waits).toEqual([1, 2, 5, 10, 30, 60, 300, 300, 300]);
+  });
+
+  it('makes another once the core has lost the one it took', async () => {
+    const { kept, again } = await unlinked(broken);
+    again.ask();
+    await pass(3000);
+    expect(browser.subscribe).toHaveBeenCalledOnce();
+    kept.endpoint = '';
+    again.ask();
+    await pass(1000);
+    expect(browser.subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('is tried ever less often too when the core can’t even be asked', async () => {
+    const { again } = await unlinked(broken);
+    again.ask();
+    await pass(500);
+    const at: number[] = [];
+    const answers = [
+      broken,
+      broken,
+      () => new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }),
+    ];
+    const reads = () => core.count('GET /api/v1/push');
+    const before = reads();
+    core.on('GET /api/v1/push', () => {
+      at.push(Date.now());
+      return answers.shift()?.() ?? json(info());
+    });
+    await pass(75_000);
+    expect(reads() - before).toBe(4);
+    expect(at.slice(1).map((t, i) => Math.round((t - at[i]) / 1000))).toEqual([2, 5, 60]);
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('has one next try, also when two fail together', async () => {
+    const { again } = await unlinked(broken);
+    again.ask();
+    await pass(500);
+    expect(puts()).toBe(1);
+    // The next is asked for by a config, and under way as the one that was due begins to wait.
+    let fail!: (r: Response) => void;
+    core.on('PUT /api/v1/push/subscription', () => new Promise((r) => (fail = r)));
+    again.ask(0);
+    await pass(2000);
+    expect(puts()).toBe(2);
+    core.on('GET /api/v1/push', () => {
+      core.on('GET /api/v1/push', () => json(info(sent)));
+      return broken();
+    });
+    core.on('PUT /api/v1/push/subscription', done);
+    fail(broken());
+    await pass(250);
+    const before = core.count('GET /api/v1/push');
+    await pass(60_000);
+    expect(push.state).toBe('on');
+    expect(core.count('GET /api/v1/push')).toBe(before + 1);
+  });
+
+  it('is tried again at once at a config, without waiting for its turn', async () => {
+    const { again } = await unlinked(broken, broken, broken, broken, broken);
+    again.ask();
+    await pass(20_000);
+    expect(puts()).toBe(5);
+    again.ask();
+    await pass(1000);
+    expect(push.state).toBe('on');
+  });
+
+  it.each([
+    ['as long as it says', '20', 20_000],
+    ['5 minutes at most', '9000', 300_000],
+  ])('waits after a 429 %s', async (_, after, ms) => {
+    const { again } = await unlinked(
+      () => new Response('{}', { status: 429, headers: { 'Retry-After': after } }),
+    );
+    again.ask();
+    await pass(ms - 1000);
+    expect(puts()).toBe(1);
+    await pass(2000);
+    expect(push.state).toBe('on');
+  });
+
+  it('is tried again when the push service can’t be reached', async () => {
+    const { again } = await unlinked();
+    browser.subscribe.mockRejectedValueOnce(new DOMException('no', 'AbortError'));
+    again.ask();
+    await pass(500);
+    expect(push.state).toBe('off');
+    expect(push.error).toContain('no');
+    await pass(2000);
+    expect(push).toEqual({ state: 'on', error: '' });
+  });
+
+  it('ends a request that took too long, so that it can’t land after the next', async () => {
+    const { kept, again } = await unlinked();
+    const signals: (AbortSignal | undefined)[] = [];
+    core.on('PUT /api/v1/push/subscription', (call) => {
+      signals.push(call.signal);
+      if (signals.length === 1) return new Promise(() => {});
+      kept.endpoint = (JSON.parse(call.body ?? '{}') as typeof sent).endpoint;
+      return done();
+    });
+    again.ask();
+    await pass(29_000);
+    expect(signals.map((s) => s?.aborted)).toEqual([false]);
+    await pass(4000);
+    expect(signals.map((s) => s?.aborted)).toEqual([true, false]);
+    expect(push.state).toBe('on');
+  });
+
+  it.each(['turned off here', 'found at launch'])(
+    'tells the core again that they are off: %s',
+    async (how) => {
+      await wasOn(new Subscription(sent.endpoint));
+      let fails = 2;
+      const kept = { endpoint: sent.endpoint };
+      core.on('GET /api/v1/push', () => json(info(kept)));
+      core.on('DELETE /api/v1/push/subscription', () => {
+        if (fails-- > 0) return broken();
+        kept.endpoint = '';
+        return done();
+      });
+      await confirmPush();
+      vi.useFakeTimers();
+      appState.connection = 'live';
+      if (how === 'turned off here') void turnOff();
+      else {
+        void setFlags({ wanted: false });
+        void confirmPush();
+      }
+      await pass(500);
+      expect(push.state).toBe('off');
+      expect(push.error).toContain("Couldn't turn off notifications: Broken");
+      await pass(4000);
+      expect(push).toEqual({ state: 'off', error: '' });
+      expect(kept.endpoint).toBe('');
+      const before = core.calls.length;
+      await pass(60_000);
+      expect(core.calls.length).toBe(before);
+    },
+  );
+
+  it.each<[string, () => Response, string]>([
+    ['it comes through another', () => problem(409, 'notify.through-link'), 'through'],
+    ['the browser isn’t paired', () => problem(409, 'notify.device-needed'), 'not-paired'],
+    ['the core won’t take it', () => problem(400, 'control.bad-request'), 'off'],
+    ['it is signed out', () => problem(401, 'proxy.not-signed-in'), 'loading'],
+  ])('asks once where %s', async (_, refusal, state) => {
+    const { again } = await unlinked(refusal, refusal, refusal);
+    again.ask();
+    await pass(30_000);
+    expect(push.state).toBe(state);
+    expect(puts()).toBe(1);
+  });
+
+  it('asks the browser once where it refuses, and not without the permission', async () => {
+    const { again } = await unlinked();
+    browser.subscribe.mockRejectedValue(new DOMException('no', 'NotAllowedError'));
+    again.ask();
+    await pass(30_000);
+    expect(push.state).toBe('stopped');
+    expect(browser.subscribe).toHaveBeenCalledOnce();
+    browser.permission = 'denied';
+    void confirmPush();
+    await pass(3000);
+    expect(push.state).toBe('stopped');
+    expect(browser.subscribe).toHaveBeenCalledOnce();
+  });
+
+  it('doesn’t ask again and again for a worker that never comes', async () => {
+    const { again } = await unlinked();
+    const ready = vi.fn(() => new Promise<never>(() => {}));
+    device({
+      serviceWorker: {
+        get ready() {
+          return ready();
+        },
+      },
+    });
+    again.ask();
+    await pass(120_000);
+    expect(push.error).toContain("isn't fully installed yet");
+    expect(ready).toHaveBeenCalledOnce();
+  });
+
+  it('leaves it to the next config or launch where the app has to be closed first', async () => {
+    const { again } = await unlinked();
+    vi.mocked(pushWorker).mockClear();
+    vi.mocked(pushWorker).mockRejectedValueOnce(new Error('an older version is running'));
+    again.ask();
+    await pass(30_000);
+    expect(pushWorker).toHaveBeenCalledOnce();
+    expect(push.error).toContain('an older version is running');
+    again.ask();
+    await pass(1000);
     expect(push).toEqual({ state: 'on', error: '' });
   });
 });

@@ -4,6 +4,7 @@
   // The title and text are a sender's: text only.
   import { resolve } from '$app/paths';
   import MuteMenu from './MuteMenu.svelte';
+  import { openQuery } from './links.js';
   import { ageLabel, type Shown } from './model.js';
   import { leftOut } from './mutes.js';
   import { sourceLabel } from './payload.js';
@@ -19,10 +20,7 @@
 
 <li data-notification={n.id}>
   <!-- eslint-disable svelte/no-navigation-without-resolve -- resolve's path with a query -->
-  <a
-    href={`${resolve('/notifications')}?open=${encodeURIComponent(n.id)}`}
-    class:unread={n.read === false}
-  >
+  <a href={`${resolve('/notifications')}${openQuery(n)}`} class:unread={n.read === false}>
     <!-- eslint-enable svelte/no-navigation-without-resolve -->
     <span class="mark">
       {#if n.read === false}<span class="dot" data-unread></span><span class="visually-hidden">
@@ -36,7 +34,9 @@
       </span>
       {#if n.body}<span class="body" dir="auto">{n.body}</span>{/if}
       <span class="from">
-        <bdi>{sourceLabel(n)}</bdi>{#if n.priority === 'high'}<span class="high">
+        <bdi>{sourceLabel(n)}</bdi>{#if n.from}&nbsp;· from <bdi>
+            {n.from}
+          </bdi>{/if}{#if n.priority === 'high'}<span class="high">
             &nbsp;· High
           </span>{/if}{#if mark}&nbsp;· {mark}{/if}
       </span>

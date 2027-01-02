@@ -1,9 +1,10 @@
 // The notifications the core keeps, as the app follows them: fetched each time the event stream
-// attaches or is reset, and kept up with its envelopes in between, by the rules in model.ts. The
-// root layout starts it on mount.
+// attaches or is reset, and after a config change; and kept up with its envelopes in between, by the
+// rules in model.ts. The root layout starts it on mount.
 import { ApiError } from '#lib/api/client.js';
 import { readTimeout } from '#lib/api/events.js';
 import type { Envelope, NotificationRecord } from '#lib/api/types.js';
+import { rereads } from '#lib/reread.js';
 import {
   apiClient,
   appState,
@@ -11,7 +12,17 @@ import {
   followStream,
   type EnvelopeInfo,
 } from '#lib/state.svelte.js';
-import { applied, emptyHistory, fetched, markedRead, withStored, type Shown } from './model.js';
+import {
+  applied,
+  emptyHistory,
+  fetched,
+  isAnothers,
+  isRead,
+  markedRead,
+  withStored,
+  type Ref,
+  type Shown,
+} from './model.js';
 import type { PushPayload } from './payload.js';
 
 /**
@@ -59,6 +70,17 @@ export const notifications = {
   },
 };
 
+/** Whether n, such as one that was pushed, is known to be read. */
+export const isKnownRead = (n: Ref): boolean => isRead(history, n);
+
+/**
+ * Marks as read the one that is open, unless the list has its ID for another. Without waiting for
+ * the list, which alone tells that: the app may be about to leave for Safari, which suspends it.
+ */
+export function markOpen(n: Ref) {
+  if (!isAnothers(history, n)) void markRead([n.id]);
+}
+
 /** The list with what this device kept of the pushes it lacks. */
 export function listWith(stored: PushPayload[]): Shown[] {
   return withStored(history, stored);
@@ -67,7 +89,7 @@ export function listWith(stored: PushPayload[]): Shown[] {
 // Each fetch's number: the answer to an older one is dropped, and whoever waits for it waits for
 // the newest instead.
 let fetches = 0;
-let newest: Promise<void> | undefined;
+let newest: Promise<boolean> | undefined;
 // The envelopes that came since the newest fetch began, while it waits.
 let since: Envelope[] | undefined;
 // Who waits for the core to answer.
@@ -88,7 +110,14 @@ const seen = new Set<string>();
 export function startNotifications(
   onNew?: (n: NotificationRecord, info: EnvelopeInfo) => void,
 ): () => void {
+  const again = rereads(reload, () => appState.connection === 'live');
   const ends = [
+    again.stop,
+    // No envelope tells of the other machine's, which come and go with a link. The config does,
+    // though not that it is about that.
+    followEnvelopes(({ kind }) => {
+      if (kind === 'config') again.ask();
+    }),
     // Before followStream, which may begin a fetch at once. Those the state already has count too:
     // after a reset that is how the ones it held up are given out.
     followEnvelopes((envelope, info) => {
@@ -109,10 +138,22 @@ export function startNotifications(
 }
 
 /** Fetches the history. Resolves once it, or a later fetch that superseded it, has ended. */
-export function load(): Promise<void> {
+export async function load(): Promise<void> {
   loading = true;
+  await begin(false);
+}
+
+/** Fetches it behind the list that is there, if one is. Gives whether the core answered. */
+function reload(): Promise<boolean> {
+  const quiet = status === 'loaded' && !loading;
+  if (!quiet) loading = true;
+  return begin(quiet);
+}
+
+/** A quiet fetch says nothing of itself, nor that it failed: whoever asked for it tries again. */
+function begin(quiet: boolean): Promise<boolean> {
   since = [];
-  newest = fetchNow(++fetches);
+  newest = fetchNow(++fetches, quiet);
   return newest;
 }
 
@@ -132,30 +173,28 @@ export function untilAnswered(signal: AbortSignal): Promise<void> {
   });
 }
 
-async function fetchNow(mine: number): Promise<void> {
+async function fetchNow(mine: number, quiet: boolean): Promise<boolean> {
+  let failure = '';
   try {
     const answer = await apiClient().get('/v1/notifications', {
       signal: AbortSignal.timeout(readTimeout),
     });
-    if (mine !== fetches) return newest;
+    if (mine !== fetches) return newest ?? true;
     history = fetched(history, answer.notifications, since ?? []);
     for (const n of answer.notifications) seen.add(n.id);
     status = 'loaded';
-    error = '';
   } catch (e) {
-    if (mine !== fetches) return newest;
+    if (mine !== fetches) return newest ?? true;
     const answered = e instanceof ApiError ? e.status : 0;
-    if (answered === 404 || answered === 501) {
-      status = 'unsupported';
-      error = '';
-    } else {
-      // No answer at all is the connection's to say, unless it says it is live.
-      error = answered ? (e as ApiError).message : 'it gave no answer';
-    }
+    if (answered === 404 || answered === 501) status = 'unsupported';
+    // No answer at all is the connection's to say, unless it says it is live.
+    else failure = answered ? (e as ApiError).message : 'it gave no answer';
   }
   since = undefined;
   loading = false;
-  if (!error) for (const done of waiting) done();
+  if (!failure || !quiet) error = failure;
+  if (!failure) for (const done of waiting) done();
+  return !failure;
 }
 
 /**

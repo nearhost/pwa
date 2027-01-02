@@ -159,6 +159,50 @@ test.describe('the service worker', () => {
     expect(await left()).toHaveLength(1);
   });
 
+  test('a tap on the other core’s goes on at once while this one swallows requests', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium routes a controlled page’s requests');
+    const left = await watchLeaving(page);
+    await fakeApi(page, { state: canvas });
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'storefront' })).toBeVisible();
+    await workerReady(page);
+    const link = 'https://nearhost.mini.example.dev/approve/a1';
+    await keepPushes(page, [{ v: 1, ...notification('a', 1, { core: 'core-2', link }) }]);
+
+    // As through a VPN with no route: no request gets an answer, nor fails.
+    const asked: string[] = [];
+    await page.context().route('**/*', (route) => {
+      asked.push(new URL(route.request().url()).pathname);
+    });
+    await page.route('**/api/**', () => {});
+    const from = Date.now();
+    await page.goto('/notifications?open=a&core=core-2&go');
+    await expect.poll(left).toEqual([{ to: link, from: '/notifications?open=a&core=core-2' }]);
+    // The worker gives a navigation 4 s to be answered.
+    expect(Date.now() - from).toBeLessThan(3000);
+    expect(asked).not.toContain('/notifications');
+  });
+
+  test('a tap that goes on is answered by the network when the cache can’t be read', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium gives the worker to the test');
+    await fakeApi(page, { state: canvas });
+    await page.goto('/');
+    await workerReady(page);
+    const [worker] = context.serviceWorkers();
+    await worker.evaluate(() => {
+      CacheStorage.prototype.match = () => Promise.reject(new DOMException('no', 'UnknownError'));
+    });
+    await page.goto('/notifications?open=unknown&go');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notification');
+  });
+
   test('shows and keeps a push, and a tap on it opens the app’s page', async ({
     page,
     context,

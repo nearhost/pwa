@@ -3,6 +3,7 @@
   // it mutes. The rows and the muted ones show only while the person wants notifications here: they
   // choose among pushes, so without any there is nothing to choose, and the core keeps them for
   // when they are on again. Where the device can take none, it says why, in Enable's words.
+  import { tick } from 'svelte';
   import type { PushMute } from '#lib/api/types.js';
   import { appState } from '#lib/state.svelte.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
@@ -33,6 +34,8 @@
   // The bar below the header has the stopped ones' reason already.
   const error = $derived(push.state === 'stopped' ? '' : push.error);
 
+  let heading = $state<HTMLElement>();
+
   // What is said while it is under way.
   let turning = $state('');
   async function turn(run: () => Promise<void>, words: string) {
@@ -44,6 +47,9 @@
     } finally {
       turning = '';
     }
+    await tick();
+    // What was tapped has gone, as where they come through another core once off here.
+    if (!hasPushSettings() && document.activeElement === document.body) heading?.focus();
   }
 
   let testing = $state(false);
@@ -96,7 +102,7 @@
   const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1);
 </script>
 
-<h1>Notification settings</h1>
+<h1 tabindex="-1" bind:this={heading}>Notification settings</h1>
 
 {#if hasPushSettings()}
   <ConnectionNotice waits="changing these" />
@@ -230,7 +236,7 @@
 {:else if push.state === 'unsupported'}
   <p class="quiet">This browser can't take push notifications.</p>
 {:else}
-  <Enable />
+  <Enable onclose={() => heading?.focus()} />
 {/if}
 
 <style>
@@ -238,6 +244,11 @@
     margin: 0;
     font-size: 30px;
     letter-spacing: -0.02em;
+  }
+
+  h1:focus-visible {
+    outline: 2px solid var(--nh-accent);
+    outline-offset: 2px;
   }
 
   h2 {

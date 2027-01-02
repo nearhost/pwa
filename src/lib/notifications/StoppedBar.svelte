@@ -50,7 +50,7 @@
     <div class="stopped" data-push-stopped bind:this={bar} onfocusin={took}>
       <div class="what">
         <p>Notifications stopped on this device.</p>
-        {#if push.error}<p class="error">{push.error}</p>{/if}
+        {#if push.error && !turning}<p class="error">{push.error}</p>{/if}
       </div>
       <button type="button" aria-disabled={turning} onclick={again}>
         {turning ? 'Turning on…' : 'Turn on again'}

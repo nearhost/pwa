@@ -15,6 +15,7 @@ export type Message = Schemas['Message'];
 export type Info = Schemas['Info'];
 export type Status = Schemas['Status'];
 export type NetworkInfo = Schemas['NetworkInfo'];
+export type LinkInfo = Schemas['LinkInfo'];
 export type DeviceInfo = Schemas['DeviceInfo'];
 
 // Notifications and push. The history's record is NotificationRecord here, since Notification is

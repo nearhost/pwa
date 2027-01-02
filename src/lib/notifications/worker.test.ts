@@ -45,6 +45,9 @@ describe('tapTarget', () => {
 
   it('encodes the ID', () => {
     expect(tapTarget({ id: 'a&go#b' }, 'safari')).toBe('/notifications?open=a%26go%23b');
+    expect(tapTarget({ id: 'a', core: 'c&go' }, 'safari')).toBe(
+      '/notifications?open=a&core=c%26go',
+    );
   });
 });
 
@@ -158,6 +161,23 @@ describe('onTap', () => {
     await onTap(n, open, async () => {});
     expect(n.close).toHaveBeenCalledOnce();
     expect(open).toHaveBeenCalledExactlyOnceWith(external);
+  });
+
+  it('goes to the other core’s address as to any other site, and names the core', async () => {
+    const link = 'https://nearhost.mini.example.dev/approve/a1';
+    const { data } = shown(parsePush(JSON.stringify({ id: 'n1', core: 'core-2', link }))).options;
+    wants('direct');
+    expect(await opens(data)).toEqual([link]);
+    wants('safari');
+    expect(await opens(data)).toEqual(['/notifications?open=n1&core=core-2&go']);
+  });
+
+  it('tells of no reading where the page it opens does', async () => {
+    const read = vi.fn(async () => {});
+    wants('safari');
+    await onTap(tapped({ id: 'n1', core: 'core-2', link: external }), opener(), read);
+    await onTap(tapped({ id: 'n1', core: 'core-2' }), opener(), read);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('goes by way of the notifications page where links leave by Safari', async () => {

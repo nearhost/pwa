@@ -626,6 +626,42 @@ describe('openEvents', () => {
       expect(t.covered.map((e) => e.seq)).toEqual([8]);
     });
 
+    it('gives out a config that comes after the read that included it, once', async () => {
+      const t = setup(5, isConfig);
+      await settle();
+      const es = FakeEventSource.last;
+      es.open();
+      t.setSeq(9);
+      es.send(envelope(6, { kind: 'config' }));
+      await settle();
+      expect(t.states.map((s) => s.seq)).toEqual([5, 9]);
+      es.send(envelope(7, { kind: 'shown' }));
+      es.send(envelope(8, { kind: 'config' }));
+      es.send(envelope(8, { kind: 'config' }));
+      es.send(envelope(6, { kind: 'config' }));
+      // The other kinds tell nothing that the state doesn't.
+      expect(t.covered.map((e) => e.seq)).toEqual([8]);
+      es.send(envelope(9, { kind: 'config' }));
+      await settle();
+      expect(t.covered.map((e) => e.seq)).toEqual([8, 9]);
+      expect(t.envelopes.map((e) => e.seq)).toEqual([6]);
+      expect(t.fake.count(getState)).toBe(2);
+      es.send(envelope(10));
+      expect(t.envelopes.map((e) => e.seq)).toEqual([6, 10]);
+    });
+
+    it('gives out such a config after a reset too, by the new numbers', async () => {
+      const t = setup(50);
+      await settle();
+      const es = FakeEventSource.last;
+      es.open();
+      t.setSeq(2);
+      es.send({ seq: 1, kind: 'reset' });
+      await settle();
+      es.send(envelope(2, { kind: 'config' }));
+      expect(t.covered.map((e) => e.seq)).toEqual([2]);
+    });
+
     it('gives out what a reset read includes, from the new numbers', async () => {
       const t = setup(50);
       await settle();

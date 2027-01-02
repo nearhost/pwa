@@ -27,8 +27,8 @@ describe('the rows', () => {
       'Requests waiting for you',
       'Documents, media and ports opened without asking',
       'New projects',
-      'Projects and servers with problems',
-      'New devices',
+      'Projects, servers and linked machines with problems',
+      'New devices and linked machines',
       'tides',
     ]);
   });

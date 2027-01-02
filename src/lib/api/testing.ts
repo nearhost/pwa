@@ -7,6 +7,7 @@ export interface Call {
   path: string;
   headers: Headers;
   body: string | undefined;
+  signal: AbortSignal | undefined;
 }
 
 type Route = (call: Call) => Response | Promise<Response>;
@@ -30,6 +31,7 @@ export function fakeFetch(): FakeFetch {
       path,
       headers: new Headers(init?.headers),
       body: init?.body === undefined || init.body === null ? undefined : String(init.body),
+      signal: init?.signal ?? undefined,
     };
     calls.push(call);
     const route = routes.get(`${method} ${path}`);

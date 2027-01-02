@@ -66,6 +66,14 @@ export function withoutGo(path: string): string {
   return `/notifications${url.search}${url.hash}`;
 }
 
+/**
+ * The query of the notifications page that opens one: by its core too where that is known, as two
+ * linked cores may use one ID.
+ */
+export function openQuery({ id, core }: { id: string; core?: string }): string {
+  return `?open=${encodeURIComponent(id)}${core ? `&core=${encodeURIComponent(core)}` : ''}`;
+}
+
 /** Where an external link is gone to from the app's own window; undefined for any other link. */
 export function wayOut(link: string | undefined, opens: 'safari' | 'direct'): string | undefined {
   if (!link) return undefined;

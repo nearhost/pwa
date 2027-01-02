@@ -66,7 +66,9 @@
   <h1><bdi>{n.title}</bdi></h1>
   <div class="who">
     <p class="from">
-      <bdi>{sourceLabel(n)}</bdi>{#if n.priority === 'high'}<span class="high">
+      <bdi>{sourceLabel(n)}</bdi>{#if n.from}&nbsp;· from <bdi>
+          {n.from}
+        </bdi>{/if}{#if n.priority === 'high'}<span class="high">
           &nbsp;· High
         </span>{/if}{#if when}&nbsp;· <time datetime={n.created}>
           {when}

@@ -8,7 +8,9 @@ import {
   compareCreated,
   emptyHistory,
   fetched,
+  isAnothers,
   isMuted,
+  isRead,
   markedRead,
   whenLabel,
   withStored,
@@ -191,6 +193,48 @@ describe('withStored', () => {
       push('up', 2, { key: 'k' }),
     ]);
     expect(all.map((n) => n.id)).toEqual(['up']);
+  });
+
+  it('keeps those of two cores apart, though they have one ID', () => {
+    const h = after(emptyHistory, came(record('a', 1, { read: true })));
+    const source = { kind: 'machine', name: 'apollo' } as const;
+    const all = withStored(h, [
+      push('a', 3, { core: 'core-3', source: { kind: 'token', name: 'ci' } }),
+      push('a', 2, { core: 'core-2', source }),
+      push('a', 1),
+    ]);
+    expect(all.map((n) => [n.core, n.title])).toEqual([
+      ['core-3', 'a pushed'],
+      ['core-2', 'a pushed'],
+      ['core-1', 'a'],
+    ]);
+    // That the listed one was read says nothing of them.
+    expect(all.map((n) => n.read)).toEqual([undefined, undefined, true]);
+  });
+
+  it('takes one that both cores were sent by one sender for the same', () => {
+    const h = after(emptyHistory, came(record('a', 1)));
+    expect(withStored(h, [push('a', 2, { core: 'core-2' })]).map((n) => n.title)).toEqual(['a']);
+  });
+});
+
+describe('a push of which the list has the ID', () => {
+  const h = after(emptyHistory, came(record('a', 1)), wasRead('a', 'gone'));
+  const mini = { kind: 'machine', name: 'mini' } as const;
+  const ci = { kind: 'token', name: 'ci' } as const;
+  it.each([
+    ['the core’s own', { id: 'a', core: 'core-1', source: mini }, true],
+    ['one sent to both', { id: 'a', core: 'core-2', source: mini }, true],
+    ['another of the other core', { id: 'a', core: 'core-2', source: ci }, false],
+    ['one an older version of the app showed', { id: 'a' }, true],
+    ['one no longer listed', { id: 'gone', core: 'core-2', source: ci }, true],
+  ])('is read with it: %s', (_, n, read) => {
+    expect(isRead(h, n)).toBe(read);
+    expect(isAnothers(h, n)).toBe(!read);
+  });
+
+  it('is not read for its ID alone', () => {
+    expect(isRead(emptyHistory, { id: 'a' })).toBe(false);
   });
 });
 

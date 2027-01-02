@@ -1,12 +1,17 @@
 <script lang="ts">
   // This machine: how the core serves (GET /v1/status), its version and this app's, the devices
   // paired with it (GET /v1/devices, on a core that serves the network), and this device's
-  // settings. Read when the connection is live, again after a config change; what was read last
-  // stays while the connection is down, and the notice says how old it is.
+  // settings. Read when the connection is live, how the core serves again after a config change, as
+  // it says too once it has been linked with another core or no longer is, and every 30 s, as it
+  // doesn't say when that one stops answering; what was read last stays while the connection is
+  // down, and the notice says how old it is.
   import { onMount } from 'svelte';
   import { appVersion } from '#lib';
   import type { DeviceInfo, Status } from '#lib/api/types.js';
-  import { apiClient, appState, followEnvelopes } from '#lib/state.svelte.js';
+  import { readTimeout } from '#lib/api/events.js';
+  import { rereads } from '#lib/reread.js';
+  import { apiClient, appState, followEnvelopes, followStream } from '#lib/state.svelte.js';
+  import { whileShown } from '#lib/shown.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import StateDot from '#lib/ui/StateDot.svelte';
   import Devices from '#lib/machine/Devices.svelte';
@@ -18,25 +23,25 @@
   const live = $derived(appState.connection === 'live');
   const networked = $derived(appState.session?.networked ?? false);
 
+  const statusEvery = 30_000;
+
   let status: Status | undefined = $state();
   let devices: DeviceInfo[] | undefined = $state();
   let devicesError = $state('');
 
-  const facts = $derived(machineFacts(status, appState.state?.info, appVersion));
+  // What the link's last answer counts from.
+  let now = $state.raw(new Date());
+  const facts = $derived(machineFacts(status, appState.state?.info, appVersion, now));
+
+  // What was read last stays until it is answered.
+  async function readStatus() {
+    status = await apiClient().get('/v1/status', { signal: AbortSignal.timeout(readTimeout) });
+    now = new Date();
+    return true;
+  }
 
   // Each read's number: an answer to an older one is dropped.
-  let statusRead = 0;
   let devicesRead = 0;
-
-  async function readStatus() {
-    const n = ++statusRead;
-    try {
-      const answer = await apiClient().get('/v1/status');
-      if (n === statusRead) status = answer;
-    } catch {
-      // The connection line and the notice say why; what was read last stays.
-    }
-  }
 
   async function readDevices() {
     const n = ++devicesRead;
@@ -51,21 +56,28 @@
     }
   }
 
-  // Read whenever the connection is live again, and the devices once the session says networked.
-  $effect(() => {
-    if (!live) return;
-    void readStatus();
-  });
+  // Read whenever the connection is live again, once the session says networked.
   $effect(() => {
     if (live && networked) void readDevices();
   });
 
-  // A config change may turn the network on or off, or change its domain.
-  onMount(() =>
-    followEnvelopes((envelope) => {
-      if (envelope.kind === 'config') void readStatus();
-    }),
-  );
+  // A config change may turn the network on or off, or change its domain. A reset stands for the
+  // envelopes this app was too slow for, one of them perhaps a config.
+  onMount(() => {
+    const again = rereads(readStatus, () => appState.connection === 'live');
+    const ends = [
+      followStream((why) => again.ask(why === 'attached' ? 0 : undefined)),
+      followEnvelopes(({ kind }) => {
+        if (kind === 'config') again.ask();
+      }),
+      whileShown(() => {
+        now = new Date();
+        if (live) again.ask(0);
+      }, statusEvery),
+      again.stop,
+    ];
+    return () => ends.forEach((end) => end());
+  });
 
   // The canvas's dot for each tone: a project's in the same state.
   const dots: Record<Tone, EngineState> = {
@@ -75,6 +87,8 @@
     quiet: 'stopped',
   };
 </script>
+
+<svelte:document onvisibilitychange={() => (now = new Date())} />
 
 <div class="machine">
   <h1>This machine</h1>

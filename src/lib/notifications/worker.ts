@@ -1,7 +1,7 @@
 // What the service worker does with a push and with a tap on its notification. Apart from the
 // worker's own file so that it can be tested; it touches no DOM.
 import { ApiError, createClient, type Client } from '#lib/api/client.js';
-import { isAppPath, linkHost, withoutGo } from './links.js';
+import { isAppPath, linkHost, openQuery, withoutGo } from './links.js';
 import { parsePush, shown } from './payload.js';
 import { flags, keep, type Flags } from './stored.js';
 import { within } from './within.js';
@@ -16,18 +16,18 @@ const tellTimeout = 8000;
 // A tap may open a window only for a short while after it: in Firefox, a second.
 const flagsTimeout = 500;
 
-/** The page of the notification with id, which marks it as read once it shows it. */
-const pageOf = (id: string) => `${list}?open=${encodeURIComponent(id)}`;
+/** The notification's page, which marks it as read once it shows it. */
+const pageOf = (n: { id: string; core?: string }) => list + openQuery(n);
 
 /**
  * Where a tap on the notification leads. With `&go` the page goes on to the external link of the
  * record with that ID: a page never takes a link from its own address.
  */
 export function tapTarget(
-  { id, link, cut }: { id: string; link?: string; cut?: boolean },
+  { id, core, link, cut }: { id: string; core?: string; link?: string; cut?: boolean },
   opens: Flags['opens'],
 ): string {
-  const page = pageOf(id);
+  const page = pageOf({ id, core });
   if (link && isAppPath(link)) return withoutGo(link);
   if (link && linkHost(link) !== undefined) return opens === 'direct' ? link : `${page}&go`;
   // The core leaves a link too long for a push out of it; its record may still have one.
@@ -69,12 +69,17 @@ export async function onTap(
 ): Promise<void> {
   notification.close();
   // An older worker's notification may carry other data, or none.
-  const { id, link, cut } = (notification.data ?? {}) as Record<string, unknown>;
+  const { id, core, link, cut } = (notification.data ?? {}) as Record<string, unknown>;
   if (typeof id !== 'string' || !id) {
     await open(list);
     return;
   }
-  const n = { id, link: typeof link === 'string' ? link : undefined, cut: cut === true };
+  const n = {
+    id,
+    core: typeof core === 'string' ? core : undefined,
+    link: typeof link === 'string' ? link : undefined,
+    cut: cut === true,
+  };
   // Only an external link is opened differently by them, so nothing else waits for them. 'safari'
   // is what works on every device.
   let opens: Flags['opens'] = 'safari';
@@ -84,7 +89,7 @@ export async function onTap(
   }
   const target = tapTarget(n, opens);
   await open(target);
-  const isOwn = target === pageOf(id) || target === `${pageOf(id)}&go`;
+  const isOwn = target === pageOf(n) || target === `${pageOf(n)}&go`;
   if (!isOwn) await read(id);
 }
 
