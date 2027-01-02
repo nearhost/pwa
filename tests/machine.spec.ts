@@ -443,6 +443,58 @@ for (const kind of ['config', 'reset'] as const) {
   });
 }
 
+test('the link is read again every 30 seconds in view, as no envelope tells of an outage', async ({
+  page,
+}) => {
+  await page.clock.install();
+  const at = new Date().toISOString();
+  const api = await fakeApi(page, { link: { last_answered: at } });
+  const reads = () => api.requests.filter((r) => r.path === '/api/v1/status').length;
+  // Half a minute, with the heartbeats that keep the stream.
+  const pass = async () => {
+    await page.clock.fastForward(14_000);
+    await api.heartbeat();
+    await page.clock.fastForward(17_000);
+    await api.heartbeat();
+  };
+  await page.goto('/machine');
+  await expect(page.locator('[data-connection="live"]')).toBeVisible();
+  const row = page.locator('[data-facts] .row').filter({ hasText: 'Linked with' });
+  await expect(row).toHaveText('Link Linked with mini, last answered now');
+  const before = reads();
+  const changes = await page.evaluateHandle(() => {
+    const seen: string[] = [];
+    new MutationObserver((all) => seen.push(...all.map((m) => m.type))).observe(
+      document.querySelector('[data-facts]')!,
+      { childList: true, subtree: true, attributes: true, characterData: true },
+    );
+    return seen;
+  });
+  await pass();
+  await expect.poll(reads).toBe(before + 1);
+  // The words are the same, so nothing on the page is touched.
+  expect(await changes.jsonValue()).toEqual([]);
+
+  api.link = { last_answered: at, state: 'not-answering' };
+  for (let i = 0; i < 4; i++) await pass();
+  await expect(row).toHaveText('Link Linked with mini, last answered 2 minutes ago');
+  await expect(row.locator('[data-state="stopped"]')).toBeVisible();
+
+  const show = (state: string) =>
+    page.evaluate((to) => {
+      Object.defineProperty(document, 'visibilityState', { get: () => to, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+  await expect.poll(reads).toBe(before + 5);
+  await show('hidden');
+  for (let i = 0; i < 3; i++) await pass();
+  expect(reads()).toBe(before + 5);
+  await show('visible');
+  await expect.poll(reads).toBe(before + 6);
+  await expect(row).toHaveText('Link Linked with mini, last answered 4 minutes ago');
+  expect(reads()).toBe(before + 6);
+});
+
 // The core's page host answers only this machine, and gates it with the page cookie: a 401 there
 // means the cookie is missing, and pairing is beside the point. Chromium resolves *.localhost to
 // this machine by itself.

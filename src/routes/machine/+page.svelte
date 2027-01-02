@@ -2,14 +2,16 @@
   // This machine: how the core serves (GET /v1/status), its version and this app's, the devices
   // paired with it (GET /v1/devices, on a core that serves the network), and this device's
   // settings. Read when the connection is live, how the core serves again after a config change, as
-  // it says too once it has been linked with another core or no longer is; what was read last
-  // stays while the connection is down, and the notice says how old it is.
+  // it says too once it has been linked with another core or no longer is, and every 30 s, as it
+  // doesn't say when that one stops answering; what was read last stays while the connection is
+  // down, and the notice says how old it is.
   import { onMount } from 'svelte';
   import { appVersion } from '#lib';
   import type { DeviceInfo, Status } from '#lib/api/types.js';
   import { readTimeout } from '#lib/api/events.js';
   import { rereads } from '#lib/reread.js';
   import { apiClient, appState, followEnvelopes, followStream } from '#lib/state.svelte.js';
+  import { whileShown } from '#lib/shown.js';
   import ConnectionNotice from '#lib/shell/ConnectionNotice.svelte';
   import StateDot from '#lib/ui/StateDot.svelte';
   import Devices from '#lib/machine/Devices.svelte';
@@ -21,15 +23,20 @@
   const live = $derived(appState.connection === 'live');
   const networked = $derived(appState.session?.networked ?? false);
 
+  const statusEvery = 30_000;
+
   let status: Status | undefined = $state();
   let devices: DeviceInfo[] | undefined = $state();
   let devicesError = $state('');
 
-  const facts = $derived(machineFacts(status, appState.state?.info, appVersion));
+  // What the link's last answer counts from.
+  let now = $state.raw(new Date());
+  const facts = $derived(machineFacts(status, appState.state?.info, appVersion, now));
 
   // What was read last stays until it is answered.
   async function readStatus() {
     status = await apiClient().get('/v1/status', { signal: AbortSignal.timeout(readTimeout) });
+    now = new Date();
     return true;
   }
 
@@ -63,6 +70,10 @@
       followEnvelopes(({ kind }) => {
         if (kind === 'config') again.ask();
       }),
+      whileShown(() => {
+        now = new Date();
+        if (live) again.ask(0);
+      }, statusEvery),
       again.stop,
     ];
     return () => ends.forEach((end) => end());
@@ -76,6 +87,8 @@
     quiet: 'stopped',
   };
 </script>
+
+<svelte:document onvisibilitychange={() => (now = new Date())} />
 
 <div class="machine">
   <h1>This machine</h1>
